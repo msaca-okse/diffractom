@@ -108,12 +108,12 @@ def test_slab_gradients():
     rg = RawGradients(model, chunk=7000)
     f = rg.evaluate(x)
     assert abs(f - model.deviance(x, eps=1e-12)) <= 1e-5 * counts.sum()
-    ref = DetectorRefinement(model, pix, prof, ckw, ["X", "shift:0", "scale:1"])
+    ref = DetectorRefinement(model, pix, prof, ckw, ["X", "shift:0", "scale:1", "slab_scale"])
     g, H = rg.detector(ref.derivatives())
-    steps = [2e-6, 2e-6, 2e-3]
+    steps = [2e-6, 2e-6, 2e-3, 2e-2]
 
     def D_at(i, h):
-        v = np.zeros(3)
+        v = np.zeros(4)
         v[i] = h
         ref._set_vector(v)
         ref.rebuild()
@@ -123,7 +123,7 @@ def test_slab_gradients():
         c2 = (D_at(i, 2 * h) - D_at(i, -2 * h)) / (4 * h)
         fd = (4 * c1 - c2) / 3
         assert abs(g[i] - fd) <= 3e-3 * abs(fd) + 1e-3 * np.sqrt(H[i, i]), (i, g[i], fd)
-    ref._set_vector(np.zeros(3))
+    ref._set_vector(np.zeros(4))
     ref.rebuild()
     rg.evaluate(x)
     gs = rg.pf(groups=("sigma",), hessian=True)

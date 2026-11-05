@@ -11,6 +11,8 @@ Parameters (names in `free`):
                                    parallax = sensor depth); the pixels' two-theta and eta are recomputed
     "scale:r" or "scales"          ring scales;  "B": a Debye-Waller factor on the ring scales (A^2)
     "kappa"                        the scale of the first-order sample-position parallax term (RawDetectorModel)
+    "slab_scale"                   the scale of the depth slabs' parallax shifts (set_depth_slabs; 1 = the nominal
+                                   geometry: a value away from 1 points to a wrong distance or depth frame)
 As in DIALS: restraints (Gaussian priors on parameter values), parameter correlations and standard errors from the
 inverse Gauss-Newton matrix (the deviance is the negative log-likelihood up to a constant), and parameters the data
 cannot determine can be held fixed automatically (auto_fix: standard error above the given scale).
@@ -72,6 +74,10 @@ class DetectorRefinement:
                 if self.lat is None:
                     raise ValueError("'lattice' needs lattice=")
                 self.names.append(("lattice", self.lat["C"].shape[1]))
+            elif n == "slab_scale":
+                if model.slabs is None:
+                    raise ValueError("'slab_scale' needs depth slabs (model.set_depth_slabs)")
+                self.names.append((n, 1))
             elif n in PV or n in ("B", "kappa") or n.startswith("shift:") or n.startswith("scale:"):
                 self.names.append((n, 1))
             elif n in GEOMETRY_PARAMETERS:
@@ -85,6 +91,7 @@ class DetectorRefinement:
         self.values = {n: (np.zeros(k) if n == "lattice" else 0.0) for n, k in self.names}
         self.B = float(B0)
         self.kappa0 = None if model.parallax is None else float(model.parallax["kappa"])
+        self.slab_sign0 = None if model.slabs is None else float(model.slabs["sign"])
         self.priors = dict(priors or {})
         self.auto_fix = auto_fix
         self.history = []
@@ -127,7 +134,8 @@ class DetectorRefinement:
         if self.geo0 is not None:
             geo = self.geo0.copy(**{n: self.geo0.params[n] + v[n] for n, _ in self.names if n in GEOMETRY_PARAMETERS})
         kappa = None if self.kappa0 is None else self.kappa0 + v.get("kappa", 0.0)
-        return dict(pv=p, shifts=shifts, lattice=lat, scales=scales, B=B, geometry=geo, kappa=kappa)
+        slab = None if self.slab_sign0 is None else self.slab_sign0 * (1.0 + v.get("slab_scale", 0.0))
+        return dict(pv=p, shifts=shifts, lattice=lat, scales=scales, B=B, geometry=geo, kappa=kappa, slab_sign=slab)
 
     def _wl(self):
         wl = self.geo0.params.get("wavelength") if self.geo0 is not None else None
@@ -150,6 +158,8 @@ class DetectorRefinement:
         m.cells = self.cells
         if m.parallax is not None:
             m.parallax["kappa"] = st["kappa"]
+        if m.slabs is not None:
+            m.slabs["sign"] = st["slab_sign"]
         m._upload_cells()
         return st
 
@@ -193,6 +203,10 @@ class DetectorRefinement:
                 base = self.s0 + np.array([self.values.get(f"scale:{r}", 0.0) for r in range(self.R)])
                 ds = ring_scales_debye_waller(self.prof0.centres, self._wl_any(), st["B"], base)[1]
                 out.append(Derivative("W", pack([c.scale_derivative(ds) for c in cl])))
+            elif n == "slab_scale":
+                g = slabs["g"]
+                out.append(Derivative("W", [self.slab_sign0 * dj * sum(g[r] * sd(r)[j] for r in range(self.R))
+                                            for j, dj in enumerate(slabs["depths"])]))
             elif n == "kappa":
                 if slabs is not None:
                     raise ValueError("'kappa' is the first-order parallax scale: not with depth slabs")
@@ -209,7 +223,8 @@ class DetectorRefinement:
             if n in self.priors and k == 1:
                 target, sig = self.priors[n]
                 cur = self.state()
-                val = {"B": cur["B"], "kappa": cur["kappa"]}.get(n)
+                val = {"B": cur["B"], "kappa": cur["kappa"],
+                       "slab_scale": None if cur["slab_sign"] is None else cur["slab_sign"] / self.slab_sign0}.get(n)
                 if val is None:
                     val = self.values[n]        # offsets from the start for the other parameters
                 out.append((i, val - target, sig))
