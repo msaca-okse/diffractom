@@ -1,0 +1,75 @@
+{
+ "comment": "Large media of the documentation, not stored in git. docs/fetch_media.py copies them into docs/_static/media from a local folder (--from) or a web address (--url) and checks the sha256.",
+ "files": {
+  "acquisition.poster.webp": {
+   "bytes": 45000,
+   "sha256": "fc6093a0391db7b7c059256c3c761401873e7010df7976bc38c13167e5acdca5",
+   "about": "Last frame of acquisition.webp."
+  },
+  "acquisition.webp": {
+   "bytes": 7471358,
+   "sha256": "356c7bd56ffa2ec99e9590c56849a0c3eb407dfd16ff71950c6b0385fc28cc46",
+   "about": "The Al1050 scan: the rod turns and steps across the pencil beam; measured detector frames (README A1)."
+  },
+  "al1050_dark.webp": {
+   "bytes": 88278,
+   "sha256": "b7c0d806f8ae2c5a6e2a64aa0afc63be76837b573bb551f515d6a8cc88eae8bd",
+   "about": "The same, dark."
+  },
+  "al1050_light.webp": {
+   "bytes": 88788,
+   "sha256": "11ccbe93c9b1a8a6a5e77e5de703ec5d8046d33ce298228d1c141cf5f3370c8e",
+   "about": "Al1050 orientation map with lattice cells of selected grains (README F1), light."
+  },
+  "fitting.poster.webp": {
+   "bytes": 111996,
+   "sha256": "b833deeae644769a282d717f854edc61b5e6c1e8a121c8049b655b2b924c440c",
+   "about": "Last frame of fitting.webp."
+  },
+  "fitting.webp": {
+   "bytes": 3672502,
+   "sha256": "270a23ae64acd21b95ed9bfa4eaffbd0a2ed27fb6dfcbd2f8bdd572eda752d64",
+   "about": "200 FISTA iterations on Al1050 with the bulk-ODF basis: rod, map, predicted vs measured ring 111 (README A3)."
+  },
+  "odf_basis_dark.poster.webp": {
+   "bytes": 95444,
+   "sha256": "2086c18b334faacb58815fa3e280d03940a31f2c7b86743356a67cdcfe88c21d",
+   "about": "Last frame of odf_basis_dark.webp."
+  },
+  "odf_basis_dark.webp": {
+   "bytes": 6223476,
+   "sha256": "b8ae560de3ed88594eda35b6be6a71cc0a6099b3c123b8c0fb3251b6fb59e5b4",
+   "about": "The same, dark."
+  },
+  "odf_basis_light.poster.webp": {
+   "bytes": 102868,
+   "sha256": "1091d634f9e4f5dce51856827cf33c38146a9e1b06157bb691668d471016086e",
+   "about": "Last frame of odf_basis_light.webp."
+  },
+  "odf_basis_light.webp": {
+   "bytes": 6991078,
+   "sha256": "00d767e22d2c7b1977df536d7836feaa4c90fd4aa8ff591c243ffbc2b0f74017",
+   "about": "Bulk ODF of Al1050 in the Rodrigues fundamental zone, 4 deg -> 0.5 deg levels, basis = support (README A4), light."
+  },
+  "unroll_dark.poster.webp": {
+   "bytes": 37726,
+   "sha256": "98d1ff14fe812b5516c4fade1af9fc1c51dd06f6b2308c4870572cff8fcc4f61",
+   "about": "Last frame of unroll_dark.webp."
+  },
+  "unroll_dark.webp": {
+   "bytes": 1141002,
+   "sha256": "143503b505feeb0a49557933f48aa334ab1ef209bebc8fa00a68bf72882dcda3",
+   "about": "The same, dark."
+  },
+  "unroll_light.poster.webp": {
+   "bytes": 37064,
+   "sha256": "9cea256e16cd3bd771c8c30b9c7e2a6bf19778759515777614168a27d513b401",
+   "about": "Last frame of unroll_light.webp."
+  },
+  "unroll_light.webp": {
+   "bytes": 1241146,
+   "sha256": "69bd02364db6395971add20e4f3432c03b0e5cc3f902b5907e09548280f2ebb4",
+   "about": "One detector frame unrolled into azimuth and scattering angle, ring windows summed (README A2), light."
+  }
+ }
+}

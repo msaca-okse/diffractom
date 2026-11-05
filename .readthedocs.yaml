@@ -1,0 +1,13 @@
+# Read the Docs build of the documentation (https://docs.readthedocs.io/en/stable/config-file/v2.html).
+# Not active until the project is imported on readthedocs.org. The large media are not in git: until they have a
+# public address (see docs/fetch_media.py --url), the hosted pages show placeholders for them.
+version: 2
+build:
+  os: ubuntu-24.04
+  tools:
+    python: "3.12"
+sphinx:
+  configuration: docs/conf.py
+python:
+  install:
+    - requirements: docs/requirements.txt
