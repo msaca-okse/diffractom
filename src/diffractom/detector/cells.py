@@ -153,6 +153,12 @@ class DetectorCells:
         d *= self.ring_scales[self._ring]
         return np.bincount(self._inv, weights=d, minlength=len(self.w))
 
+    def scale_derivative(self, ds):
+        """CSR weight derivative for a change ds (n_rings,) of the ring scales (unit vector: one ring's scale;
+        ring_scales_debye_waller's ds/dB: a Debye-Waller B)."""
+        d = self._vbase * self._wnode * np.asarray(ds, np.float64)[self._ring]
+        return np.bincount(self._inv, weights=d, minlength=len(self.w))
+
     def profile_derivative(self, name, ring=None):
         """CSR weight derivative for a profile parameter (profiles.gradients names: U, V, W, X, Y; "shift" of
         ring `ring`). Needs profiles with a gradients method (PseudoVoigtProfiles)."""

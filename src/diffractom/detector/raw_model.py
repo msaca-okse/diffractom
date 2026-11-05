@@ -450,7 +450,8 @@ class RawDetectorModel:
                 h = 1e-6
                 g = (c.profiles(r, tt[sel] + h) - c.profiles(r, tt[sel] - h)) / (2 * h)
             dv[sel] = fac[sel] * g * np.sin(ring_tt[r]) * np.cos(ring_tt[r]) / P["L"]
-        w1 = c.entry_derivative(dvbase=dv) * P["kappa"]
+        P["w1_base"] = c.entry_derivative(dvbase=dv)
+        w1 = P["w1_base"] * P["kappa"]
         P["w1_cpu"] = w1
         P["w1"] = clarray.to_device(self.queue, w1.astype(np.float32))
         P["tot1"] = clarray.to_device(self.queue, np.bincount(c.seg, weights=w1, minlength=c.n_seg).astype(np.float32))

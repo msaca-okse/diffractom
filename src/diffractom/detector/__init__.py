@@ -3,7 +3,10 @@ from .geometry import DetectorPixels
 from .profiles import RadialProfiles
 from .cells import DetectorCells, eta_interpolation
 from .events import EventList, EventBuilder
-from .raw_model import RawDetectorModel, powder_ring_scales
+from .raw_model import RawDetectorModel, DenseRawDetectorModel, powder_ring_scales
+from .gradients import (Derivative, GaussianSmoother, RawGradients, auto_fix, correlations, lm_step, ring_scales_debye_waller,
+                        ring_two_theta)
 
 __all__ = ["DetectorPixels", "RadialProfiles", "DetectorCells", "eta_interpolation", "EventList", "EventBuilder",
-           "RawDetectorModel", "powder_ring_scales"]
+           "RawDetectorModel", "DenseRawDetectorModel", "powder_ring_scales", "Derivative", "GaussianSmoother",
+           "RawGradients", "auto_fix", "correlations", "lm_step", "ring_scales_debye_waller", "ring_two_theta"]
