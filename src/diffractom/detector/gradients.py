@@ -146,15 +146,18 @@ def auto_fix(H, scales, min_info=1.0):
 
 
 class Derivative:
-    """dmu of one parameter: kind "W" (cell weights dW aligned with cells.w, on the texture part M), "W1" (dW on the
-    parallax part M1: e.g. model.parallax["w1_base"] for the parallax scale) or "frame" (a per-frame factor h
-    (n_frames,) of the texture and parallax parts: dmu = h (W M + W' M1), e.g. GaussianSmoother weights of a
-    scan-varying intensity scale; the background is not included)."""
+    """dmu of one parameter: kind "W" (cell weights dW aligned with cells.w, on the texture part M; with depth slabs
+    a list with one array per slab, aligned with model.slabs["cells"][j].w), "W1" (dW on the parallax part M1: e.g.
+    model.parallax["w1_base"] for the parallax scale) or "frame" (a per-frame factor h (n_frames,) of the texture
+    and parallax parts: dmu = h (W M + W' M1), e.g. GaussianSmoother weights of a scan-varying intensity scale; the
+    background is not included)."""
 
     def __init__(self, kind, values):
         if kind not in ("W", "W1", "frame"):
             raise ValueError("kind: 'W', 'W1' or 'frame'")
-        self.kind, self.values = kind, np.asarray(values, np.float64)
+        self.kind = kind
+        self.values = [np.asarray(v, np.float64) for v in values] if isinstance(values, (list, tuple)) else \
+            np.asarray(values, np.float64)
 
 
 class RawGradients:
@@ -225,16 +228,12 @@ class RawGradients:
                   np.uint64(m.op.My), np.uint64(m.n_seg), np.uint64(n_om * m.op.My * m.n_seg))
 
     def _model_pass(self, s):
-        """M (and M1) for the subset; yields (arr, e0, n) per sub-chunk with mu = the full model there."""
+        """M (M1, or the slabs' M_j) for the subset; yields (arr, e0, n) per sub-chunk with mu = the full model."""
         m = self.m
-        m.op.direct_cl(self.x, m.M, subset=m._op_subset(s))
-        if m.parallax is not None:
-            m._parallax_M1(self.x, s)
+        m._tex_forward(self.x, s)
         for a, b in m.chunks(s):
             arr, off, n = m._bind(a, b, ())
-            m._gather(arr, off, n)
-            if m.parallax is not None:
-                m._parallax_gather(arr, off, n)
+            m._tex_gather(arr, off, n)
             if self.beta is not None:
                 m._bg_gather(self.beta, arr, off, n)
             for i0 in range(0, n, self.chunk):
@@ -250,8 +249,12 @@ class RawGradients:
         """D at (x, beta); with data_space also G = dD/dM and C (and G1 = dD/dM1 with parallax). Returns D."""
         m, q = self.m, self.q
         self.x, self.beta = self._as_dev(x), self._as_dev(beta)
+        S = m.slabs
+        if data_space and S is not None and getattr(self, "Gs", None) is None:
+            self.Gs = [self.G] + [clarray.zeros(q, m.op.data_shape, np.float32) for _ in range(S["J"] - 1)]
         if data_space:
-            self.G.fill(0.0)
+            for g in (self.Gs if S is not None else [self.G]):
+                g.fill(0.0)
             self.C.fill(0.0)
             if m.parallax is not None:
                 if self.G1 is None:
@@ -271,8 +274,15 @@ class RawGradients:
                 nm, cv, _ = self._bufs(n)
                 self._resid(nm, cv, arr["mu"], arr["count"], np.uint64(e0), range=slice(0, n))
                 args = (arr["frame"].data, arr["cell"].data, m.ptr_gpu.data, m.seg_gpu.data)
-                self._launch("scat_local", n, self.G.data, *args, m.w_gpu.data, m.expo_gpu.data, nm.data,
-                             np.uint64(e0), np.uint64(n), np.uint64(m.n_seg), np.int32(0), np.float32(-1.0))
+                if S is None:
+                    self._launch("scat_local", n, self.G.data, *args, m.w_gpu.data, m.expo_gpu.data, nm.data,
+                                 np.uint64(e0), np.uint64(n), np.uint64(m.n_seg), np.int32(0), np.float32(-1.0))
+                else:
+                    for j, (ptr, seg, w, _) in enumerate(S["gpu"]):
+                        self._launch("scat_local", n, self.Gs[j].data, arr["frame"].data, arr["cell"].data, ptr.data,
+                                     seg.data, w.data, m.expo_gpu.data, nm.data, np.uint64(e0), np.uint64(n),
+                                     np.uint64(m.n_seg), np.int32(0), np.float32(-1.0))
+                # the curvature with the model's (unshifted) cells: the plain model's Gauss-Newton blocks for slabs
                 self._launch("scat_local", n, self.C.data, *args, m.w_gpu.data, m.expo_gpu.data, cv.data,
                              np.uint64(e0), np.uint64(n), np.uint64(m.n_seg), np.int32(1), np.float32(1.0))
                 if m.parallax is not None:
@@ -280,9 +290,7 @@ class RawGradients:
                                  nm.data, np.uint64(e0), np.uint64(n), np.uint64(m.n_seg), np.int32(0),
                                  np.float32(-1.0))
             if first:                            # a subset without events still has its all-cell sum
-                m.op.direct_cl(self.x, m.M, subset=m._op_subset(s))
-                if m.parallax is not None:
-                    m._parallax_M1(self.x, s)
+                m._tex_forward(self.x, s)
                 self._all_cell_terms(s, data_space)
                 lin += self._lin_s
         if self.beta is not None:
@@ -293,6 +301,14 @@ class RawGradients:
 
     def _all_cell_terms(self, s, data_space):
         m = self.m
+        if m.slabs is not None:
+            self._lin_s = 0.0
+            for j, (_, _, _, tot) in enumerate(m.slabs["gpu"]):
+                self._fill(self.T, m.expo_gpu, tot, s)
+                self._lin_s += float(self._dot(self.T, m.slabs["M"][j]).get())
+                if data_space:
+                    self.Gs[j] += self.T
+            return
         self._fill(self.T, m.expo_gpu, m.tot_gpu, s)
         self._lin_s = float(self._dot(self.T, m.M).get())
         if data_space:
@@ -318,9 +334,42 @@ class RawGradients:
             out.append((c, g))
         return out
 
-    def pf(self, groups=("rot", "sigma"), hessian=True):
-        """PFGradient on G (and the parallax part); dict as PFGradient ("hess" from C, texture part only)."""
+    def _slab_pf(self, groups, hessian):
+        """PF gradients with depth slabs: sum over slabs of PFGradient with the slab's weighted projection; the
+        Gauss-Newton blocks from the plain projection and the curvature C (cross-slab terms of the blocks left out)."""
         from ..differentiable import PFGradient
+        m, op = self.m, self.m.op
+        S = m.slabs
+        if getattr(self, "_pg0", None) is None:
+            self._pg0 = PFGradient(op, hessian=False)
+        pg = self._pg0
+        plain = pg._project
+        out = None
+        try:
+            for j in range(S["J"]):
+                def proj(c, ib, j=j):
+                    b = op.batches[ib]
+                    op.radon.gather(c, op._img_k, b["k_start"], b["K_batch"], op.K_batch_max)
+                    S["ao"]._radon_fwd(op._img_k, op.coeffs_sino_C, j, op.K_batch_max)
+                    return op.coeffs_sino_C
+                pg._project = proj
+                g = pg(self.x, self.Gs[j], groups=groups)
+                out = g if out is None else {k: out[k] + g[k] for k in groups}
+        finally:
+            pg._project = plain
+        if hessian:
+            if getattr(self, "_pgh", None) is None:
+                self._pgh = PFGradient(op, hessian=True)
+            self.T.fill(0.0)
+            out["hess"] = self._pgh(self.x, self.T, groups=groups, curv=self.C)["hess"]
+        return out
+
+    def pf(self, groups=("rot", "sigma"), hessian=True):
+        """PFGradient on G (and the parallax part, or summed over depth slabs); dict as PFGradient ("hess" from C,
+        texture part only)."""
+        from ..differentiable import PFGradient
+        if self.m.slabs is not None:
+            return self._slab_pf(groups, hessian)
         if getattr(self, "_pg", None) is None or self._pg.hessian != bool(hessian):
             self._pg = PFGradient(self.m.op, hessian=hessian)
         out = self._pg(self.x, self.G, groups=groups, curv=self.C if hessian else None)
@@ -334,6 +383,8 @@ class RawGradients:
     def projection(self):
         """ProjGradient (per-angle detector shifts, centre of rotation) on G (and the parallax part)."""
         from ..differentiable import ProjGradient
+        if self.m.slabs is not None:
+            raise NotImplementedError("projection gradients with depth slabs")
         if getattr(self, "_pj", None) is None:
             self._pj = ProjGradient(self.m.op)
         out = self._pj(self.x, self.G)
@@ -344,49 +395,57 @@ class RawGradients:
         return out
 
     # ------------------------------------------------------------------ detector-layer parameters
+    def _channels(self, d, expo):
+        """[(M array, ptr, seg, dW device, exposure device, all-cell sums device)] whose gathers sum to dmu of d."""
+        m, q = self.m, self.q
+        S = m.slabs
+        up = lambda a: clarray.to_device(q, np.asarray(a, np.float32))
+        if d.kind == "frame":
+            eh = up(expo * d.values)
+            if S is not None:
+                return [(S["M"][j], ptr, seg, w, eh, tot) for j, (ptr, seg, w, tot) in enumerate(S["gpu"])]
+            ch = [(m.M, m.ptr_gpu, m.seg_gpu, m.w_gpu, eh, m.tot_gpu)]
+            if m.parallax is not None:
+                ch.append((m.parallax["M1"], m.ptr_gpu, m.seg_gpu, m.parallax["w1"], eh, m.parallax["tot1"]))
+            return ch
+        if d.kind == "W1":
+            if m.parallax is None:
+                raise ValueError("a W1 derivative needs the parallax term")
+            return [(m.parallax["M1"], m.ptr_gpu, m.seg_gpu, up(d.values), m.expo_gpu,
+                     up(np.bincount(m.cells.seg, weights=d.values, minlength=m.n_seg)))]
+        if S is not None:
+            if not isinstance(d.values, list) or len(d.values) != S["J"]:
+                raise ValueError("with depth slabs a 'W' derivative is a list with one array per slab")
+            return [(S["M"][j], ptr, seg, up(v), m.expo_gpu,
+                     up(np.bincount(S["cells"][j].seg, weights=v, minlength=m.n_seg)))
+                    for j, ((ptr, seg, w, tot), v) in enumerate(zip(S["gpu"], d.values))]
+        return [(m.M, m.ptr_gpu, m.seg_gpu, up(d.values), m.expo_gpu,
+                 up(np.bincount(m.cells.seg, weights=d.values, minlength=m.n_seg)))]
+
     def detector(self, derivs, priors=None):
         """(gradient (P,), Gauss-Newton matrix (P, P)) for the Derivative list derivs at the point of the last
         evaluate. priors: [(index, value - target, sigma)] Gaussian restraints, added to both."""
-        m, q = self.m, self.q
+        m = self.m
         P = len(derivs)
         grad, H = np.zeros(P), np.zeros((P, P))
         expo = m.expo_gpu.get().astype(np.float64)
-        dev = []
-        for d in derivs:
-            if d.kind == "frame":
-                dev.append((m.w_gpu, clarray.to_device(q, (expo * d.values).astype(np.float32)), m.tot_gpu, "frame"))
-            else:
-                if d.kind == "W1" and m.parallax is None:
-                    raise ValueError("a W1 derivative needs the parallax term")
-                dw = clarray.to_device(q, d.values.astype(np.float32))
-                tot = clarray.to_device(q, np.bincount(m.cells.seg, weights=d.values,
-                                                       minlength=m.n_seg).astype(np.float32))
-                dev.append((dw, m.expo_gpu, tot, d.kind))
-
-        def src(kind):
-            return m.parallax["M1"] if kind == "W1" else m.M
-
+        chans = [self._channels(d, expo) for d in derivs]
         for s in self._subsets():
             first = True
             for arr, e0, n in self._model_pass(s):
                 if first:                        # all-cell sums of dmu
-                    for k, (dw, ex, tot, kind) in enumerate(dev):
-                        self._fill(self.T, ex, tot, s)
-                        grad[k] += float(self._dot(self.T, src(kind)).get())
-                        if kind == "frame" and m.parallax is not None:
-                            self._fill(self.T, ex, m.parallax["tot1"], s)
-                            grad[k] += float(self._dot(self.T, m.parallax["M1"]).get())
+                    for k, ch in enumerate(chans):
+                        for M, ptr, seg, dw, ex, tot in ch:
+                            self._fill(self.T, ex, tot, s)
+                            grad[k] += float(self._dot(self.T, M).get())
                     first = False
                 nm, cv, D = self._bufs(n, P)
                 self._resid(nm, cv, arr["mu"], arr["count"], np.uint64(e0), range=slice(0, n))
-                for k, (dw, ex, tot, kind) in enumerate(dev):
-                    self._launch("gath_local", n, src(kind).data, arr["frame"].data, arr["cell"].data,
-                                 m.ptr_gpu.data, m.seg_gpu.data, dw.data, ex.data, D[k].data, np.uint64(e0),
-                                 np.uint64(n), np.uint64(m.n_seg), np.int32(0))
-                    if kind == "frame" and m.parallax is not None:
-                        self._launch("gath_local", n, m.parallax["M1"].data, arr["frame"].data, arr["cell"].data,
-                                     m.ptr_gpu.data, m.seg_gpu.data, m.parallax["w1"].data, ex.data, D[k].data,
-                                     np.uint64(e0), np.uint64(n), np.uint64(m.n_seg), np.int32(1))
+                for k, ch in enumerate(chans):
+                    for i, (M, ptr, seg, dw, ex, tot) in enumerate(ch):
+                        self._launch("gath_local", n, M.data, arr["frame"].data, arr["cell"].data, ptr.data,
+                                     seg.data, dw.data, ex.data, D[k].data, np.uint64(e0), np.uint64(n),
+                                     np.uint64(m.n_seg), np.int32(i > 0))
                 for k in range(P):
                     grad[k] -= float(self._dot(D[k][:n], nm[:n]).get())
                     for l in range(k + 1):

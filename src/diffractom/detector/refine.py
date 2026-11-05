@@ -155,41 +155,47 @@ class DetectorRefinement:
 
     # ------------------------------------------------------------------ derivatives
     def derivatives(self):
+        """Derivative list of the free parameters at the current state (per slab with depth slabs)."""
         st = self.state()
-        c = self.cells
+        slabs = self.model.slabs
+        cl = slabs["cells"] if slabs is not None else [self.cells]
+        pack = (lambda vals: list(vals)) if slabs is not None else (lambda vals: vals[0])
         out = []
         shift_d = {}
 
         def sd(r):
             if r not in shift_d:
-                shift_d[r] = c.profile_derivative("shift", r)
+                shift_d[r] = [c.profile_derivative("shift", r) for c in cl]
             return shift_d[r]
         geo_names = [n for n, _ in self.names if n in GEOMETRY_PARAMETERS]
         if geo_names:
             dtt, deta = st["geometry"].jacobian(self.pix0.index, geo_names)
         for n, k in self.names:
             if n in PV:
-                out.append(Derivative("W", c.profile_derivative(n)))
+                out.append(Derivative("W", pack([c.profile_derivative(n) for c in cl])))
             elif n.startswith("shift:"):
-                out.append(Derivative("W", sd(int(n.split(":")[1]))))
+                out.append(Derivative("W", pack(sd(int(n.split(":")[1])))))
             elif n == "lattice":
                 dtt_lat = ring_two_theta(self.lat["hkl"], st["lattice"], self.lat["wl"])[1] @ self.lat["C"]   # (R, m)
                 for i in range(k):
-                    out.append(Derivative("W", sum(dtt_lat[r, i] * sd(r) for r in range(self.R))))
+                    out.append(Derivative("W", pack([sum(dtt_lat[r, i] * sd(r)[j] for r in range(self.R))
+                                                     for j in range(len(cl))])))
             elif n in GEOMETRY_PARAMETERS:
-                out.append(Derivative("W", c.geometry_derivative(dtt[n], deta[n])))
+                out.append(Derivative("W", pack([c.geometry_derivative(dtt[n], deta[n]) for c in cl])))
             elif n.startswith("scale:"):
                 r = int(n.split(":")[1])
                 e = np.zeros(self.R)
                 e[r] = 1.0
                 if self.B or any(m == "B" for m, _ in self.names):
                     e = e * ring_scales_debye_waller(self.prof0.centres, self._wl_any(), st["B"], np.ones(self.R))[0]
-                out.append(Derivative("W", c.scale_derivative(e)))
+                out.append(Derivative("W", pack([c.scale_derivative(e) for c in cl])))
             elif n == "B":
                 base = self.s0 + np.array([self.values.get(f"scale:{r}", 0.0) for r in range(self.R)])
                 ds = ring_scales_debye_waller(self.prof0.centres, self._wl_any(), st["B"], base)[1]
-                out.append(Derivative("W", c.scale_derivative(ds)))
+                out.append(Derivative("W", pack([c.scale_derivative(ds) for c in cl])))
             elif n == "kappa":
+                if slabs is not None:
+                    raise ValueError("'kappa' is the first-order parallax scale: not with depth slabs")
                 out.append(Derivative("W1", self.model.parallax["w1_base"]))
         return out
 
