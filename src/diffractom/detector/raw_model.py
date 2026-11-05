@@ -441,8 +441,8 @@ class RawDetectorModel:
         if P is None:
             return
         c = self.cells
-        tt = c.pixels.two_theta[c._pixe]
-        fac = c.pixels.factor[c._pixe]
+        tt = c._tte
+        fac = c._entry_factor()
         dv = np.zeros(len(c._cell))
         ring_tt = np.asarray(self.op.two_theta_peaks, np.float64)
         for r in range(c.n_rings):

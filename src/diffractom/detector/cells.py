@@ -71,20 +71,34 @@ class DetectorCells:
         self.n_rings = profiles.n_rings
         self.n_seg = self.n_eta * self.n_rings
         P = pixels.n_pixels
-        # radial weights: (pixel, ring) pairs with rho > 0
-        pix, ring, val = [], [], []
+        # radial weights: (pixel, ring) pairs with rho > 0; with sub-pixel samples (pixels.sub_two_theta) one entry
+        # per sample with 1/S of the pixel factor (the profile and the eta interpolation averaged over the pixel)
+        sub_tt = getattr(pixels, "sub_two_theta", None)
+        sub_eta = getattr(pixels, "sub_eta", None)
+        S = 1 if sub_tt is None else sub_tt.shape[1]
+        pix, ring, val, tte, etae = [], [], [], [], []
         for r in range(self.n_rings):
             lo, hi = profiles.window(r)
-            sel = np.flatnonzero((pixels.two_theta >= lo) & (pixels.two_theta <= hi))
-            v = profiles(r, pixels.two_theta[sel]) * pixels.factor[sel]
-            keep = v > 0
-            pix.append(sel[keep])
-            ring.append(np.full(keep.sum(), r, dtype=np.int64))
-            val.append(v[keep])
-        pix, ring, val = np.concatenate(pix), np.concatenate(ring), np.concatenate(val)
-        j0, j1, w0, w1 = eta_interpolation(pixels.eta[pix], self.n_eta, self.eta_angle_range)
+            if S == 1:
+                sel = np.flatnonzero((pixels.two_theta >= lo) & (pixels.two_theta <= hi))
+            else:
+                sel = np.flatnonzero((sub_tt.max(axis=1) >= lo) & (sub_tt.min(axis=1) <= hi))
+            for s in range(S):
+                t = pixels.two_theta[sel] if S == 1 else sub_tt[sel, s]
+                v = profiles(r, t) * pixels.factor[sel]
+                if S > 1:
+                    v = v / S
+                keep = v > 0
+                pix.append(sel[keep])
+                ring.append(np.full(keep.sum(), r, dtype=np.int64))
+                val.append(v[keep])
+                tte.append(t[keep])
+                etae.append(pixels.eta[sel[keep]] if S == 1 else sub_eta[sel[keep], s])
+        pix, ring, val, tte, etae = (np.concatenate(a) for a in (pix, ring, val, tte, etae))
+        self.n_samples = S
+        j0, j1, w0, w1 = eta_interpolation(etae, self.n_eta, self.eta_angle_range)
         ok = j0 >= 0
-        pix, ring, val, j0, j1, w0, w1 = (a[ok] for a in (pix, ring, val, j0, j1, w0, w1))
+        pix, ring, val, tte, j0, j1, w0, w1 = (a[ok] for a in (pix, ring, val, tte, j0, j1, w0, w1))
         # d w1 / d eta = 1 / bin (0 where the interpolation is clamped)
         dbin = (float(self.eta_angle_range[1]) - float(self.eta_angle_range[0])) / self.n_eta
         dw1 = np.where(j1 != j0, 1.0 / dbin, 0.0)
@@ -108,7 +122,7 @@ class DetectorCells:
         else:
             self.n_cells = int(pixel_cell.max()) + 1 if modelled.any() else 0
         keep = pixel_cell[pix] >= 0
-        pix, ring, val, j0, j1, w0, w1, dw1 = (a[keep] for a in (pix, ring, val, j0, j1, w0, w1, dw1))
+        pix, ring, val, tte, j0, j1, w0, w1, dw1 = (a[keep] for a in (pix, ring, val, tte, j0, j1, w0, w1, dw1))
         # entries (cell, seg, value) for both interpolation nodes; the ring scale enters later (scaled weights)
         cell = pixel_cell[pix]
         self._cell = np.concatenate((cell, cell))
@@ -117,11 +131,12 @@ class DetectorCells:
         self._val = np.concatenate((val * w0, val * w1))
         # per entry: the pixel, the radial factor (factor x rho) and the eta weight with its eta derivative
         self._pixe = np.concatenate((pix, pix))
+        self._tte = np.concatenate((tte, tte))           # two-theta of the entry's sample
         self._vbase = np.concatenate((val, val))
         self._wnode = np.concatenate((w0, w1))
         self._dwdeta = np.concatenate((-dw1, dw1))
         nz = (self._val > 0) | (self._dwdeta != 0)
-        for name in ("_cell", "_seg", "_ring", "_val", "_pixe", "_vbase", "_wnode", "_dwdeta"):
+        for name in ("_cell", "_seg", "_ring", "_val", "_pixe", "_tte", "_vbase", "_wnode", "_dwdeta"):
             setattr(self, name, getattr(self, name)[nz])
         self.set_ring_scales(np.ones(self.n_rings) if ring_scales is None else ring_scales)
 
@@ -151,6 +166,11 @@ class DetectorCells:
                              ring_scales=self.ring_scales if ring_scales is None else ring_scales,
                              cell_of_pixel=self._cell_of_pixel_in, fixed_cells=self._fixed)
 
+    def _entry_factor(self):
+        """The pixel factor of every entry's sample (factor / S with S sub-pixel samples)."""
+        f = self.pixels.factor[self._pixe]
+        return f / self.n_samples if self.n_samples > 1 else f
+
     def entry_derivative(self, dvbase=None, deta=None):
         """Derivative of the CSR weights (aligned with self.seg / self.w, float64) for per-entry derivatives of
         the radial factor (dvbase: d(factor x rho) / d parameter) and of the pixel's eta (deta)."""
@@ -171,8 +191,8 @@ class DetectorCells:
     def profile_derivative(self, name, ring=None):
         """CSR weight derivative for a profile parameter (profiles.gradients names: U, V, W, X, Y; "shift" of
         ring `ring`). Needs profiles with a gradients method (PseudoVoigtProfiles)."""
-        tt = self.pixels.two_theta[self._pixe]
-        fac = self.pixels.factor[self._pixe]
+        tt = self._tte
+        fac = self._entry_factor()
         dv = np.zeros(len(self._cell))
         rings = range(self.n_rings) if ring is None else [ring]
         for r in rings:
@@ -186,8 +206,8 @@ class DetectorCells:
     def geometry_derivative(self, dtt_pix, deta_pix):
         """CSR weight derivative for a geometry parameter, from the per-used-pixel derivatives of two-theta and
         eta (DetectorGeometry.jacobian on pixels.index). The pixel factor's derivative is neglected."""
-        tt = self.pixels.two_theta[self._pixe]
-        fac = self.pixels.factor[self._pixe]
+        tt = self._tte
+        fac = self._entry_factor()
         dv = np.zeros(len(self._cell))
         for r in range(self.n_rings):
             sel = self._ring == r

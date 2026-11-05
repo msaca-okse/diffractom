@@ -26,6 +26,9 @@ class DetectorPixels:
     shape : the frame shape
     eta_extent : (P,) float64, the pixel's extent in eta (radians; pixel size / radius), for the model's eta nodes
     two_theta_extent : (P,) float64, the pixel's extent in two-theta (radians)
+    sub_two_theta, sub_eta : optional (P, S) two-theta and eta at S sample points inside each pixel
+        (DetectorGeometry.subpixel_angles): the cells then average the radial profile and the eta interpolation over
+        the pixel (pixel integration) instead of taking them at the centre
     """
     two_theta: np.ndarray
     eta: np.ndarray
@@ -34,6 +37,8 @@ class DetectorPixels:
     shape: tuple
     eta_extent: np.ndarray
     two_theta_extent: np.ndarray
+    sub_two_theta: np.ndarray = None
+    sub_eta: np.ndarray = None
 
     @property
     def n_pixels(self):
@@ -42,8 +47,18 @@ class DetectorPixels:
     def subset(self, keep):
         """The pixels where keep (boolean over the used pixels) is True."""
         keep = np.asarray(keep, dtype=bool)
+        sub = lambda a: None if a is None else a[keep]
         return DetectorPixels(self.two_theta[keep], self.eta[keep], self.factor[keep], self.index[keep], self.shape,
-                              self.eta_extent[keep], self.two_theta_extent[keep])
+                              self.eta_extent[keep], self.two_theta_extent[keep], sub(self.sub_two_theta),
+                              sub(self.sub_eta))
+
+    def with_subpixels(self, geometry, n):
+        """The same pixels with n x n sample points per pixel from the geometry (pixel integration in the cells)."""
+        from dataclasses import replace
+        if n <= 1:
+            return replace(self, sub_two_theta=None, sub_eta=None)
+        tt, eta = geometry.subpixel_angles(self.index, n)
+        return replace(self, sub_two_theta=tt, sub_eta=eta)
 
     def in_windows(self, two_theta_rings, half_widths):
         """Boolean over the used pixels: within half_widths (radians, scalar or per ring) of a ring's two-theta."""
@@ -151,10 +166,10 @@ class DetectorGeometry:
         g.__dict__ = {**self.__dict__, "params": {**self.params, **{k: float(v) for k, v in changes.items()}}}
         return g
 
-    def _tilted(self, index, p):
+    def _tilted(self, index, p, offset=(0.0, 0.0)):
         i, j = np.divmod(np.asarray(index, dtype=np.int64), self.shape[1])
-        p1 = (i + 0.5) * self.pixel1 - p["poni1"]
-        p2 = (j + 0.5) * self.pixel2 - p["poni2"]
+        p1 = (i + 0.5 + offset[0]) * self.pixel1 - p["poni1"]
+        p2 = (j + 0.5 + offset[1]) * self.pixel2 - p["poni2"]
         L = p["dist"]
         c1, s1 = np.cos(p["rot1"]), np.sin(p["rot1"])
         c2, s2 = np.cos(p["rot2"]), np.sin(p["rot2"])
@@ -164,10 +179,17 @@ class DetectorGeometry:
         t3 = p1 * s2 - p2 * c2 * s1 + L * c1 * c2
         return t1, t2, t3
 
-    def angles(self, index, params=None):
-        """(two_theta, eta) in radians at the centres of the frame pixels `index` (flat), with the corrections."""
+    def subpixel_angles(self, index, n, params=None):
+        """(two_theta, eta), each (P, n * n), at the centres of an n x n grid of sub-pixels of the pixels `index`."""
+        out = [self.angles(index, params, offset=((a + 0.5) / n - 0.5, (b + 0.5) / n - 0.5))
+               for a in range(n) for b in range(n)]
+        return np.stack([o[0] for o in out], 1), np.stack([o[1] for o in out], 1)
+
+    def angles(self, index, params=None, offset=(0.0, 0.0)):
+        """(two_theta, eta) in radians at the centres of the frame pixels `index` (flat), with the corrections
+        (offset: a position inside the pixel, in pixels from its centre)."""
         p = self.params if params is None else {**self.params, **params}
-        t1, t2, t3 = self._tilted(index, p)
+        t1, t2, t3 = self._tilted(index, p, offset)
         tan2t = np.hypot(t1, t2) / t3
         chi = np.arctan2(t1, t2)
         eta = np.mod(self.eta_sign * chi + self.eta_offset, 2 * np.pi)
