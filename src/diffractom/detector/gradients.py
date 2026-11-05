@@ -172,10 +172,8 @@ class RawGradients:
         ctx = model.ctx
         prg = cl.Program(ctx, _KER).build()
         self.k = {n: cl.Kernel(prg, n) for n in ("gath_local", "scat_local", "row_scale")}
-        shape = model.op.data_shape
-        self.G = clarray.zeros(self.q, shape, np.float32)
-        self.C = clarray.zeros(self.q, shape, np.float32)
-        self.T = clarray.zeros(self.q, shape, np.float32)
+        self.G = self.C = None                  # allocated by the first evaluate(data_space=True)
+        self.T = clarray.zeros(self.q, model.op.data_shape, np.float32)
         self.G1 = None
         self._resid = ElementwiseKernel(ctx, "float *nm, float *c, const float *mu, const float *cnt, const ulong e0",
                                         "const float m = fmax(mu[e0 + i], 1e-12f), k = cnt[e0 + i];"
@@ -250,6 +248,9 @@ class RawGradients:
         m, q = self.m, self.q
         self.x, self.beta = self._as_dev(x), self._as_dev(beta)
         S = m.slabs
+        if data_space and self.G is None:
+            self.G = clarray.zeros(q, m.op.data_shape, np.float32)
+            self.C = clarray.zeros(q, m.op.data_shape, np.float32)
         if data_space and S is not None and getattr(self, "Gs", None) is None:
             self.Gs = [self.G] + [clarray.zeros(q, m.op.data_shape, np.float32) for _ in range(S["J"] - 1)]
         if data_space:
