@@ -315,8 +315,30 @@ with `integrate2d` and `eta_angle_range = [0, 360]` does (eta = chi + 180 deg); 
 frames this way reproduces such an integration. Cells (`cell_of_pixel`) sum the counts of several
 pixels, which keeps the likelihood exact Poisson and saves memory where most pixels count
 (background). `ListModeSPDHG` is the list-mode SPDHG of Schramm & Holler (2022), with one dual
-variable per event; `ListModeMLEM` (EM / OSEM) is the step-free reference. Not modelled yet:
-background, the position along the beam (parallax), several phases.
+variable per event; `ListModeMLEM` (EM / OSEM) is the step-free reference.
+
+The rest of the detector is modelled too. A smooth background (`BackgroundBasis`: hats in two-theta
+x periodic hats in eta, per group of frames, e.g. per translation) is fitted with the texture.
+Ring profiles are pseudo-Voigts with Caglioti widths (`PseudoVoigtProfiles`), the detector geometry
+follows pyFAI plus MIDAS's distortion and sensor-parallax terms (`DetectorGeometry`), and the profile
+can be integrated over the pixel (`DetectorPixels.with_subpixels`). The position of a voxel along the
+beam moves its rings (a voxel at depth d puts ring r at 2theta_r + d sin 2theta_r cos 2theta_r / L):
+`RawDetectorModel.set_depth_slabs` models this by cutting the sample into slabs by depth, each with its
+own weighted projection and its own shifted profiles (`set_parallax` is the first-order version).
+`RawGradients` gives the deviance's gradient and Gauss-Newton matrix for every parameter: orientations,
+widths, Bragg angles, the rotation axis and per-angle shifts through `PFGradient` / `ProjGradient`;
+profile widths and shifts, lattice parameters (any crystal system), geometry, ring scales, a
+Debye-Waller B, the parallax scale and scan-varying intensity scales (`GaussianSmoother`) through
+derivatives of the cell weights. `DetectorRefinement` refines the detector layer by
+Levenberg-Marquardt with restraints, standard errors and parameter correlations (ideas from DIALS and
+MIDAS). Not modelled yet: several phases.
+
+On Al1050 (a reduced problem: 31 rotation bins, the four inner rings, 20 % of the angles held out;
+held-out deviance per raw cell / per 2-degree window sum) the raw fit predicts the integrated data
+better than a fit to the integrated data does: 230.5 / 413.6 against 237.8 / 422.1 (233.8 / 418.5 for
+1-degree windows). Depth slabs lower the deviance of the counts by a quarter (174.9 / 408.0 with three
+slabs, 171.7 / 408.1 with nine), and the fitted parallax scale is 1.01. Integrating the profile over
+the pixel made no difference there.
 
 On the simulated aluminium samples the raw-detector fit reaches the maps of an integration with
 fine eta bins: ground-truth median misorientation 0.208 deg (1 deg sample) against 0.216 deg for
