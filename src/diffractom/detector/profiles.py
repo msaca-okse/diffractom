@@ -152,21 +152,26 @@ class PseudoVoigtProfiles:
     centres : (R,) ring positions (radians); shifts (R,) are added to them (refinable, e.g. from the lattice
     parameters: d(2theta) = -2 tan(theta) da / a for a cubic lattice). The profile is cut at `cut` total FWHMs from
     the centre (zero beyond; the cut removes a few percent of a Lorentzian's area, which the ring scales absorb).
+    taper > 0: the profile goes to zero smoothly over the last `taper` FWHMs before the cut (cos^2), so that the
+    model is continuous in the widths, shifts and geometry (a hard cut jumps by ~1/(1 + (2 cut)^2) of the Lorentzian
+    peak when a pixel crosses it; use taper ~1 for refinement).
     Same interface as RadialProfiles (window, __call__), plus gradients for refinement.
     """
 
-    def __init__(self, centres, U=0.0, V=0.0, W=1e-8, X=0.0, Y=0.0, shifts=None, cut=6.0):
+    def __init__(self, centres, U=0.0, V=0.0, W=1e-8, X=0.0, Y=0.0, shifts=None, cut=6.0, taper=0.0):
         self.centres = np.atleast_1d(np.asarray(centres, dtype=np.float64))
         self.shifts = np.zeros_like(self.centres) if shifts is None else np.asarray(shifts, np.float64).copy()
         self.p = {"U": float(U), "V": float(V), "W": float(W), "X": float(X), "Y": float(Y)}
         self.cut = float(cut)
+        self.taper = float(taper)
 
     @property
     def n_rings(self):
         return len(self.centres)
 
     def copy(self, **changes):
-        out = PseudoVoigtProfiles(self.centres, shifts=self.shifts, cut=self.cut, **{**self.p, **changes})
+        out = PseudoVoigtProfiles(self.centres, shifts=self.shifts, cut=self.cut, taper=self.taper,
+                                  **{**self.p, **changes})
         return out
 
     def centre(self, r):
@@ -194,7 +199,12 @@ class PseudoVoigtProfiles:
         sigma, gamma = self._widths(r, p)
         x = np.asarray(two_theta, dtype=np.float64) - (self.centre(r) + shift)
         v, f = tch_pseudo_voigt(x, sigma, gamma)
-        return np.where(np.abs(x) <= self.cut * f, v, 0.0)
+        ax = np.abs(x)
+        if self.taper > 0:          # cos^2 taper over the last `taper` FWHMs: continuous in every parameter
+            t0 = (self.cut - self.taper) * f
+            u = np.clip((ax - t0) / (self.taper * f), 0.0, 1.0)
+            v = v * np.cos(0.5 * np.pi * u) ** 2
+        return np.where(ax <= self.cut * f, v, 0.0)
 
     def width(self, r):
         return self.fwhm(r) / 2.3548
