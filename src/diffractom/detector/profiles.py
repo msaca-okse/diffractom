@@ -225,3 +225,32 @@ class PseudoVoigtProfiles:
             h = rel_step * max(abs(base), {"U": 1e-8, "V": 1e-8, "W": 1e-8, "X": 1e-5, "Y": 1e-5}[n])
             out[n] = (self(r, tt, p={**self.p, n: base + h}) - self(r, tt, p={**self.p, n: base - h})) / (2 * h)
         return out
+
+
+class ShiftedProfiles:
+    """Profiles moved by delta_r (radians) per ring: rho_r(2theta - delta_r) (the cells of a depth slab, raw_model)."""
+
+    def __init__(self, base, delta):
+        self.base = base
+        self.delta = np.asarray(delta, dtype=np.float64).reshape(base.n_rings)
+
+    @property
+    def n_rings(self):
+        return self.base.n_rings
+
+    def window(self, r):
+        lo, hi = self.base.window(r)
+        return lo + self.delta[r], hi + self.delta[r]
+
+    def __call__(self, r, two_theta):
+        return self.base(r, np.asarray(two_theta, dtype=np.float64) - self.delta[r])
+
+    def centre(self, r):
+        return self.base.centre(r) + self.delta[r]
+
+    def width(self, r):
+        return self.base.width(r)
+
+    def gradients(self, r, two_theta, names=None, **kw):
+        tt = np.asarray(two_theta, dtype=np.float64) - self.delta[r]
+        return self.base.gradients(r, tt, **({} if names is None else {"names": names}), **kw)

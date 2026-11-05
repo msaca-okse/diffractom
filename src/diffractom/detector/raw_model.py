@@ -223,6 +223,7 @@ class RawDetectorModel:
         self.k = {n: cl.Kernel(self.prg, n) for n in ("ev_gather", "ev_scatter", "fill_sensitivity", "bg_gather",
                                                       "bg_scatter", "ev_gather_add", "rows_combine", "coef_mul")}
         self.parallax = None
+        self.slabs = None
         self.bgb = background_basis
         if background_basis is not None:
             bb = background_basis
@@ -247,6 +248,8 @@ class RawDetectorModel:
     def _upload_cells(self):
         if getattr(self, "parallax", None) is not None:
             self.update_parallax_weights()
+        if getattr(self, "slabs", None) is not None:
+            self._slab_cells()
         c = self.cells
         self.ptr_gpu = clarray.to_device(self.queue, c.ptr.astype(np.int32))
         self.seg_gpu = clarray.to_device(self.queue, c.seg.astype(np.int32))
@@ -266,6 +269,8 @@ class RawDetectorModel:
             self.subsets = [np.arange(op.N_Omega)]
             self._op_subsets = False
         else:
+            if getattr(self, "slabs", None) is not None:
+                raise NotImplementedError("depth slabs need subsets=1")
             self.subsets = op.set_omega_subsets(subsets)
             self._op_subsets = True
         M = len(self.subsets)
@@ -493,6 +498,168 @@ class RawDetectorModel:
         tot1 = P["tot1"].get().astype(np.float64)
         return float(e @ (M1.astype(np.float64) @ tot1))
 
+    # ---------------------------------------------------------------- depth slabs (exact parallax)
+    def set_depth_slabs(self, depth_x, depth_y, cos_a, sin_a, distance, depths, sign=1.0):
+        """Sample-position parallax, exactly up to the depth discretisation: a voxel at depth d along the beam puts
+        its spots at  2theta_r + sign * d * sin(2theta_r) cos(2theta_r) / L  (L = sample-detector distance; for
+        the pixel-driven depth d = cos(a) X + sin(a) Y of image pixel (row, col) at projection angle a, X, Y:
+        depth_x, depth_y (Ny, Nx) in the units of `distance`; sign: the direction of the beam in that frame).
+        The sample is cut into J slabs by depth with hat weights on the nodes `depths` (piecewise-linear in depth;
+        the end slabs take all beyond them): slab j has its own projection (the native projector weighted per angle
+        and pixel by the hat) and its own cells (the profiles moved by the slab's shift), and
+            mu = sum_j W_j A_j x + background,   sum_j A_j = A.
+        Cost and memory: J projections and PF products per pass, J data-sized GPU arrays. The cells need a fixed
+        numbering (built with cell_of_pixel, or each modelled pixel is kept as its cell). Rotation subsets, the
+        first-order parallax term and the local operator are not supported with it."""
+        from ..differentiable.absorption import AbsorptionOperator
+        if self.parallax is not None:
+            raise ValueError("the first-order parallax term and depth slabs exclude each other")
+        if self.n_subsets > 1:
+            raise NotImplementedError("depth slabs need subsets=1")
+        if getattr(self.op, "coefficient_layout", "dense") != "dense":
+            raise NotImplementedError("depth slabs need the (K, Ny, Nx) coefficient layout")
+        op, q = self.op, self.queue
+        X = np.asarray(depth_x, np.float64).ravel()
+        Y = np.asarray(depth_y, np.float64).ravel()
+        if X.size != op.Nx * op.Ny or Y.size != X.size:
+            raise ValueError("depth_x, depth_y: (Ny, Nx) images")
+        dep = np.asarray(cos_a, np.float64)[:, None] * X[None] + np.asarray(sin_a, np.float64)[:, None] * Y[None]
+        d = np.sort(np.asarray(depths, np.float64).ravel())
+        J = len(d)
+        if J == 1:
+            W = np.ones((1,) + dep.shape)
+        else:
+            W = np.stack([np.interp(dep, d, np.eye(J)[j]) for j in range(J)])
+        ao = AbsorptionOperator(op, angle_chunk=1)
+        ao.W = clarray.to_device(q, W.astype(np.float32).ravel())
+        tt = np.asarray(op.two_theta_peaks, np.float64)
+        self.slabs = dict(J=J, depths=d, ao=ao, sign=float(sign), L=float(distance),
+                          g=np.sin(tt) * np.cos(tt) / float(distance), weights=W,
+                          mask=clarray.to_device(q, np.ones(op.N_seg, np.uint8)),
+                          M=[self.M] + [clarray.zeros(q, op.data_shape, np.float32) for _ in range(J - 1)])
+        self._slab_cells()
+
+    def _slab_cells(self):
+        """The cells of every slab: the model's cells with the profiles moved by the slab's shift."""
+        from .cells import DetectorCells
+        from .profiles import ShiftedProfiles
+        S, c, q = self.slabs, self.cells, self.queue
+        S["cells"], S["gpu"] = [], []
+        for dj in S["depths"]:
+            delta = S["sign"] * dj * S["g"]
+            if np.any(delta != 0):
+                cj = DetectorCells(c.pixels, ShiftedProfiles(c.profiles, delta), c.n_eta, c.eta_angle_range,
+                                   ring_scales=c.ring_scales, cell_of_pixel=c.pixel_cell, fixed_cells=True)
+                if cj.n_cells != c.n_cells:
+                    cj.n_cells = c.n_cells
+                    cj.ptr = np.concatenate((cj.ptr, np.full(c.n_cells + 1 - len(cj.ptr), cj.ptr[-1])))
+            else:
+                cj = c
+            S["cells"].append(cj)
+            S["gpu"].append((clarray.to_device(q, cj.ptr.astype(np.int32)), clarray.to_device(q, cj.seg.astype(np.int32)),
+                             clarray.to_device(q, cj.w.astype(np.float32)),
+                             clarray.to_device(q, cj.seg_total.astype(np.float32))))
+
+    def _slab_spmm_fwd(self, sb, ib, sino, data):
+        from ..operators.single_phase_forward_operator import SPMM_TY
+        op, ao = self.op, self.slabs["ao"]
+        Kb, Kmax, CP, My = op.batches[ib]["K_batch"], op.K_batch_max, int(op.N_seg), int(op.My)
+        ls, chunk = op._spmm_setup()
+        kc = min(Kb, chunk)
+        ao.k["spmm_forward_masked"](self.queue, (-(-CP // ls) * ls, -(-My // SPMM_TY), ao.R), (ls, 1, 1), sino.data,
+                                    sb["row_ptr_f"].data, sb["col_k"].data, sb["val_f"].data, data.data,
+                                    self.slabs["mask"].data, np.int32(ao.R), np.int32(My), np.int32(CP),
+                                    np.int32(Kmax), np.int32(Kb), np.int32(kc), cl.LocalMemory(4 * SPMM_TY * kc))
+
+    def _slab_spmm_adj(self, sb, ib, data, sino):
+        from ..operators.single_phase_forward_operator import SPMM_TY
+        op, ao = self.op, self.slabs["ao"]
+        Kb, Kmax, CP, My = op.batches[ib]["K_batch"], op.K_batch_max, int(op.N_seg), int(op.My)
+        ls, chunk = op._spmm_setup()
+        jc = min(CP, chunk)
+        ao.k["spmm_adjoint_masked"](self.queue, (-(-Kb // ls) * ls, -(-My // SPMM_TY), ao.R), (ls, 1, 1), data.data,
+                                    sb["row_ptr_a"].data, sb["col_j"].data, sb["val_a"].data, sino.data,
+                                    self.slabs["mask"].data, np.int32(ao.R), np.int32(My), np.int32(Kb), np.int32(CP),
+                                    np.int32(Kmax), np.float32(ao.R / np.pi), np.int32(jc),
+                                    cl.LocalMemory(4 * SPMM_TY * jc))
+
+    def _slabs_direct(self, coeffs):
+        """M_j = A_j x for every slab."""
+        S, op = self.slabs, self.op
+        ao = S["ao"]
+        for M in S["M"]:
+            M.fill(0.0)
+        for ib, b in enumerate(op.batches):
+            op.radon.gather(coeffs, op._img_k, b["k_start"], b["K_batch"], op.K_batch_max)
+            sb = op._pf_batch(ib, forward=True)
+            for j in range(S["J"]):
+                ao._radon_fwd(op._img_k, op.coeffs_sino_C, j, op.K_batch_max)
+                self._slab_spmm_fwd(sb, ib, op.coeffs_sino_C, S["M"][j])
+
+    def _slabs_adjoint(self, targets, out):
+        """out = sum_j A_j^T targets[j]."""
+        S, op = self.slabs, self.op
+        ao = S["ao"]
+        for ib, b in enumerate(op.batches):
+            sb = op._pf_batch(ib, forward=False)
+            for j in range(S["J"]):
+                self._slab_spmm_adj(sb, ib, targets[j], op.coeffs_sino_C)
+                ao._radon_bwd(op.coeffs_sino_C, op._img_k, j, op.K_batch_max, j > 0)
+            op.radon.scatter(op._img_k, out, b["k_start"], b["K_batch"], op.K_batch_max)
+
+    # ---------------------------------------------------------------- the texture part (plain, first-order, slabs)
+    def _tex_forward(self, coeffs, subset):
+        if self.slabs is not None:
+            self._slabs_direct(coeffs)
+            return
+        self.op.direct_cl(coeffs, self.M, subset=self._op_subset(subset))
+        if self.parallax is not None:
+            self._parallax_M1(coeffs, subset)
+
+    def _tex_gather(self, arr, off, n, weights=None):
+        """arr["mu"] = the texture part of the events (weights: other cell weights, a list per slab with slabs)."""
+        if self.slabs is not None:
+            S = self.slabs
+            for j in range(S["J"]):
+                ptr, seg, w, _ = S["gpu"][j]
+                if weights is not None:
+                    w = weights[j]
+                self._launch("ev_gather" if j == 0 else "ev_gather_add", n, S["M"][j].data, arr["frame"].data,
+                             arr["cell"].data, ptr.data, seg.data, w.data, self.expo_gpu.data, arr["mu"].data,
+                             np.uint64(off), np.uint64(n), np.uint64(self.n_seg))
+            return
+        if weights is not None:
+            self._launch("ev_gather", n, self.M.data, arr["frame"].data, arr["cell"].data, self.ptr_gpu.data,
+                         self.seg_gpu.data, weights.data, self.expo_gpu.data, arr["mu"].data, np.uint64(off),
+                         np.uint64(n), np.uint64(self.n_seg))
+            return
+        self._gather(arr, off, n)
+        if self.parallax is not None:
+            self._parallax_gather(arr, off, n)
+
+    def _tex_targets(self, default):
+        return self.slabs["M"] if self.slabs is not None else [default]
+
+    def _tex_scatter(self, arr, off, n, targets):
+        if self.slabs is not None:
+            for j, t in enumerate(targets):
+                ptr, seg, w, _ = self.slabs["gpu"][j]
+                self._launch("ev_scatter", n, t.data, arr["frame"].data, arr["cell"].data, ptr.data, seg.data, w.data,
+                             self.expo_gpu.data, arr["mu"].data, np.uint64(off), np.uint64(n), np.uint64(self.n_seg))
+            return
+        self._scatter(arr, off, n, targets[0])
+
+    def _tex_adjoint(self, targets, out, subset):
+        if self.slabs is not None:
+            self._slabs_adjoint(targets, out)
+            return
+        self.op.adjoint_cl(targets[0], out, subset=self._op_subset(subset))
+
+    def _host_vals(self):
+        if getattr(self, "_hvals", None) is None or len(self._hvals) != self.n_events:
+            self._hvals = np.empty(self.n_events, np.float32)
+        return self._hvals
+
     def event_pass(self, coeffs, out, subset, fn, names=(), write_back=(), beta=None, beta_out=None):
         """One pass of a solver over the events of a subset:
             M = A_m x;  per chunk: mu = W M (arrays["mu"]), fn(arrays, off, n), back-projection of arrays["mu"];
@@ -503,28 +670,33 @@ class RawDetectorModel:
         beta (GPU, (n_groups, L)) adds the background to mu before fn, and beta_out (if given) receives its
         back-projection (overwritten)."""
         sub = self._op_subset(subset)
-        self.op.direct_cl(coeffs, self.M, subset=sub)
-        if self.parallax is not None:
-            self._parallax_M1(coeffs, subset)
+        self._tex_forward(coeffs, subset)
         chunks = self.chunks(subset)
         if beta_out is not None:
             beta_out.fill(0.0)
-        if self.storage == "gpu":
+        if self.storage == "gpu" or self.slabs is not None:
+            vals = None if self.storage == "gpu" else self._host_vals()
             for a, b in chunks:
                 arr, off, n = self._bind(a, b, names)
-                self._gather(arr, off, n)
-                if self.parallax is not None:
-                    self._parallax_gather(arr, off, n)
+                self._tex_gather(arr, off, n)
                 if beta is not None:
                     self._bg_gather(beta, arr, off, n)
                 fn(arr, off, n)
-            self._zero_rows(self.M, subset)
+                if vals is not None:          # host storage with slabs: the values wait on the host for the scatter
+                    cl.enqueue_copy(self.queue, vals[a:b], arr["mu"].data)
+                    for nm in write_back:
+                        cl.enqueue_copy(self.queue, self._ev_arrays[nm][a:b], arr[nm].data)
+            targets = self._tex_targets(self.M)
+            for t in targets:
+                self._zero_rows(t, subset)
             for a, b in chunks:
-                arr, off, n = self._bind(a, b, names)
-                self._scatter(arr, off, n, self.M)
+                arr, off, n = self._bind(a, b, names if vals is None else ())
+                if vals is not None:
+                    cl.enqueue_copy(self.queue, arr["mu"].data, vals[a:b])
+                self._tex_scatter(arr, off, n, targets)
                 if beta_out is not None:
                     self._bg_scatter(beta_out, arr, off, n)
-            self.op.adjoint_cl(self.M, out, subset=sub)
+            self._tex_adjoint(targets, out, subset)
             return
         self._zero_rows(self.G, subset)
         for a, b in chunks:
@@ -549,14 +721,10 @@ class RawDetectorModel:
         subs = range(self.n_subsets) if subset is None else [subset]
         for m in subs:
             msub = m if self.n_subsets > 1 else None
-            self.op.direct_cl(coeffs, self.M, subset=self._op_subset(msub))
-            if self.parallax is not None:
-                self._parallax_M1(coeffs, msub)
+            self._tex_forward(coeffs, msub)
             for a, b in self.chunks(msub):
                 arr, off, n = self._bind(a, b, ())
-                self._gather(arr, off, n)
-                if self.parallax is not None:
-                    self._parallax_gather(arr, off, n)
+                self._tex_gather(arr, off, n)
                 if beta is not None:
                     self._bg_gather(beta, arr, off, n)
                 if fn is not None:
@@ -571,21 +739,13 @@ class RawDetectorModel:
         if self.storage == "gpu":
             check_device(mu, (self.n_events,), "mu")
         if compute_M:
-            self.op.direct_cl(coeffs, self.M, subset=self._op_subset(subset))
-            if self.parallax is not None and weights is None:
-                self._parallax_M1(coeffs, subset)
+            self._tex_forward(coeffs, subset)
         for a, b in self.chunks(subset):
             arr, off, n = self._bind(a, b, ())
             if self.storage == "gpu":
                 arr["mu"] = mu
-            if weights is None:
-                self._gather(arr, off, n)
-                if self.parallax is not None:
-                    self._parallax_gather(arr, off, n)
-            else:                                   # other cell weights (e.g. a derivative), aligned with cells.w
-                self._launch("ev_gather", n, self.M.data, arr["frame"].data, arr["cell"].data, self.ptr_gpu.data,
-                             self.seg_gpu.data, weights.data, self.expo_gpu.data, arr["mu"].data, np.uint64(off),
-                             np.uint64(n), np.uint64(self.n_seg))
+            # weights: other cell weights (e.g. a derivative) aligned with cells.w (a list per slab with slabs)
+            self._tex_gather(arr, off, n, weights=weights)
             if beta is not None:
                 self._bg_gather(beta, arr, off, n)
             if self.storage == "host":
@@ -594,8 +754,9 @@ class RawDetectorModel:
     def adjoint_cl(self, r, coeffs, subset=None, beta_out=None):
         """coeffs = B_m^T r (r: (n_events,) in the model's order, a pyopencl array for storage "gpu", NumPy for
         "host"; only the subset's events are read)."""
-        target = self.G
-        self._zero_rows(target, subset)
+        targets = self._tex_targets(self.G)
+        for t in targets:
+            self._zero_rows(t, subset)
         if beta_out is not None:
             beta_out.fill(0.0)
         for a, b in self.chunks(subset):
@@ -605,19 +766,22 @@ class RawDetectorModel:
                 arr["mu"] = r
             else:
                 cl.enqueue_copy(self.queue, arr["mu"].data, np.ascontiguousarray(r[a:b], dtype=np.float32))
-            self._scatter(arr, off, n, target)
+            self._tex_scatter(arr, off, n, targets)
             if beta_out is not None:
                 self._bg_scatter(beta_out, arr, off, n)
-        self.op.adjoint_cl(target, coeffs, subset=self._op_subset(subset))
+        self._tex_adjoint(targets, coeffs, subset)
 
     def sensitivity_cl(self, coeffs, subset=None):
         """coeffs = B_m^T 1 over ALL cells of the subset's frames (zero counts included)."""
         om = self._all_omegas if (subset is None or not self._op_subsets) else self._sub_omegas[subset]
         n_om = self.op.N_Omega if (subset is None or not self._op_subsets) else len(self.subsets[subset])
-        self._launch("fill_sensitivity", n_om * self.op.My * self.n_seg, self.M.data, om.data, self.expo_gpu.data,
-                     self.tot_gpu.data, np.uint64(self.op.My), np.uint64(self.n_seg),
-                     np.uint64(n_om * self.op.My * self.n_seg))
-        self.op.adjoint_cl(self.M, coeffs, subset=self._op_subset(subset))
+        targets = self._tex_targets(self.M)
+        tots = [g[3] for g in self.slabs["gpu"]] if self.slabs is not None else [self.tot_gpu]
+        for t, tot in zip(targets, tots):
+            self._launch("fill_sensitivity", n_om * self.op.My * self.n_seg, t.data, om.data, self.expo_gpu.data,
+                         tot.data, np.uint64(self.op.My), np.uint64(self.n_seg),
+                         np.uint64(n_om * self.op.My * self.n_seg))
+        self._tex_adjoint(targets, coeffs, subset)
 
     # ---------------------------------------------------------------- NumPy
     def _host_events(self):
@@ -690,6 +854,8 @@ class RawDetectorModel:
         """The model of every used pixel of one frame from that frame's data row M_frame (N_seg,) (e.g.
         op.direct(x)[i_omega, i_y]): (P,) expected counts per pixel (before exposure), for displays. With cells of
         several pixels, every pixel shows its cell's total."""
+        if self.slabs is not None:
+            raise NotImplementedError("frame_prediction with depth slabs")
         c = self.cells
         P = c.pixels.n_pixels
         out = np.zeros(P)
@@ -766,6 +932,8 @@ class DenseRawDetectorModel(RawDetectorModel):
             self.subsets = [np.arange(op.N_Omega)]
             self._op_subsets = False
         else:
+            if getattr(self, "slabs", None) is not None:
+                raise NotImplementedError("depth slabs need subsets=1")
             self.subsets = op.set_omega_subsets(subsets)
             self._op_subsets = True
         M = len(self.subsets)
@@ -826,14 +994,10 @@ class DenseRawDetectorModel(RawDetectorModel):
         nc = self.cells.n_cells
         for m in range(self.n_subsets):
             msub = m if self.n_subsets > 1 else None
-            self.op.direct_cl(x, self.M, subset=self._op_subset(msub))
-            if self.parallax is not None:
-                self._parallax_M1(x, msub)
+            self._tex_forward(x, msub)
             for a, b in self.chunks(msub):
                 arr, off, n = self._bind(a, b, ())
-                self._gather(arr, off, n)
-                if self.parallax is not None:
-                    self._parallax_gather(arr, off, n)
+                self._tex_gather(arr, off, n)
                 if bg is not None:
                     self._bg_gather(bg, arr, off, n)
                 out[a // nc: b // nc] = arr["mu"].get()[:n].reshape(-1, nc)

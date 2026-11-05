@@ -64,6 +64,8 @@ class DetectorCells:
                  fixed_cells=False):
         self.pixels = pixels
         self.profiles = profiles
+        self._cell_of_pixel_in = None if cell_of_pixel is None else np.asarray(cell_of_pixel, dtype=np.int64).copy()
+        self._fixed = bool(fixed_cells)
         self.n_eta = int(n_eta)
         self.eta_angle_range = np.asarray(eta_angle_range, dtype=np.float64)
         self.n_rings = profiles.n_rings
@@ -141,6 +143,13 @@ class DetectorCells:
         self.seg_total = np.bincount(self.seg, weights=w, minlength=self.n_seg)
         # the same weights without the ring scale, per ring (for scale updates: the part of a cell in ring r)
         self.ring_of_seg = (np.arange(self.n_seg) % self.n_rings).astype(np.int32)
+
+    def rebuilt(self, profiles=None, pixels=None, ring_scales=None):
+        """The same cells with other profiles / pixel angles / ring scales (cell numbering kept with fixed_cells)."""
+        return DetectorCells(self.pixels if pixels is None else pixels, self.profiles if profiles is None else profiles,
+                             self.n_eta, self.eta_angle_range,
+                             ring_scales=self.ring_scales if ring_scales is None else ring_scales,
+                             cell_of_pixel=self._cell_of_pixel_in, fixed_cells=self._fixed)
 
     def entry_derivative(self, dvbase=None, deta=None):
         """Derivative of the CSR weights (aligned with self.seg / self.w, float64) for per-entry derivatives of
