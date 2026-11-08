@@ -50,10 +50,15 @@ L = estimate_L_power_streamed(op, niter=6)
 x = FISTAHuber(op, prox_kind="nonneg", L=1.1 * L, huber_delta=30).run(x, b, niter=100, weights=weights)
 ```
 
-:::{placeholder} Which data term, which solver
-:kind: figure
+:::{media}
+:light: dataterm_light.webp
+:dark: dataterm_dark.webp
+:alt: Left: share of voxels more than 5 degrees off against the photon count for least squares and the Poisson likelihood. Middle: two error maps. Right: held-out deviance against passes over the data for three Poisson solvers.
+:width: 1920
+:height: 690
 
-Convergence of SPDHG, PDHG and FISTA on the same data (objective and held-out error against time), and the
-effect of the data term at low counts (Poisson against least squares), from the solver studies on the simulated
-samples and Al1050.
+A simulated sample (10° mosaicity, indexed basis) at three counting levels. Left and middle: with few photons per data point, least squares fits the noise,
+and a quarter of the voxels end up more than 5° off; the Poisson likelihood stays at 4 %. Least squares ran 400 FISTA iterations here. Stopped earlier it does
+better, but the data give no rule for when to stop. Right: the three Poisson solvers reach the same fit, SPDHG in the fewest passes over the data (held-out
+rotation angles, 1.6 photons per data point).
 :::

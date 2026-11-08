@@ -75,10 +75,15 @@ centre projects onto the detector at every angle, i.e. the disk r <= My/2 - |cor
 This assumes that the sample stays in the beam during the scan. `support=None` disables the constraint, and an
 `(Ny, Nx)` boolean array gives a custom support.
 
-:::{placeholder} What the result looks like
-:kind: figure
+:::{media}
+:light: first_result_light.webp
+:dark: first_result_dark.webp
+:alt: Two orientation maps of the simulated sample, coloured by orientation, and two images of one rotation step: the measured ring intensities and the prediction of the fit.
+:width: 1920
+:height: 660
 
-The orientation map of this script's result next to the ground truth of the simulated sample, with the code that
-draws it (inverse pole figure colours of the dominant orientation per pixel). Made from a run on a GPU, stored
-with the page.
+The result of the script above (left) and of the example notebook's tailored grid (middle): for every voxel the orientation with the largest coefficient,
+coloured by the crystal direction that points along the sample's z axis. Voxels with little intensity are left blank. Right: the data the fit is compared with,
+one rotation step of ring 111, and the prediction of the uniform-grid fit. Its wide kernels (2°) blur the spots; the tailored grid's 0.5° kernels match them more
+closely. The script took 13 s on a V100 GPU, including building the operator.
 :::

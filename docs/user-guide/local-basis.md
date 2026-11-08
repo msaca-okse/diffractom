@@ -31,9 +31,16 @@ docstring). The data array and the PF matrix are as large as with the global bas
 the TV prox; `FISTASum` combines it with global operators (e.g. a coarse basis for a fine-grained phase). Not
 supported: streaming (not needed), projectors other than the native one.
 
-:::{placeholder} Patches and strips
-:kind: interactive figure
+:::{media}
+:light: local_patches_light.webp
+:dark: local_patches_dark.webp
+:alt: Animation: on a slice of grains, one orientation's image shrinks from the whole slice to a small rectangle around its grain; as the sample turns, the rectangle sweeps a band across the detector.
+:width: 1280
+:height: 640
 
-One orientation's support as patches on the grid and the detector strips they project to, for every rotation
-angle: what the local operator computes instead of the full image and sinogram.
+A synthetic grain map. With a local basis, one orientation keeps coefficients only inside a rectangle around its voxels (dark purple: the
+grain; light purple: the 2 voxels it is grown by; the grey grains have no coefficients for this orientation). Only the strip of translations that
+the rectangle reaches is projected and stored; the operator keeps one strip width for all angles, the widest it needs. Here the patch is
+12 % of the image and the strip 40 % of the translations. The projection S is what the pole-figure factor then multiplies, which selects the
+rotation angles where this orientation actually diffracts.
 :::

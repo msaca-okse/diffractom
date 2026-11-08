@@ -98,6 +98,7 @@ html_theme = "pydata_sphinx_theme"
 html_title = "diffractom"
 html_static_path = ["_static"]
 html_css_files = ["css/fonts.css", "css/diffractom.css"]
+html_js_files = ["widgets/dt_geom.js", "widgets/dt_canvas.js", "widgets/forward_model.js", "widgets/scan_explorer.js", "widgets/benchmarks.js"]
 html_favicon = "_static/logo/disc_dark_64.png"
 html_show_sourcelink = False
 html_last_updated_fmt = ""

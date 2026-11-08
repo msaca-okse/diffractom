@@ -21,10 +21,15 @@ b = (data * ring_scale_factors(mat, wavelength, model)).reshape(N_Omega, My, N_e
 coefficients of different phases share one scale. Unnormalised intensities need the background under the rings
 removed in the data reduction and segments partly off the detector excluded (`diffractom.utils.segment_coverage`).
 
-:::{placeholder} Where the intensity factors come from
-:kind: interactive figure
+:::{media}
+:light: ring_factors_light.webp
+:dark: ring_factors_dark.webp
+:alt: Animation: points for the strength of each aluminium ring, starting equal and changing as factors are applied (multiplicity, structure factor, Lorentz factor, data reduction), ending on top of the strengths measured from simulated data.
+:width: 1280
+:height: 640
 
-Structure factor, multiplicity, Debye-Waller factor and the Lorentz factor of a rotation scan for every ring of a
-material, and how the data reduction (counts, solid-angle sums, bin means in q or 2θ) changes the measured ring
-intensities; compared with the ring totals of the simulated data.
+The predicted strength of every aluminium ring, built up one factor at a time. The open circles are the ring strengths in simulated data of
+an aluminium sample with 10° mosaicity. The simulation uses the same physics (and its form-factor table is used here), so this checks that
+the chain of factors is complete: 2 % rms difference after one overall scale, with no fit per ring. On measured Al1050 data, the same model
+matches the background-subtracted rings to 3.9 % rms, with a Debye-Waller B of 0.85 Å² (`Material.set_displacement`).
 :::

@@ -1,0 +1,175 @@
+/* Interactive figure: how the forward model predicts the data from one orientation in one region of the slice.
+   d[omega, y, eta] = PF[omega, eta] * S[omega, y]. Formulas in dt_geom.js, checked against the operator. */
+(function () {
+  "use strict";
+  const G = window.DTGeom, V = window.DTViz, D2R = G.D2R;
+  /* the README geometry; Al at the example's wavelength */
+  const CFG = { k0: [0, 0, 1], p0: [1, 0, 0], d0: [0, -1, 0], d90: [0, 0, -1] };
+  const WAVELENGTH = 0.2479, A = 4.05;
+  const RINGS = [{ name: "111", hkl: [1, 1, 1] }, { name: "200", hkl: [2, 0, 0] }, { name: "220", hkl: [2, 2, 0] }];
+  for (const r of RINGS) { r.axes = G.cubicFamily(r.hkl); r.theta = Math.asin(WAVELENGTH * Math.hypot(...r.hkl) / (2 * A)); }
+  const NI = 96, NY = 128, NO = 360, NE = 360, GEO = { Nx: NI, Ny: NI, My: NY, cor: 0 };
+
+  /* a blob-shaped region in the slice (the voxels with this orientation) */
+  const MASK = (() => { const m = new Float32Array(NI * NI);
+    for (let iy = 0; iy < NI; iy++) for (let ix = 0; ix < NI; ix++) {
+      const x = (ix - 60) / 19, y = (iy - 36) / 26, u = (ix - 38) / 13, w = (iy - 58) / 17;
+      m[iy * NI + ix] = (x * x + y * y < 1 || u * u + w * w < 1) ? 1 : 0;
+    } return m; })();
+
+  function rotFromSeed(seed) { const r = V.rng(seed), a = 2 * Math.PI * r(), b = Math.acos(2 * r() - 1), c = 2 * Math.PI * r();
+    return G.mm(G.rotAxis([0, 0, 1], a), G.mm(G.rotAxis([0, 1, 0], b), G.rotAxis([0, 0, 1], c))); }
+
+  function init(el) {
+    const h = V.hashParams();
+    const st = { om: +(h.fm_om ?? 62), s: +(h.fm_s ?? 74), ring: +(h.fm_ring ?? 0), sigma: +(h.fm_sigma ?? 3), seed: +(h.fm_seed ?? 7),
+      yaw: -0.65, pitch: 0.38, playing: false, pf: null };
+    el.innerHTML = "";
+    const ctls = document.createElement("div"); ctls.className = "dt-ctls"; el.append(ctls);
+    const grid = document.createElement("div"); grid.className = "dt-grid2"; el.append(grid);
+    const panel = (n, title, note, label) => { const d = document.createElement("div");
+      d.innerHTML = `<p class="dt-panel-title"><b>${n}</b>${title}</p><canvas role="img" aria-label="${label}"></canvas><p class="dt-panel-note">${note}</p>`;
+      grid.append(d); return d.querySelector("canvas"); };
+    const cvS = panel(1, "The crystal's poles on a sphere",
+      "Each dot is the normal of one set of lattice planes (a pole) of this crystal orientation, on a sphere fixed to the sample; hollow dots are on the far side. The blue circle marks the directions the detector ring measures at this rotation ω (dashed: far side). It moves as the sample turns. A pole diffracts when the circle passes over it. Orange: the pole followed in the other panels. Drag to turn the view.",
+      "Sphere with the poles of one crystal orientation and the circle of directions probed at the current rotation angle");
+    const cvP = panel(2, "Pole-figure transform: PF(ω, η)",
+      "The pole figure of this orientation, read along the circle: as ω turns, the circle passes over every pole twice, and each crossing is a spot at one (ω, η). Blue line: the current ω (click to move it). The spot width is set by σ, the orientation spread of this basis function.",
+      "Map of the intensity of this orientation over rotation angle and azimuth");
+    const cvI = panel(3, "Projection: S(ω, y)",
+      "Where in the slice this orientation is present: x[k], the coefficient image of orientation k. The beam adds up the voxels along its path (blue line: the translation y chosen above). The curve S is the amount seen at each translation.",
+      "Image of a region in the slice with the beam path and the projection below");
+    const cvD = panel(4, "Prediction at this ω: PF(ω, η) × S(ω, y)",
+      "The predicted intensity for this orientation at this ω. Each row is one translation, each column one azimuth. The two curves on the margins are the factors: the columns come from step 2 (the orange tick is the spot followed there), the rows from step 3.",
+      "Image of the predicted intensity over azimuth and translation for the current rotation angle");
+    const f = document.createElement("p"); f.className = "dt-formula";
+    f.innerHTML = "For one orientation the prediction is this product. For the whole sample, it is the sum over all orientations <i>k</i>: d[ω, y, η, ring] = Σ<sub>k</sub> PF<sub>k</sub>[ω, η, ring] · S<sub>k</sub>[ω, y]. The reconstruction finds the coefficient images x[k] that reproduce the measured data.";
+    el.append(f);
+
+    let playBtn;
+    const om = V.slider(ctls, "rotation ω", 0, 359, 1, st.om, (v) => v + "°", (v) => { st.om = v; draw(); });
+    const yy = V.slider(ctls, "translation y", 0, NY - 1, 1, st.s, (v) => String(v), (v) => { st.s = v; drawPanels34(); });
+    V.select(ctls, "ring", RINGS.map((r, i) => [i, "{" + r.name + "}"]), st.ring, (v) => { st.ring = +v; st.pf = null; draw(); });
+    V.slider(ctls, "kernel width σ", 1, 8, 0.5, st.sigma, (v) => v.toFixed(1) + "°", (v) => { st.sigma = v; st.pf = null; draw(); });
+    V.button(ctls, "New orientation", () => { st.seed = (st.seed * 13 + 5) % 1009; st.pf = null; snap(); draw(); });
+    playBtn = V.button(ctls, "Play", () => { st.playing = !st.playing; playBtn.textContent = st.playing ? "Pause" : "Play"; if (st.playing) tick(); });
+    function tick() { if (!st.playing) return; st.om = (st.om + 1) % 360; om.set(st.om); draw(); setTimeout(() => requestAnimationFrame(tick), 40); }
+
+    const ring = () => RINGS[st.ring], U = () => rotFromSeed(st.seed);
+    const pfVal = (o, e) => G.pfValue(U(), ring().axes, G.probedDir(o * D2R, e * D2R, ring().theta, CFG), st.sigma * D2R);
+    function computePF() {
+      const pf = new Float32Array(NO * NE), Uo = U(), r = ring(); let mx = 1e-30;
+      for (let e = 0; e < NE; e++) for (let o = 0; o < NO; o++) {
+        const v = G.pfValue(Uo, r.axes, G.probedDir((o + 0.5) * D2R, (e + 0.5) * D2R, r.theta, CFG), st.sigma * D2R);
+        pf[e * NO + o] = v; if (v > mx) mx = v;
+      }
+      for (let i = 0; i < pf.length; i++) pf[i] /= mx;
+      st.pf = pf;
+    }
+    function projection(omDeg) {
+      const a = (omDeg + 0.5) * D2R, s = new Float32Array(NY);
+      for (let iy = 0; iy < NI; iy++) for (let ix = 0; ix < NI; ix++) if (MASK[iy * NI + ix]) {
+        const t = G.pixelBin(ix, iy, a, GEO), i = Math.floor(t), f = t - i;
+        if (i >= 0 && i < NY) s[i] += 1 - f; if (i + 1 >= 0 && i + 1 < NY) s[i + 1] += f;
+      }
+      return s;
+    }
+    const proj3 = (v, c) => { const R = G.mm(G.rotAxis([1, 0, 0], st.pitch), G.rotAxis([0, 0, 1], st.yaw)), p = G.mv(R, v);
+      return { x: c.cx + c.R * p[0], y: c.cy - c.R * p[2], front: p[1] <= 0 }; };
+    function drawSphere() {
+      const { ctx, w, h } = V.setup(cvS, 0.82), C = V.colors(), c = { cx: w / 2, cy: h / 2 + 4, R: Math.min(w, h) * 0.4 };
+      V.dot(ctx, c.cx, c.cy, c.R, null, C.line, 1);
+      const a = proj3([0, 0, 1.2], c), b = proj3([0, 0, -1.2], c);
+      V.line(ctx, [[b.x, b.y], [a.x, a.y]], C.muted, 1, [4, 4]); V.text(ctx, a.x + 6, a.y - 2, "rotation axis", C.muted);
+      /* beam direction in the sample frame at this omega */
+      const bm = G.mv(G.tr(G.rotAxis(CFG.k0, st.om * D2R)), CFG.p0), p0 = proj3(G.scale(bm, 0.72), c), q0 = proj3(G.scale(bm, 1.32), c);
+      V.arrow(ctx, p0.x, p0.y, q0.x, q0.y, C.muted, 1.6, 8); V.text(ctx, q0.x + 4, q0.y + 4, "beam", C.muted);
+      const r = ring(), Uo = U(), pts = [], th = r.theta;
+      for (let e = 0; e <= 360; e += 2) pts.push(G.probedDir(st.om * D2R, e * D2R, th, CFG));
+      for (let pass = 0; pass < 2; pass++) {
+        const seg = []; for (const v of pts) { const p = proj3(v, c); seg.push((pass ? p.front : !p.front) ? [p.x, p.y] : null); }
+        V.line(ctx, seg, C.accent, pass ? 2.4 : 1.2, pass ? null : [3, 4]);
+      }
+      const poles = []; for (const h of r.axes) { const n = G.mv(Uo, h); poles.push(n, G.scale(n, -1)); }
+      let topS = 0, topPole = null, topE = 0;
+      for (const n of poles) {
+        let best = 0, be = 0; pts.forEach((v, i) => { const g = G.kernelG(G.dot(n, v), st.sigma * D2R); if (g > best) { best = g; be = i * 2; } });
+        if (best > topS) { topS = best; topPole = n; topE = be; }
+        const p = proj3(n, c), rad = 4.2 + 2.6 * Math.min(1, best);
+        if (p.front) V.dot(ctx, p.x, p.y, rad, C.c3, C.surface, 1); else V.dot(ctx, p.x, p.y, rad, null, C.c3, 1.3);
+      }
+      st.follow = topS > 0.12 ? { e: topE, s: topS } : null;
+      if (st.follow) { const p = proj3(topPole, c); V.dot(ctx, p.x, p.y, 10, null, C.c2, 2.4); }
+      /* eta = 0 on the circle */
+      const e0 = proj3(pts[0], c); V.dot(ctx, e0.x, e0.y, 3.5, C.accent, C.surface, 1); V.text(ctx, e0.x + 7, e0.y + 13, "η = 0", C.accent);
+      V.text(ctx, 2, 14, `{${r.name}}: ${poles.length} poles`, C.muted);
+    }
+    function drawPF() {
+      if (!st.pf) computePF();
+      const { ctx, w, h } = V.setup(cvP, 0.82), C = V.colors(), box = { x: 44, y: 8, w: w - 52, h: h - 48 };
+      V.drawField(ctx, box, st.pf, NE, NO, true, 0.6);
+      const x = box.x + st.om / 360 * box.w;
+      V.line(ctx, [[x, box.y], [x, box.y + box.h]], C.accent, 1.6);
+      const t = [0, 90, 180, 270, 360].map((v) => [v, v + "°"]);
+      V.frame(ctx, box, [0, 360], [0, 360], t, t, "rotation ω", "azimuth η", C);
+      if (st.follow) V.dot(ctx, x, box.y + box.h - st.follow.e / 360 * box.h, 9, null, C.c2, 2.4);
+      cvP._box = box;
+    }
+    function imageBox(w, h) { const side = Math.min(w - 44, h - 92); return { x: (w - side) / 2 + 12, y: 6, w: side, h: side }; }
+    function drawImage(S) {
+      const { ctx, w, h } = V.setup(cvI, 0.82), C = V.colors(), box = imageBox(w, h), a = (st.om + 0.5) * D2R;
+      const shown = new Float32Array(NI * NI); for (let i = 0; i < shown.length; i++) shown[i] = MASK[i] * 0.72;
+      V.drawField(ctx, box, shown, NI, NI, false);
+      V.frame(ctx, box, [0, 1], [0, 1], null, null, null, null, C);
+      V.text(ctx, box.x + box.w + 4, box.y + box.h, "x[k]", C.muted);
+      /* the ray at bin s: in image coordinates, t(px, py) = (My-1)/2 + sin a px - cos a py; direction (cos a, sin a) */
+      const px2 = (ix) => box.x + (ix + 0.5) / NI * box.w, py2 = (iy) => box.y + (iy + 0.5) / NI * box.h;
+      const c0 = st.s - (NY - 1) / 2, cx = (NI - 1) / 2, ox = cx + Math.sin(a) * c0, oy = cx - Math.cos(a) * c0, L = NI * 0.9;
+      ctx.save(); ctx.beginPath(); ctx.rect(box.x, box.y, box.w, box.h); ctx.clip();
+      V.line(ctx, [[px2(ox - Math.cos(a) * L), py2(oy - Math.sin(a) * L)], [px2(ox + Math.cos(a) * L), py2(oy + Math.sin(a) * L)]], C.accent, 2);
+      ctx.restore();
+      const pb = { x: 44, y: box.y + box.h + 10, w: w - 52, h: h - (box.y + box.h) - 44 }, mx = 1.05 * Math.max(...S, 1e-9), pts = [];
+      for (let i = 0; i < NY; i++) pts.push([pb.x + (i + 0.5) / NY * pb.w, pb.y + pb.h - S[i] / mx * pb.h]);
+      V.line(ctx, pts, C.c1, 1.8); V.frame(ctx, pb, [0, NY], [0, 1], [[0, "0"], [NY, String(NY)]], null, "translation y", null, C);
+      const sx = pb.x + (st.s + 0.5) / NY * pb.w; V.line(ctx, [[sx, pb.y], [sx, pb.y + pb.h]], C.accent, 1.6);
+      V.text(ctx, pb.x - 6, pb.y + 10, "S", C.muted, "right");
+    }
+    function drawProduct(S) {
+      const { ctx, w, h } = V.setup(cvD, 0.82), C = V.colors(), box = { x: 86, y: 44, w: w - 94, h: h - 84 };
+      const i0 = Math.min(NO - 1, Math.max(0, Math.floor(st.om))), prof = new Float32Array(NE);
+      for (let e = 0; e < NE; e++) prof[e] = st.pf[e * NO + i0];
+      const sm = Math.max(...S, 1e-9), field = new Float32Array(NY * NE);
+      for (let y = 0; y < NY; y++) for (let e = 0; e < NE; e++) field[y * NE + e] = S[y] / sm * prof[e];
+      V.drawField(ctx, box, field, NY, NE, true, 0.6);
+      const t = [0, 180, 360].map((v) => [v, v + "°"]);
+      V.frame(ctx, box, [0, 360], [0, NY], t, null, "azimuth η", null, C);
+      V.text(ctx, 12, box.y + box.h / 2 - 34, "translation y", C.muted, "left", "11px " + V.FONT);
+      const pm = Math.max(...prof, 1e-9), p1 = []; for (let e = 0; e < NE; e += 1) p1.push([box.x + (e + 0.5) / NE * box.w, box.y - 4 - prof[e] / pm * 32]);
+      V.line(ctx, p1, C.c3, 1.6); V.text(ctx, box.x, 12, "PF(ω, η)", C.c3);
+      const p2 = []; for (let y = 0; y < NY; y++) p2.push([box.x - 8 - S[y] / sm * 32, box.y + box.h - (y + 0.5) / NY * box.h]);
+      V.line(ctx, p2, C.c1, 1.6); V.text(ctx, 2, box.y + box.h + 14, "S(ω, y)", C.muted);
+      const sy = box.y + box.h - (st.s + 0.5) / NY * box.h; V.line(ctx, [[box.x, sy], [box.x + box.w, sy]], C.accent, 1.2, [4, 3]);
+    }
+    /* go to the rotation with a spot closest to the current one, so that the prediction is not empty */
+    function snap() {
+      if (!st.pf) computePF();
+      let best = st.om, bd = 1e9;
+      for (let o = 0; o < NO; o++) { let m = 0; for (let e = 0; e < NE; e++) m = Math.max(m, st.pf[e * NO + o]);
+        const d = Math.min(Math.abs(o - st.om), 360 - Math.abs(o - st.om)); if (m > 0.85 && d < bd) { bd = d; best = o; } }
+      st.om = best; om.set(st.om);
+    }
+    function drawPanels34() { const S = projection(st.om); drawImage(S); drawProduct(S); }
+    function draw() { drawSphere(); drawPF(); drawPanels34(); }
+
+    cvS.addEventListener("pointerdown", (e) => { st.drag = [e.clientX, e.clientY, st.yaw, st.pitch]; cvS.setPointerCapture(e.pointerId); });
+    cvS.addEventListener("pointermove", (e) => { if (!st.drag) return; st.yaw = st.drag[2] + (e.clientX - st.drag[0]) * 0.01;
+      st.pitch = Math.max(-1.4, Math.min(1.4, st.drag[3] + (e.clientY - st.drag[1]) * 0.01)); drawSphere(); });
+    cvS.addEventListener("pointerup", () => { st.drag = null; });
+    cvP.addEventListener("click", (e) => { const r = cvP.getBoundingClientRect(), b = cvP._box; if (!b) return;
+      st.om = Math.max(0, Math.min(359, Math.round((e.clientX - r.left - b.x) / b.w * 360))); om.set(st.om); draw(); });
+    if (h.fm_om === undefined) snap();
+    V.watch(el, draw); draw();
+  }
+  function boot() { document.querySelectorAll('[data-widget="forward-model"]').forEach(init); }
+  if (document.readyState !== "loading") boot(); else document.addEventListener("DOMContentLoaded", boot);
+})();

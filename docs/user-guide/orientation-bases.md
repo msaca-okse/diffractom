@@ -27,17 +27,33 @@ grid.prune_close_orientations(theta_deg=3.0, target=15000)
 grid = Grid.from_rotation_matrices(R_mats, sigma=np.deg2rad(0.5))
 ```
 
+:::{media}
+:light: odf_levels_light.webp
+:dark: odf_levels_dark.webp
+:alt: Five square panels: points in a slice of orientation space for four grid levels from 4 degrees to 0.5 degrees, coloured by fitted weight, and the final basis.
+:width: 2176
+:height: 663
+
+How `reconstruct_odf` builds the basis for Al1050: a thin slice through the fundamental zone (Rodrigues vectors), one panel per level. Points are
+orientations and their colour is the fitted weight. Every level halves the spacing, but only around orientations that carry weight, so the count grows
+much more slowly than a uniform grid would (at 0.5° that would be about 6 million). `basis_from_odf` keeps the finest level's support. How it Works,
+step 3, shows the same in 3D.
+:::
+
 :::{placeholder} The bulk-ODF basis step by step
 :kind: tutorial
 
-`reconstruct_odf` on summed data, the levels it refines, `basis_from_odf` with its support threshold and thinning,
-and the tomographic fit on the result; the Al1050 numbers of {doc}`../how-it-works/index` as the worked example.
+A notebook with `reconstruct_odf` on summed data, `basis_from_odf` with its support threshold and thinning, and the tomographic fit on the result.
 :::
 
-:::{placeholder} The bases compared
-:kind: figure
+:::{media}
+:light: bases_light.webp
+:dark: bases_dark.webp
+:alt: Five orientation maps of the same simulated sample (ground truth and four bases) and, below, maps of each reconstruction's misorientation to the ground truth, with the number of orientations, coefficients, time per iteration and median error.
+:width: 1920
+:height: 1080
 
-The same simulated sample reconstructed with a uniform grid, the indexed orientations, the bulk-ODF basis and a
-local basis: orientation maps side by side, the number of orientations, the time per iteration and the
-misorientation to the ground truth.
+The same data reconstructed with each basis. The uniform grid needs its kernels wide (1.3°) to cover orientation space with 100 260 orientations, and its maps are
+about 1° off everywhere. The three bases built for the sample reach about 0.3°, where the remaining errors sit at grain boundaries. The local basis uses 4 % of
+the indexed basis's coefficients and is twice as fast.
 :::

@@ -20,14 +20,13 @@ The rod turns and steps across the pencil beam; the detector shows measured fram
 inside the slice is what the reconstruction has to find.
 :::
 
-:::{placeholder} Scan geometry, interactive
-:kind: interactive figure
+```{raw} html
+<div class="dt-widget" data-widget="scan-explorer" data-mode="scan"></div>
+```
 
-Turn ω and move the translation y: the beam's path through the slice, the rotation axis, the detector with the
-directions of η = 0 and η = 90°, and how these follow from the `cfg` directions (`p_direction_0`,
-`k_direction_0`, `detector_direction_origin`, `detector_direction_positive_90`). The same figure as the
-conventions explorer in {doc}`../user-guide/conventions`.
-:::
+Move the rotation and the translation: a voxel of the slice is measured whenever the beam passes through it. Every
+frame therefore mixes all voxels on one line, and every voxel appears in the data along a sine curve. The directions and
+axes behind this picture are in {doc}`../user-guide/conventions`.
 
 ## <span class="dt-step-number">2</span>Reduce
 
@@ -95,14 +94,13 @@ the rod with the orientation map of the slice inside, the map, and the predicted
 intensities of ring 111 (η against ω) at the central beam position.
 :::
 
-:::{placeholder} The forward model, interactive
-:kind: interactive figure
+```{raw} html
+<div class="dt-widget" data-widget="forward-model"></div>
+```
 
-One orientation and one ring: its poles on the sphere, the circle of directions a detector bin probes at a given
-ω and η, the Gaussian kernel, and the resulting pole-figure entries over (ω, η); then the same entries multiplied
-by the projection of the voxel's image. Adapted from the explainer figures of the model page, using the
-η convention set by `cfg`.
-:::
+Try the sliders. At every rotation angle the prediction is a product of two factors: the pole-figure factor depends on the orientation (and on where
+the detector looks), the projection factor on where in the slice that orientation sits. The operators use exactly this split, so the
+two factors are computed and stored separately.
 
 ## The result
 

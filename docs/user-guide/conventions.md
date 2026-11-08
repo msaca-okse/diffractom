@@ -1,14 +1,16 @@
 # Geometry and conventions
 
-:::{placeholder} Conventions explorer
-:kind: interactive figure
+```{raw} html
+<div class="dt-widget" data-widget="scan-explorer" data-mode="full"></div>
+```
 
-A 3D view of the scan that follows a `cfg` typed into the page: the sample frame, the beam (`p_direction_0`), the
-rotation axis (`k_direction_0`) and the rotation sense of `angle_range`, the translation and `cor_offset`, the
-detector with η = 0 (`detector_direction_origin`) and η = 90° (`detector_direction_positive_90`), the image axes
-of the coefficient array, and the crystal frame of an orientation matrix U. Every statement it shows will be
-checked against the operator (a point source in one voxel, projected and traced back) before it goes on the page.
-:::
+The figure uses the geometry of {doc}`../getting-started/first-reconstruction`: the rotation axis `k_direction_0` along z and the beam `p_direction_0` along x. Pick a voxel and
+change `angle_range`, `cor_offset` or the detector directions: the printed `cfg` and the two formulas change with them. They are the formulas the operators evaluate; both were
+checked against the forward operator on a single voxel.
+
+The formula for the translation index is all that links the pixels of the image to the scan. The figure assumes that a larger translation index moves the sample towards +y in the lab
+frame; then the sample axes are x = −(ix − c) and y = iy − c, with c = (Nx − 1)/2. If your translation motor runs the other way, the reconstructed image comes out turned by 180° about the
+rotation axis.
 
 ## Directions and angles
 

@@ -14,9 +14,21 @@ coefficient arrays that do not fit on the GPU (x, z = Aᵀy, the step sizes; `re
 and are streamed through it. Passing lists of angle indices that leave some angles out fits the others only (e.g.
 to hold angles out for validation). The local-basis operator ({doc}`local-basis`) has subsets too.
 
-:::{placeholder} Holding angles out for validation
-:kind: tutorial
+:::{media}
+:light: holdout_light.webp
+:dark: holdout_dark.webp
+:alt: Left: the measured intensity over rotation angle and translation with stripes marking the held-out angles. Middle: deviance on fitted and held-out angles against epochs. Right: held-out deviance against the total-variation weight, with a minimum.
+:width: 1920
+:height: 705
 
-Fit on most rotation angles, predict the held-out ones, and use the held-out error to choose a regularisation
-weight, a kernel width or the number of epochs.
+The example data with every fifth block of five rotation steps held out (stripes). The held-out error follows the fit, slightly higher, so it can judge
+settings the fit itself cannot. Here it picks the weight of the total variation (`tv=`, relative to the data term at an unregularised fit): small weights help
+a little; above 0.1 the images get too smooth.
 :::
+
+```python
+test = (np.arange(N_Omega) // 5) % 5 == 2                  # every fifth block of 5 rotation steps
+train = np.nonzero(~test)[0]
+x = SPDHGPoisson(op, subsets=[train[m::8] for m in range(8)]).run(x, b, n_epochs=100)
+# compare op.direct(x)[test] with b[test]
+```

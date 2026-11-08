@@ -45,17 +45,18 @@ x = SPDHGPoisson(op, subsets=8).run(x, b, n_epochs=30)
 `estimate_L_power_streamed(op, niter, seed)` is `estimate_L_power` with its two coefficient-sized vectors in host
 memory, for the FISTA solvers.
 
-:::{placeholder} Benchmarks
-:kind: interactive figure
+```{raw} html
+<div class="dt-widget" data-widget="benchmarks" data-src="../_static/data/benchmarks.json"></div>
+```
 
-Seconds per iteration and peak GPU memory across versions and problem sizes, from the benchmark suite
-(`benchmarks/results`, one A40, the same node for every run): chosen by case and mode, GPU arrays against
-streamed coefficients. Until then: [benchmarks/RESULTS.md](https://github.com/msaca-okse/diffractom/blob/main/benchmarks/RESULTS.md).
-:::
+:::{media}
+:light: memory_light.webp
+:dark: memory_dark.webp
+:alt: Horizontal stacked bars of GPU memory for four runs: small and large problem, arrays on the GPU or streamed, split into data arrays, coefficient arrays, streaming buffers, pole-figure matrix and other.
+:width: 1920
+:height: 750
 
-:::{placeholder} Where the memory goes
-:kind: figure
-
-A breakdown of the GPU memory of one reconstruction (data, prediction, PF matrix, projector buffers, batch slots)
-for a small and a large problem, so a user can see which option to change when a problem does not fit.
+The GPU memory of one SPDHGPoisson run, by array. On the large problem, streaming the coefficients cuts the memory from 31 to 18 GiB. On the small one it costs more than it
+saves: the page-locked staging buffers are larger than the coefficients, so keep small problems on the GPU (`resident="auto"`, the default, does).
+The four data-sized arrays scale with the data and do not stream.
 :::
