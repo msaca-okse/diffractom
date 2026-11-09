@@ -17,21 +17,21 @@
 
   function init(el) {
     const full = el.dataset.mode !== "scan", h = V.hashParams();
-    const st = { i: +(h.se_i ?? 40), j: +(h.se_j ?? 20), eta: +(h.se_eta ?? 40), iy: +(h.se_iy ?? 21), ix: +(h.se_ix ?? 8),
+    const st = { i: +(h.se_i ?? 40), j: +(h.se_j ?? 11), eta: +(h.se_eta ?? 40), iy: +(h.se_iy ?? 21), ix: +(h.se_ix ?? 8),
       range: h.se_range ?? "0-180", cor: +(h.se_cor ?? 0), det: h.se_det ?? "a", yaw: -0.62, pitch: 0.34, playing: false };
     el.innerHTML = "";
     const ctls = document.createElement("div"); ctls.className = "dt-ctls"; el.append(ctls);
     const c3 = document.createElement("canvas"); c3.setAttribute("role", "img");
     c3.setAttribute("aria-label", "Three-dimensional view of the beam, the sample slice, the rotation axis and the detector"); el.append(c3);
     const note3 = document.createElement("p"); note3.className = "dt-panel-note";
-    note3.textContent = "The lab frame. The sample turns about the rotation axis and steps sideways; the beam and the detector stay fixed. Purple circle: one diffraction ring (its angle 2θ is exaggerated). Dashed line: where a voxel on the beam would diffract at the chosen η; purple line when the chosen voxel is on the beam. Drag to change the view.";
+    note3.textContent = "The lab frame. The sample (grey box: the rod; grid: the measured slice; arrows x, y: the sample axes) turns about the rotation axis and steps sideways between measurements; the beam and the detector stay fixed. Purple circle: one diffraction ring, the cone of directions at the scattering angle 2θ of one family of lattice planes (2θ exaggerated here). η is the angle around the ring. Dashed line: where a voxel on the beam would diffract at the chosen η; purple line when the chosen voxel is on the beam. Arrow v: the plane normal that has to lie along this direction for the voxel to diffract there (it bisects the beam and the diffracted ray). Drag to change the view.";
     el.append(note3);
     const grid = document.createElement("div"); grid.className = "dt-grid2"; grid.style.marginTop = "0.9rem"; el.append(grid);
     const panel = (title, note, label) => { const d = document.createElement("div");
       d.innerHTML = `<p class="dt-panel-title">${title}</p><canvas role="img" aria-label="${label}"></canvas><p class="dt-panel-note">${note}</p>`; grid.append(d); return d.querySelector("canvas"); };
     const cI = panel("One orientation's coefficient image, x[k]", "x[k] holds, for orientation number k, one value per voxel, as rows (iy) and columns (ix) in this layout. Click to pick a voxel. The blue line is the beam's path through the slice at this rotation and translation. The arrows x, y are the sample axes of the 3D view.",
       "The image array with the chosen voxel and the beam path");
-    const cS = panel("Where this voxel appears in the data", "At each rotation the voxel is in the beam at one translation: a sine curve. The cross marks the current measurement (rotation step, translation index); the third index of the data array is the (η, ring) segment.",
+    const cS = panel("Where this voxel appears in the data", "At each rotation the voxel is in the beam at one translation: a sine curve (a sinogram trace). The dot marks the current measurement (rotation step, translation index); the third index of the data array is the segment, one azimuth bin η of one ring. With a decreasing angle_range the steps run from the larger angle to the smaller one, so the axis reads backwards and the rotation arrow in the 3D view turns the other way.",
       "Curve of the translation index at which the chosen voxel is in the beam against the rotation step");
     const ro = document.createElement("div"); ro.className = "dt-readout"; el.append(ro);
 
@@ -42,7 +42,7 @@
     const sAxis = () => (MY - 1) / 2 - st.cor;
 
     let playBtn;
-    const iS = V.slider(ctls, "rotation step", 0, NOM - 1, 1, st.i, (v) => `${v}  ω ${angles()[v].toFixed(1)}°`, (v) => { st.i = v; draw(); });
+    const iS = V.slider(ctls, "rotation step", 0, NOM - 1, 1, st.i, (v) => `${v} (ω = ${angles()[v].toFixed(1)}°)`, (v) => { st.i = v; draw(); });
     const jS = V.slider(ctls, "translation", 0, MY - 1, 1, st.j, (v) => String(v), (v) => { st.j = v; draw(); });
     playBtn = V.button(ctls, "Play", () => { st.playing = !st.playing; playBtn.textContent = st.playing ? "Pause" : "Play"; if (st.playing) tick(); });
     function tick() { if (!st.playing) return; st.i = (st.i + 1) % NOM; iS.set(st.i); draw(); setTimeout(() => requestAnimationFrame(tick), 60); }
@@ -78,9 +78,10 @@
       const at = (e, r) => G.add(G.add([L, 0, 0], cf.d0, r * Math.cos(e)), cf.d90, r * Math.sin(e));
       for (let e = 0; e <= 360; e += 4) ring.push(P(at(e * D2R, Rr)));
       V.line(ctx, ring, C.c3, 1.6);
-      a3([L, 0, 0], at(0, Rr), C.c2, 2.2, 9); lab(at(0, Rr * 1.22), "η = 0", C.fg, "center");
-      a3([L, 0, 0], at(Math.PI / 2, Rr), C.c4, 2.2, 9); lab(at(Math.PI / 2, Rr * 1.22), "η = 90°", C.fg, "center");
-      lab([L, -DET, DET + 3], "detector", C.muted);
+      a3([L, 0, 0], at(0, Rr), C.c2, 2.2, 9); a3([L, 0, 0], at(Math.PI / 2, Rr), C.c4, 2.2, 9);
+      const labBg = (p, s, col) => { const A = P(p); ctx.save(); ctx.font = "12px " + V.FONT; const wd = ctx.measureText(s).width;
+        ctx.globalAlpha = 0.88; ctx.fillStyle = C.surface; ctx.fillRect(A[0] - wd / 2 - 3, A[1] - 12, wd + 6, 16); ctx.restore(); V.text(ctx, A[0], A[1], s, col, "center"); };
+      lab([L, -DET, DET + 6], "detector", C.muted);
       /* rotation axis at the sample's position */
       const Yc = st.j - sAxis();
       /* the rod around the slice, faint */
@@ -100,13 +101,13 @@
       const vx = (dx, dy) => labOf(-(st.ix + dx - CX), st.iy + dy - CX, 0);
       poly(ctx, [vx(-0.5, -0.5), vx(0.5, -0.5), vx(0.5, 0.5), vx(-0.5, 0.5)].map(P), onBeam ? C.brand : C.c3, C.fg, 1);
       /* the voxel [0, 0] of the array */
-      { const v00 = P(labOf(-(0 - CX), 0 - CX, 0)); V.dot(ctx, v00[0], v00[1], 3.6, C.c2, C.surface, 1); V.text(ctx, v00[0] + 5, v00[1] - 5, "[0, 0]", C.c2); }
+      { const v00 = P(labOf(-(0 - CX), 0 - CX, 0)); V.dot(ctx, v00[0], v00[1], 3.6, C.fg, C.surface, 1); V.text(ctx, v00[0] - 6, v00[1] + 14, "[0, 0]", C.fg, "right"); }
       /* beam after the sample */
       V.line(ctx, [P([0, 0, 0]), P([L, 0, 0])], C.accent, 2);
       lab([-58, 0, 3], "beam", C.accent, "left", "500 12px " + V.FONT);
       /* sample-frame axes: k, x_s, y_s */
       const o = [0, Yc, 0]; a3([0, Yc, -34], [0, Yc, 34], C.muted, 1.4, 9);
-      lab([0, Yc, 40], "rotation axis (k₀)", C.muted, "center");
+      lab([0, Yc, 37], "rotation axis (k_direction_0)  ", C.muted, "right");
       { const pts = []; const sgn = RANGES[st.range][1] > RANGES[st.range][0] ? 1 : -1, r0 = 7, z0 = 30; for (let a = -1.3; a <= 1.3; a += 0.13) pts.push(P([r0 * Math.cos(a) * 1, Yc + r0 * Math.sin(a), z0]));
         V.line(ctx, pts, C.muted, 1.4); const e = sgn > 0 ? pts[pts.length - 1] : pts[0], f = sgn > 0 ? pts[pts.length - 2] : pts[1]; V.arrow(ctx, f[0], f[1], e[0], e[1], C.muted, 1.4, 7); }
       const xa = labOf(15, 0, 0), ya = labOf(0, 15, 0); a3(o, xa, C.fg, 1.6, 7); a3(o, ya, C.fg, 1.6, 7);
@@ -116,11 +117,17 @@
       const tk = (L - src[0]) / kout[0], hit = G.add(src, kout, tk);
       if (onBeam) { V.line(ctx, [P(src), P(hit)], C.brand, 2.4); V.dot(ctx, ...P(hit), 5, C.brand, C.fg, 1.2); }
       else { V.line(ctx, [P(src), P(hit)], C.muted, 1.2, [3, 4]); V.dot(ctx, ...P(hit), 3.5, C.muted); }
+      /* the plane normal that diffracts there (lab frame): cos(theta) u - sin(theta) p0 */
+      { const u = G.add(G.scale(cf.d0, Math.cos(st.eta * D2R)), cf.d90, Math.sin(st.eta * D2R)), vl = G.add(G.scale(u, Math.cos(TH_SHOW)), P0, -Math.sin(TH_SHOW));
+        a3(src, G.add(src, vl, 15), C.fg, 1.8, 7); lab(G.add(src, vl, 19), "v", C.fg, "center", "italic 600 13px " + V.FONT); }
+      labBg(G.add(at(0, Rr * 1.32), [0, 0, -2.5]), "η = 0°", C.c2); labBg(G.add(at(Math.PI / 2, Rr * 1.32), [0, 3, -1]), "η = 90°", C.c4);
       /* lab axes */
       const t0 = [-46, -36, -30], dA = 13; a3(t0, G.add(t0, P0, dA), C.accent, 1.8, 7); a3(t0, G.add(t0, [0, 1, 0], dA), C.muted, 1.8, 7); a3(t0, G.add(t0, K0, dA), C.muted, 1.8, 7);
       lab(G.add(t0, P0, dA + 3), "x lab (beam)", C.muted); lab(G.add(t0, [0, 1, 0], dA + 3), "y lab", C.muted, "center"); lab(G.add(t0, K0, dA + 3), "z lab", C.muted, "center");
       V.text(ctx, w - 4, 14, `ω = ${omega().toFixed(1)}° (centre of rotation step ${st.i})`, C.fg, "right", "500 13px " + V.FONT);
-      V.text(ctx, w - 4, 30, onBeam ? "chosen voxel is in the beam: it diffracts to the detector (purple)" : "chosen voxel is not in the beam", onBeam ? C.brand : C.muted, "right");
+      if (onBeam) { V.text(ctx, w - 4, 30, "chosen voxel is in the beam (purple line):", C.brand, "right");
+        V.text(ctx, w - 4, 46, "it diffracts at this η only if orientation k has a {111} normal along v", C.brand, "right"); }
+      else V.text(ctx, w - 4, 30, "chosen voxel is not in the beam", C.muted, "right");
     }
     function drawI() {
       const { ctx, w, h } = V.setup(cI, 0.92), C = V.colors(), side = Math.min(w - 60, h - 40), box = { x: (w - side) / 2 + 8, y: 24, w: side, h: side };
@@ -133,14 +140,14 @@
       const X = (ix) => box.x + (ix + 0.5) * cell, Y = (iy) => box.y + (iy + 0.5) * cell;
       ctx.save(); ctx.beginPath(); ctx.rect(box.x, box.y, side, side); ctx.clip();
       V.line(ctx, [[X(ox - Math.cos(a) * LL), Y(oy - Math.sin(a) * LL)], [X(ox + Math.cos(a) * LL), Y(oy + Math.sin(a) * LL)]], C.accent, 2.4); ctx.restore();
-      V.text(ctx, box.x, box.y - 7, "[0, 0]", C.c2); V.arrow(ctx, box.x + 46, box.y - 11, box.x + 96, box.y - 11, C.muted, 1.3, 6); V.text(ctx, box.x + 100, box.y - 7, "ix", C.muted, "left", "italic 12px " + V.FONT);
+      V.text(ctx, box.x, box.y - 7, "[0, 0]", C.fg); V.arrow(ctx, box.x + 46, box.y - 11, box.x + 96, box.y - 11, C.muted, 1.3, 6); V.text(ctx, box.x + 100, box.y - 7, "ix", C.muted, "left", "italic 12px " + V.FONT);
       V.arrow(ctx, box.x - 11, box.y + 6, box.x - 11, box.y + 56, C.muted, 1.3, 6); V.text(ctx, box.x - 11, box.y + 72, "iy", C.muted, "center", "italic 12px " + V.FONT);
       V.text(ctx, box.x + side, box.y + side + 13, `x[k, iy=${st.iy}, ix=${st.ix}]`, C.fg, "right", "12px " + V.MONO);
       /* the sample axes, from the centre: x_s = -(ix - c), y_s = iy - c */
       const cc = box.x + side / 2, cy = box.y + side / 2, La = side * 0.2;
       V.arrow(ctx, cc, cy, cc - La, cy, C.fg, 1.8, 8); V.text(ctx, cc - La - 9, cy + 4, "x", C.fg, "right", "italic 13px " + V.FONT);
       V.arrow(ctx, cc, cy, cc, cy + La, C.fg, 1.8, 8); V.text(ctx, cc + 6, cy + La + 2, "y", C.fg, "left", "italic 13px " + V.FONT);
-      V.dot(ctx, box.x + cell / 2, box.y + cell / 2, 3.2, C.c2, null);
+      V.dot(ctx, box.x + cell / 2, box.y + cell / 2, 3.2, C.fg, null);
       cI._box = box; cI._cell = cell;
     }
     function drawS() {
@@ -160,7 +167,7 @@
       const v = G.probedDir(omega() * D2R, st.eta * D2R, Math.asin(0.2479 * Math.sqrt(3) / (2 * 4.05)), cfg());
       if (full) ro.textContent =
 `cfg = {
-    "k_direction_0": [0, 0, 1],  "p_direction_0": [1, 0, 0],
+    "k_direction_0": [0, 0, 1],  "p_direction_0": [1, 0, 0],  "N_Omega": ${NOM},
     "angle_range": ${vstr(RANGES[st.range])},  "cor_offset": ${st.cor},  "My": ${MY},  "Nx": ${N},  "Ny": ${N},
     "detector_direction_origin": ${vstr(DETS[st.det].d0)},
     "detector_direction_positive_90": ${vstr(DETS[st.det].d90)},

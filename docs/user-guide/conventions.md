@@ -8,6 +8,10 @@ The figure uses the geometry of {doc}`../getting-started/first-reconstruction`: 
 change `angle_range`, `cor_offset` or the detector directions: the printed `cfg` and the two formulas change with them. They are the formulas the operators evaluate; both were
 checked against the forward operator on a single voxel.
 
+Terms: k numbers the orientations of the basis, and x[k] is the coefficient image of orientation k (one value per voxel). A *segment* is one
+azimuth bin η of one ring; the data array is indexed (rotation step, translation, segment). θ is half the scattering angle of the ring, and v is
+the direction in the sample, a plane normal, that the detector measures at (ω, η): a crystal diffracts there when one of its plane normals lies along v.
+
 The formula for the translation index is all that links the pixels of the image to the scan. The figure assumes that a larger translation index moves the sample towards +y in the lab
 frame; then the sample axes are x = −(ix − c) and y = iy − c, with c = (Nx − 1)/2. If your translation motor runs the other way, the reconstructed image comes out turned by 180° about the
 rotation axis.

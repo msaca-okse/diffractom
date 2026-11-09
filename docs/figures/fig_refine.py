@@ -5,6 +5,7 @@ Same model as the operator (pole figure of a Gaussian kernel, averaged over each
 """
 import numpy as np
 import matplotlib.pyplot as plt
+import matplotlib.patheffects as pe
 from scipy.spatial.transform import Rotation
 
 import style
@@ -14,7 +15,7 @@ D2R = np.pi / 180
 K0, P0, D0, D90 = np.array([0, 0, 1.0]), np.array([1.0, 0, 0]), np.array([0, -1.0, 0]), np.array([0, 0, -1.0])
 FAM = {"111": [(1, 1, 1), (1, 1, -1), (1, -1, 1), (-1, 1, 1)], "200": [(1, 0, 0), (0, 1, 0), (0, 0, 1)],
        "220": [(1, 1, 0), (1, -1, 0), (1, 0, 1), (1, 0, -1), (0, 1, 1), (0, 1, -1)]}
-HW, STEP = 1.5, 0.05                                 # half width of a spot window and its bin (deg)
+HW, STEP = 0.8, 0.025                                 # half width of a spot window and its bin (deg)
 SUB = np.array([-1 / 3, 0, 1 / 3]) * STEP * D2R      # the sub-samples of a bin
 
 
@@ -117,16 +118,19 @@ def main():
         def render(U_, s_, c_, step, cont):
             fig = plt.figure(figsize=(12.8, 6.4))
             fig.text(0.04, 0.94, "Refining an orientation from the data", fontsize=21, weight=500, color=t["fg"])
-            fig.text(0.965, 0.945, "colour: measured spot   blue line: half height of the predicted spot", fontsize=13, color=t["muted"], ha="right")
-            fig.text(0.04, 0.89, f"Step {step} of {len(hist) - 1}. Fitted: three rotation angles of the crystal and the kernel width σ. One rotation moves each spot differently.", fontsize=15, color=t["muted"])
+            fig.text(0.04, 0.845, "colour: measured intensity.   Solid line: half height of the predicted spot.   Dashed: half height of the measured spot.", fontsize=13, color=t["muted"])
+            fig.text(0.04, 0.89, f"Step {step} of {len(hist) - 1}. Fitted: three rotation angles and the spread σ. A rotation moves the three spots differently, so together they fix it.", fontsize=15, color=t["muted"])
             W = 0.245; X = [0.055, 0.365, 0.675]
             for i, w in enumerate(win):
-                ax = fig.add_axes([X[i], 0.41, W, 0.405])
+                ax = fig.add_axes([X[i], 0.405, W, 0.375])
                 f = c_ * binned(U_, s_, w["om"], w["eta"], w["th"], w["ax"])
                 ext = ((w["om"][0] - w["om0"]) / D2R - STEP / 2, (w["om"][-1] - w["om0"]) / D2R + STEP / 2, (w["eta"][0] - w["eta0"]) / D2R - STEP / 2, (w["eta"][-1] - w["eta0"]) / D2R + STEP / 2)
                 ax.imshow((data[i] / vmax).T ** 0.6, origin="lower", cmap=cm, vmin=0, vmax=1, extent=ext, aspect="equal", interpolation="nearest")
-                lv = f.max() * np.array([0.5])
-                ax.contour((w["om"] - w["om0"]) / D2R, (w["eta"] - w["eta0"]) / D2R, f.T, levels=lv, colors=t["accent"], linewidths=[2.4])
+                halo = [pe.Stroke(linewidth=4.6, foreground=t["bg"]), pe.Normal()]
+                cs = ax.contour((w["om"] - w["om0"]) / D2R, (w["eta"] - w["eta0"]) / D2R, data[i].T, levels=[0.5 * data[i].max()], colors=t["fg"], linewidths=[1.6], linestyles=["--"])
+                cs.set(path_effects=halo)
+                cs = ax.contour((w["om"] - w["om0"]) / D2R, (w["eta"] - w["eta0"]) / D2R, f.T, levels=[0.5 * f.max()], colors=t["c2"], linewidths=[2.6])
+                cs.set(path_effects=halo)
                 ax.set_title(f"a spot of the {w['name']} ring", fontsize=15, color=t["fg"], pad=6)
                 ax.set_xlabel("ω − ω₀ (deg)", labelpad=2); ax.tick_params(length=2)
                 if i == 0: ax.set_ylabel("η − η₀ (deg)")
@@ -134,7 +138,6 @@ def main():
             B = 0.095; H = 0.165
             def small(x, ys, lab, ref=None, n=None):
                 ax = fig.add_axes([x, B, 0.245, H]); k = np.arange(len(hist))
-                ax.plot(k, ys, "-", color=t["line"], lw=1.2)
                 ax.plot(k[:step + 1], ys[:step + 1], "-o", color=t["accent"], ms=7, mec=t["bg"], mew=1)
                 if ref is not None:
                     ax.axhline(ref, color=t["brand"], lw=1.3, ls="--"); ax.text(len(hist) - 1, ref + 0.09 * max(ys), n, color=t["brand"], ha="right", va="bottom", fontsize=13)
@@ -142,7 +145,7 @@ def main():
                 ax.set_title(lab, fontsize=14, color=t["fg"], loc="left", pad=2); return ax
             small(X[0], mis, "angle to the true orientation (deg)")
             small(X[1], sigs, "kernel width σ (deg)", np.degrees(sig_true), "true width")
-            a3 = small(X[2], res, "misfit to the data (relative)")
+            a3 = small(X[2], res, "misfit |prediction − data| / |data|")
             for ax_, lab in zip(fig.axes[-3:], ["step"] * 3): ax_.set_xlabel("step", labelpad=1)
             arr = style.fig_to_rgb(fig); plt.close(fig)
             return arr

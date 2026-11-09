@@ -17,10 +17,10 @@ checked.
 :width: 1280
 :height: 640
 
-A synthetic, noise-free single crystal. The kernel width σ is the orientation spread of the basis function. The start is 0.45° off and σ is 0.4°, where the true
-spread is 0.15°. Each step uses the derivatives of the forward model with respect to the three rotation angles and σ, and every panel is
-centred on its spot (ω₀, η₀). In a full reconstruction these steps alternate with the solver: on the simulated sample with 1° mosaicity
-(about 7 500 voxels) the median misorientation to the ground truth fell from 0.22° to 0.10°.
+A synthetic, noise-free single crystal, with one spot of each of three rings (panels centred on the true spot at (ω₀, η₀)). The kernel width σ is the
+orientation spread of the basis function. The start is 0.45° off with σ = 0.4°, where the true spread is 0.15°. Each step uses the derivatives of the
+forward model with respect to the three rotation angles and σ. In a full reconstruction these steps alternate with the solver: on the simulated sample
+with 1° mosaicity (about 7 500 voxels) the median misorientation to the ground truth fell from 0.22° to 0.10°.
 :::
 
 :::{placeholder} Refining orientations, a worked example

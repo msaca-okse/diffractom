@@ -47,12 +47,12 @@ def main():
     meas = meas * np.exp(np.mean(np.log((final / final[0]) / meas)))       # one global scale, no per-ring fitting
     print("agreement rms (log)", np.sqrt(np.mean(np.log(final / final[0] / meas) ** 2)), "DW 622", sf[-1] / nodw[-1])
     steps = [
-        ("Equal rings", "A ring-normalised model treats every ring as equally strong.", np.ones_like(tt)),
+        ("Equal rings", "Ring strength = the total intensity of a ring. Divided by its own total (ring-normalised), every ring is equally strong.", np.ones_like(tt)),
         ("× multiplicity", "Rings with more symmetry-equivalent planes have more crystals in a diffracting orientation.", mult),
         ("× structure factor |F|²", "How strongly the atoms of the unit cell scatter into this reflection; it falls with the scattering angle.", nodw),
         ("× Debye-Waller factor", "Thermal motion of the atoms weakens the outer rings further.", sf),
-        ("× Lorentz factor 1/sin θ", "Time a crystal spends diffracting during the rotation (1/sin 2θ), times how a detector bin maps onto the pole sphere (cos θ).", sf / np.sin(th)),
-        ("× data reduction 1/sin θ", "The integration averages over the pixels of a bin, and an outer ring is spread over more pixels.", final),
+        ("× Lorentz factor 1/sin θ", "Rotation scan: time in the diffraction condition (1/sin 2θ), times the cos θ of the operator's pole figures.", sf / np.sin(th)),
+        ("× data reduction 1/sin θ", "pyFAI averages the pixels of each (q, η) bin, and a bin of an outer ring covers more pixels (roughly in proportion to sin θ).", final),
     ]
     labels = ["/".join("".join(map(str, h)) for h in ring) for ring in RINGS]
     x = np.degrees(tt)
@@ -67,7 +67,9 @@ def main():
             ax.set_yscale("log"); ax.set_ylim(ymin, ymax); ax.set_xlim(x.min() - 1.2, x.max() + 1.2)
             ax.grid(True, axis="y", which="major", alpha=0.7); ax.set_axisbelow(True)
             if ghost is not None:
-                ax.plot(x, ghost, "o", ms=7, mfc=t["line"], mec="none", zorder=2, label="previous step")
+                ax.plot(x, ghost, "o", ms=7, mfc=t["line"], mec="none", zorder=2, label="before this factor")
+            if show_meas <= 0:
+                ax.legend(loc="lower left", frameon=False, handlelength=1.2)
             ax.plot(x, y, "o", ms=10, mfc=t["accent"], mec=t["bg"], mew=1.5, label="predicted", zorder=3)
             if show_meas > 0:
                 ax.plot(x, meas, "o", ms=17, mfc="none", mec=t["brand"], mew=2.2, alpha=show_meas, zorder=4, label="measured (simulated data)")
@@ -80,10 +82,10 @@ def main():
                 ax.set_xlabel("scattering angle 2θ (deg)")
             for j, (xi, l) in enumerate(zip(x, labels)):
                 ax.annotate(l, (xi, ymax / (1.25 if j % 2 == 0 else 3.4)), rotation=0, ha="center", va="top", fontsize=11.5, color=t["muted"])
-            ax.set_ylabel("ring strength relative to the first ring")
+            ax.set_ylabel("ring strength (first ring = 1)")
             fig.text(0.04, 0.925, "Why the diffraction rings have different strengths", fontsize=21, weight=500, color=t["fg"])
             fig.text(0.04, 0.865, sub, fontsize=15, color=t["muted"])
-            yy = 0.755; names = [s_[0] for s_ in steps] + ["= measured rings"]
+            yy = 0.755; names = [s_[0] for s_ in steps] + ["compared with data"]
             for i, n in enumerate(names):
                 active = i == cur
                 done = i < cur
@@ -102,7 +104,7 @@ def main():
                 ynow = np.exp((1 - e) * np.log(vals[k - 1]) + e * np.log(vals[k]))
                 fr.append(render(k, ynow, 0, steps[k][1], vals[k - 1]))
             for _ in range(26): fr.append(render(k, vals[k], 0, steps[k][1], vals[k - 1]))
-        S = "Open circles: the ring strengths found in simulated data. One overall scale; nothing is fitted per ring."
+        S = "Strength = c · m |F|² e^(−2B s²) / sin² θ. Circles: rings in simulated data; one overall scale c, nothing fitted per ring."
         for i in range(14): fr.append(render(len(steps), vals[-1], style.ease(i / 13), S))
         for _ in range(16): fr.append(render(len(steps), vals[-1], 1, S))
         name = f"ring_factors_{theme}"

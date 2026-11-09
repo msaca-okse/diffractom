@@ -17,13 +17,17 @@ to hold angles out for validation). The local-basis operator ({doc}`local-basis`
 :::{media}
 :light: holdout_light.webp
 :dark: holdout_dark.webp
-:alt: Left: the measured intensity over rotation angle and translation with stripes marking the held-out angles. Middle: deviance on fitted and held-out angles against epochs. Right: held-out deviance against the total-variation weight, with a minimum.
+:alt: Left: the measured intensity over rotation angle and translation, with hatched stripes marking the held-out angles. Middle: change of the held-out deviance against the total-variation weight for five splits, lowest at 0.03. Right: density maps of fits without TV, at 0.03 and at 0.3.
 :width: 1920
-:height: 705
+:height: 735
 
-The example data with every fifth block of five rotation steps held out (stripes). The held-out error follows the fit, slightly higher, so it can judge
-settings the fit itself cannot. Here it picks the weight of the total variation (`tv=`, relative to the data term at an unregularised fit): small weights help
-a little; above 0.1 the images get too smooth.
+The example data (ring 111, summed over η) with every fifth block of five rotation steps held out (hatched; blocks rather than single steps, so that
+neighbouring angles cannot stand in for them). Middle: SPDHG fits of 100 epochs on the other angles for several total-variation weights
+(`tv = c * D / TV`, with D and TV of an unregularised fit), as the change in deviance (Poisson misfit per data point) on the held-out angles against
+the fit without regularisation. The held-out deviance itself differs by 3 % between the five shifts of the held-out blocks, more than the weight
+changes it, but the change is the same in all five (thin lines): compare settings on the same split. It is lowest at c = 0.03, 0.8 % below no
+regularisation, and c = 0.3 costs 3.5 %. Right: the total density of one split's fits. Without regularisation, voxels inside grains are left nearly
+empty (below 5 % of the maximum next to dense neighbours); c = 0.03 removes most of them, c = 0.3 starts to blur.
 :::
 
 ```python

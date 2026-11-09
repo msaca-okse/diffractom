@@ -234,8 +234,8 @@ def first_recon():
     g2 = Grid.from_rotation_matrices(np.load(root / "examples" / "apriori_grid.npy"), np.deg2rad(0.5))
     op2 = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=g2, max_gb=0.5, normalized=True, reserve_coefficient_arrays=0, ctx=ctx, queue=q)
     x2 = np.zeros(op2.coeff_shape, np.float32); x2 = SPDHGPoisson(op2, subsets=8).run(x2, b, n_epochs=30)
-    mats2 = Rotation.concatenate(g2.rotations_at_level(0)).as_matrix(); dom2 = x2.argmax(0); dens2 = x2.sum(0)
-    np.savez_compressed(OUT / "first.npz", ori=mats[dom], dens=dens, ori2=mats2[dom2], dens2=dens2, b=b.reshape(No, My, Ne, Nr), pred=pred.reshape(No, My, Ne, Nr), K=len(mats), K2=len(mats2), seconds=t1)
+    mats2 = Rotation.concatenate(g2.rotations_at_level(0)).as_matrix(); dom2 = x2.argmax(0); dens2 = x2.sum(0); pred2 = op2.direct(x2)
+    np.savez_compressed(OUT / "first.npz", ori=mats[dom], dens=dens, ori2=mats2[dom2], dens2=dens2, b=b.reshape(No, My, Ne, Nr), pred=pred.reshape(No, My, Ne, Nr), pred2=pred2.reshape(No, My, Ne, Nr), K=len(mats), K2=len(mats2), seconds=t1)
     print("first ok", t1, len(mats), flush=True)
 
 
@@ -266,6 +266,43 @@ def holdout():
         res["tvs"][name] = dict(train=tr, test=te, holes=ho); print(name, te, flush=True)
     res["sino"] = b.reshape(No, My, Ne, Nr)[:, :, :, 0].sum(axis=2).tolist()
     (OUT / "holdout.json").write_text(json.dumps(res))
+
+
+TV_SCALE = 48137.447          # D / TV at the unregularised 30-epoch fit of the example (poisson_rocks/tv/example_tv.py)
+TV_C = [0.0, 0.003, 0.01, 0.03, 0.1, 0.3]
+
+
+def holdout_cv():
+    """The TV weight chosen by held-out angles, repeated over the five shifts of the held-out blocks: held-out deviance,
+    nearly empty voxels inside the sample, and density maps of one split."""
+    from scipy.ndimage import uniform_filter
+    root, data, cfg, mat, b, No, My, Ne, Nr = example()
+    g2 = Grid.from_rotation_matrices(np.load(root / "examples" / "apriori_grid.npy"), np.deg2rad(0.5))
+    op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=g2, max_gb=0.5, normalized=True, reserve_coefficient_arrays=0, ctx=ctx, queue=q)
+    w = np.ones((Ne, Nr), np.float32); w[40:50] = 0; w[130:140] = 0
+    wb = np.broadcast_to(w.reshape(-1), b.shape); fov = op.support_mask()
+
+    def dev(p, rows):
+        p = p[rows]; bb, ww = b[rows], wb[rows]; mu = np.maximum(p, 0) + 1e-3
+        return float((ww * (mu - bb + np.where(bb > 0, bb * np.log(np.where(bb > 0, bb, 1) / mu), 0))).sum() / (ww > 0).sum())
+
+    def holes(d):
+        med = np.median(d[fov & (d > 0)]); nb = (uniform_filter(d, 3) * 9 - d) / 8
+        return int((fov & (d <= 0.05 * d.max()) & (nb > 0.5 * med)).sum())
+
+    maps = {}
+    for r in range(5):
+        test = (np.arange(No) // 5) % 5 == r; train = np.nonzero(~test)[0]; subs = [train[m::8] for m in range(8)]
+        for c in TV_C:
+            key = f"{r}/{c:g}"
+            if have("holdout_cv.json", key) and (r != 2 or (OUT / "holdout_cv_maps.npz").exists()): continue
+            t0 = time.perf_counter()
+            x = np.zeros(op.coeff_shape, np.float32); x = SPDHGPoisson(op, subsets=subs, tv=c * TV_SCALE).run(x, b, n_epochs=100, weights=w)
+            p = op.direct(x); d = x.sum(0)
+            st = dict(test=dev(p, np.nonzero(test)[0]), train=dev(p, train), holes=holes(d), seconds=time.perf_counter() - t0)
+            store("holdout_cv.json", key, st); print(key, st, flush=True)
+            if r == 2: maps[f"{c:g}"] = d.astype(np.float32)
+        if r == 2 and maps: np.savez_compressed(OUT / "holdout_cv_maps.npz", fov=fov, **maps)
 
 
 
@@ -328,6 +365,26 @@ def memory():
             store("memory.json", key, rec); print(key, {k: (round(v / 2 ** 30, 3) if isinstance(v, int) and v > 1e6 else v) for k, v in rec.items()}, flush=True)
             del solver; op.free_memory(); op.release_streamer(); del op
             import gc; gc.collect()
+
+
+def ls_early():
+    """Least squares on all but the held-out rotation angles, for 25 ... 400 iterations; the iteration count with the lowest
+    held-out residual is what a user without ground truth would pick."""
+    level = sys.argv[2]
+    P, b, w, g, op = setup_noisy(level)
+    mats = np.asarray(P["basis"], np.float64)
+    test = (np.arange(b.shape[0]) // 5) % 5 == 2
+    wfull = np.broadcast_to(w, b.shape).astype(np.float32).copy(); wfull[test] = 0
+    L = 1.1 * estimate_L_power_streamed(op, niter=6)
+    for n in (25, 50, 100, 200, 400):
+        key = f"{level}/{n}"
+        if have("ls_early.json", key): continue
+        x = np.zeros(op.coeff_shape, np.float32)
+        FISTAHuber(op, prox_kind="nonneg", L=L, huber_delta=1e30).run(x, b, niter=n, weights=wfull)
+        p = op.direct(x)[test]; r = (p - b[test]) * np.broadcast_to(w, p.shape)
+        *_, st = evaluate(x, mats, f"LSe_{level}_{n}", "lse")
+        st["heldout_rss"] = float((r.astype(np.float64) ** 2).sum())
+        store("ls_early.json", key, st); print(key, st, flush=True)
 
 
 if __name__ == "__main__":

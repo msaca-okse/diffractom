@@ -18,14 +18,14 @@
     const cv = document.createElement("canvas"); cv.setAttribute("role", "img");
     cv.setAttribute("aria-label", "Seconds per iteration and peak GPU memory against diffractom version for the chosen case"); wrap.append(cv);
     const tip = document.createElement("div"); tip.className = "dt-tip"; tip.hidden = true; wrap.append(tip);
-    const note = document.createElement("p"); note.className = "dt-panel-note"; note.textContent = data.note + " Hover over a version for its change; the table below lists the numbers."; el.append(note);
+    const note = document.createElement("p"); note.className = "dt-panel-note"; note.textContent = data.note + " × marks a failed run (reason written at the first one); a gap means the case was not measured for that version (streaming exists from 1 October on). Hover over a version for its change; the table below lists the numbers."; el.append(note);
     const det = document.createElement("details"); det.className = "dt-table"; det.innerHTML = "<summary>Table of this case</summary><div></div>"; el.append(det);
     const nV = data.versions.length;
     function series(c, mode, key) { return data.versions.map((v) => { const r = c.runs[`${v.sha}|${mode}`]; return r ? r : null; }); }
     function draw() {
       const c = data.cases[st.ci], C = V.colors(), col = { gpu: C.c1, stream: C.c2 };
       legend.innerHTML = MODES.map(([m, l]) => `<span><i style="background:${col[m]};border-radius:${m === "gpu" ? "50%" : "2px"}"></i>${l}</span>`).join("") +
-        `<span><i class="x">×</i>failed (hover for the reason)</span>`;
+        `<span><i class="x">×</i>failed</span>`;
       const { ctx, w, h } = V.setup(cv, 0.62, Math.max(340, Math.min(460, cv.clientWidth * 0.62)));
       const L = 62, R = 12, top = { x: L, y: 18, w: w - L - R, h: (h - 92) * 0.58 }, bot = { x: L, y: top.y + top.h + 30, w: w - L - R, h: (h - 92) * 0.42 };
       const xs = (i) => top.x + (i + 0.5) / nV * top.w;
@@ -42,8 +42,9 @@
       for (let g = 0; g <= mmax; g += mmax / 4) { const y = ym(g); ctx.globalAlpha = 0.5; ctx.beginPath(); ctx.moveTo(bot.x, y); ctx.lineTo(bot.x + bot.w, y); ctx.stroke(); ctx.globalAlpha = 1; ctx.fillText(g.toFixed(0), bot.x - 6, y + 4); }
       ctx.restore();
       V.text(ctx, 4, top.y - 6, "seconds per iteration (log scale)", C.muted, "left", "11px " + V.FONT);
-      V.text(ctx, 4, bot.y - 8, "peak GPU memory (GiB)", C.muted, "left", "11px " + V.FONT);
+      V.text(ctx, 4, bot.y - 8, "peak GPU memory (GiB; the A40 has 48)", C.muted, "left", "11px " + V.FONT);
       if (st.hover >= 0) { ctx.save(); ctx.fillStyle = V.isDark() ? "rgba(111,211,255,0.08)" : "rgba(22,99,196,0.06)"; ctx.fillRect(xs(st.hover) - top.w / nV / 2, top.y, top.w / nV, bot.y + bot.h - top.y); ctx.restore(); }
+      const shown = {};
       for (const [m] of MODES) {
         const s = series(c, m), pts = [], mp = [];
         s.forEach((r, i) => { pts.push(r && r.s_it ? [xs(i), ys(r.s_it)] : null); mp.push(r && r.gpu_mib ? [xs(i), ym(r.gpu_mib / 1024)] : null); });
@@ -51,7 +52,8 @@
         s.forEach((r, i) => {
           if (!r) return;
           if (r.s_it) { for (const [P] of [[pts[i]], [mp[i]]]) if (P) { if (m === "gpu") V.dot(ctx, P[0], P[1], 4.5, col[m], C.surface, 2); else { ctx.save(); ctx.fillStyle = col[m]; ctx.strokeStyle = C.surface; ctx.lineWidth = 2; ctx.beginPath(); ctx.rect(P[0] - 4.2, P[1] - 4.2, 8.4, 8.4); ctx.stroke(); ctx.fill(); ctx.restore(); } } }
-          else { const y = top.y + 9 + (m === "gpu" ? 0 : 12); V.text(ctx, xs(i), y + 4, "×", col[m], "center", "600 13px " + V.FONT); }
+          else { const y = top.y + 9 + (m === "gpu" ? 0 : 12); V.text(ctx, xs(i), y + 4, "×", col[m], "center", "600 13px " + V.FONT);
+            if (!shown[m]) { shown[m] = true; V.text(ctx, xs(i) + 9, y + 4, STATUS[r.status] || r.status, col[m], "left", "11px " + V.FONT); } }
         });
       }
       ctx.save(); ctx.fillStyle = C.muted; ctx.font = "11px " + V.MONO; ctx.textAlign = "center";

@@ -1,10 +1,10 @@
-"""Figure: the Poisson likelihood against least squares at low counts, and how fast the three Poisson solvers get there.
-Simulated sample (10 degree mosaicity, indexed basis); runs.py solvers_noise / solvers_conv.
+"""Figures: the Poisson likelihood against least squares at low counts (dataterm_*), and how fast the three Poisson
+solvers get there (solvers_*). Simulated sample (10 degree mosaicity, indexed basis); runs.py solvers_noise,
+ls_early, solvers_conv.
 
     python docs/figures/fig_dataterm.py
 """
 import json
-import sys
 
 import numpy as np
 import matplotlib.pyplot as plt
@@ -14,51 +14,68 @@ import style
 from maps import misorientation
 
 R = "/dtu-compute/msaca/claude_scratch/docs_fig/runs/"
+LOW = "0.0843"                                  # the lowest counting level, shown in the maps
+
+
+def error_map(name, gt, gv):
+    m = np.load(R + name)["medoid"]
+    return misorientation(gt, m, gv & np.isfinite(m[..., 0, 0]))
 
 
 def main():
-    nz = json.load(open(R + "solvers_noise.json")); cv = json.load(open(R + "solvers_conv.json"))
+    nz = json.load(open(R + "solvers_noise.json")); cv = json.load(open(R + "solvers_conv.json")); le = json.load(open(R + "ls_early.json"))
     gt = np.load(R + "bases_maps.npz")["gt"][::4, ::4]; gv = np.load(R + "bases_maps.npz")["gt_valid"][::4, ::4]
-    maps = {}
-    for k in ("LS", "P"):
-        m = np.load(R + f"medoid_noise_{k}_0.0843.npz")["medoid"]
-        v = gv & np.isfinite(m[..., 0, 0])
-        maps[k] = misorientation(gt, m, v)
-    levels = [("clean", "no noise"), ("0.337", ""), ("0.0843", "")]
+    levels = ["clean", "0.337", LOW]
+    # least squares stopped at its best iteration count (by the ground truth), per level
+    best_n = {lv: min((v["frac5"], int(k.split("/")[1])) for k, v in le.items() if k.split("/")[0] == lv) for lv in levels}
+    n_low = best_n[LOW][1]
+    maps = [("least squares", "400 iterations", error_map(f"medoid_noise_LS_{LOW}.npz", gt, gv), nz[f"{LOW}/LS"]["frac5"]),
+            ("least squares", f"best stop: {n_low} iterations", error_map(f"medoid_lse_LSe_{LOW}_{n_low}.npz", gt, gv), best_n[LOW][0]),
+            ("Poisson likelihood", "SPDHG, 50 epochs", error_map(f"medoid_noise_P_{LOW}.npz", gt, gv), nz[f"{LOW}/Poisson"]["frac5"])]
     for theme in style.THEMES:
         t = style.use(theme, 14)
-        fig = plt.figure(figsize=style.size(12.8, 4.6))
-        a = fig.add_axes([0.075, 0.19, 0.235, 0.62]); b = fig.add_axes([0.375, 0.21, 0.165, 0.60])
-        c = fig.add_axes([0.555, 0.21, 0.165, 0.60]); dax = fig.add_axes([0.83, 0.19, 0.155, 0.62])
-        # accuracy against counts
+        # ------------------------------------------------------------------ data term
+        fig = plt.figure(figsize=style.size(12.8, 4.7))
+        a = fig.add_axes([0.07, 0.19, 0.25, 0.62])
         xs = np.arange(3)
-        for key, lab, col, mk in (("LS", "least squares", t["c2"], "s"), ("Poisson", "Poisson likelihood", t["c1"], "o")):
-            ys = [100 * nz[f"{lv}/{key}"]["frac5"] for lv, _ in levels]
-            a.plot(xs, ys, "-" + mk, color=col, ms=8, mec=t["bg"], mew=1.5)
-            a.annotate(lab, (xs[-1], ys[-1]), xytext=(-6, 8 if key == "LS" else -16), textcoords="offset points", ha="right", color=t["fg"], fontsize=13)
-        a.set_xticks(xs); a.set_xticklabels(["no noise", f"{nz['0.337/photons']:.1f}", f"{nz['0.0843/photons']:.1f}"])
-        a.set_xlabel("photons per data point (median)"); a.set_ylabel("voxels more than 5° off (%)"); a.set_ylim(0, 30); a.grid(True, axis="y", alpha=0.6)
-        a.set_title("Accuracy at low counts", loc="left", fontsize=15, color=t["fg"], pad=8)
-        mis_cm = LinearSegmentedColormap.from_list("m", [t["line"], t["c1"], t["c3"], t["c2"]])
-        for ax, k, title in ((b, "LS", "least squares"), (c, "P", "Poisson likelihood")):
-            m = maps[k][::-1, ::-1].T[::-1] if False else maps[k]
+        rows = (("least squares, 400 iterations", t["c2"], "s", t["c2"], -0.09, [100 * nz[f"{lv}/LS"]["frac5"] for lv in levels], "-"),
+                ("least squares, best stop", t["c2"], "s", t["bg"], 0.0, [100 * best_n[lv][0] for lv in levels], "--"),
+                ("Poisson likelihood", t["c1"], "o", t["c1"], 0.09, [100 * nz[f"{lv}/Poisson"]["frac5"] for lv in levels], "-"))
+        for lab, col, mk, mfc, dx, ys, ls in rows:
+            a.plot(xs + dx, ys, ls + mk, color=col, ms=8, mfc=mfc, mec=col if mfc == t["bg"] else t["bg"], mew=1.6, label=lab, zorder=3)
+        a.legend(loc="upper left", fontsize=12, handlelength=2.2, borderaxespad=0.3)
+        a.set_xticks(xs); a.set_xticklabels(["no noise", f"{nz['0.337/photons']:.1f}", f"{nz[LOW + '/photons']:.1f}"])
+        a.set_xlim(-0.35, 2.35)
+        a.set_xlabel("photons per data point (median)"); a.set_ylabel("voxels more than 5° off (%)"); a.set_ylim(0, 38); a.grid(True, axis="y", alpha=0.6)
+        a.set_title("Accuracy at three counting levels", loc="left", fontsize=14, color=t["fg"], pad=8)
+        mis_cm = LinearSegmentedColormap.from_list("m", ["#e9eef6", "#7a9cc6", "#3b4f8a", "#1b1340"] if theme == "light" else ["#1b2a44", "#3f6aa8", "#9fbde6", "#f2f6ff"])
+        x0, wd, gap = 0.395, 0.17, 0.025
+        for i, (t1, t2, m, f5) in enumerate(maps):
+            ax = fig.add_axes([x0 + i * (wd + gap), 0.24, wd, 0.54])
             img = mis_cm(np.clip(m / 5.0, 0, 1)); img[~np.isfinite(m), 3] = 0
             ax.imshow(img, interpolation="nearest"); ax.set_xticks([]); ax.set_yticks([])
             for s in ax.spines.values(): s.set_visible(True); s.set_color(t["line"])
-            ax.set_title(title, fontsize=14, color=t["fg"], pad=6)
-        fig.text(0.375, 0.885, f"Error maps, {nz['0.0843/photons']:.1f} photons", fontsize=15, color=t["fg"], weight=500)
-        cax = fig.add_axes([0.42, 0.10, 0.25, 0.025]); cax.imshow(np.linspace(0, 1, 256)[None], aspect="auto", cmap=mis_cm, extent=(0, 5, 0, 1))
+            ax.set_title(f"{t1}\n{t2}", fontsize=13, color=t["fg"], pad=5, linespacing=1.25)
+            ax.text(0.5, -0.045, f"{100 * f5:.0f} % more than 5° off", transform=ax.transAxes, ha="center", va="top", fontsize=11.5, color=t["muted"])
+        fig.text(x0, 0.925, f"Error maps at {nz[LOW + '/photons']:.1f} photons per data point", fontsize=15, color=t["fg"], weight=500)
+        cax = fig.add_axes([x0 + wd * 0.5 + 0.06, 0.06, 2 * (wd + gap) - 0.12, 0.022])
+        cax.imshow(np.linspace(0, 1, 256)[None], aspect="auto", cmap=mis_cm, extent=(0, 5, 0, 1))
         cax.set_yticks([]); cax.set_xticks([0, 1, 2, 3, 4, 5]); cax.set_xticklabels(["0°", "1", "2", "3", "4", "≥ 5°"], fontsize=11); cax.tick_params(length=2, pad=2)
+        cax.set_title("misorientation to the ground truth", fontsize=11.5, color=t["muted"], pad=3, fontweight="normal")
         for s_ in cax.spines.values(): s_.set_visible(False)
-        # convergence of the Poisson solvers
-        for name, col, mk in (("SPDHG (8 subsets)", t["c1"], "o"), ("PDHG", t["c3"], "^"), ("FISTA, Poisson", t["c4"], "s")):
-            cu = cv[name]["curve"]; e = np.array(sorted(map(int, cu))); y = np.array([cu[str(k)] for k in e])
-            dax.semilogx(e, y, "-" + mk, color=col, ms=6, mec=t["bg"], mew=1, label=name.split(" ")[0].rstrip(","))
-        dax.set_xlabel("passes over the data"); dax.set_ylabel("held-out deviance", labelpad=2); dax.grid(True, axis="y", alpha=0.6); dax.tick_params(axis="y", labelsize=11)
-        dax.legend(loc="upper right", fontsize=12, handlelength=1.4); dax.set_ylim(0.0145, 0.045)
-        dax.set_title("Solver speed", loc="left", fontsize=15, color=t["fg"], pad=8)
         style.save_still(fig, f"dataterm_{theme}", dpi=150); plt.close(fig)
-    style.register({"dataterm_light.webp": "Poisson against least squares at low counts and the Poisson solvers' convergence, light.", "dataterm_dark.webp": "The same, dark."})
+        # ------------------------------------------------------------------ solver speed
+        fig = plt.figure(figsize=style.size(7.2, 4.4))
+        dax = fig.add_axes([0.14, 0.17, 0.82, 0.68])
+        for name, lab, col, mk in (("SPDHG (8 subsets)", "SPDHGPoisson, 8 subsets", t["c1"], "o"), ("PDHG", "PDHGPoisson", t["c3"], "^"), ("FISTA, Poisson", "FISTAPoisson", t["c4"], "s")):
+            cu = cv[name]["curve"]; e = np.array(sorted(map(int, cu))); y = np.array([cu[str(k)] for k in e])
+            dax.semilogx(e, y, "-" + mk, color=col, ms=7, mec=t["bg"], mew=1, label=lab)
+        dax.set_xlabel("iterations (SPDHG: epochs)"); dax.set_ylabel("held-out deviance per data point"); dax.grid(True, axis="y", alpha=0.6)
+        dax.legend(loc="upper right", fontsize=12, handlelength=1.6); dax.set_ylim(0.0145, 0.052)
+        dax.set_title(f"Poisson solvers at {cv['median_photons']:.1f} photons per data point", loc="left", fontsize=14, color=t["fg"], pad=8)
+        style.save_still(fig, f"solvers_{theme}", dpi=150); plt.close(fig)
+    style.register({"dataterm_light.webp": "Poisson against least squares at low counts, with error maps, light.", "dataterm_dark.webp": "The same, dark.",
+                    "solvers_light.webp": "Held-out deviance against iterations for the three Poisson solvers, light.", "solvers_dark.webp": "The same, dark."})
 
 
 if __name__ == "__main__":

@@ -34,10 +34,11 @@ grid = Grid.from_rotation_matrices(R_mats, sigma=np.deg2rad(0.5))
 :width: 2176
 :height: 663
 
-How `reconstruct_odf` builds the basis for Al1050: a thin slice through the fundamental zone (Rodrigues vectors), one panel per level. Points are
-orientations and their colour is the fitted weight. Every level halves the spacing, but only around orientations that carry weight, so the count grows
-much more slowly than a uniform grid would (at 0.5° that would be about 6 million). `basis_from_odf` keeps the finest level's support. How it Works,
-step 3, shows the same in 3D.
+How `reconstruct_odf` builds the basis for Al1050, from the measured data summed over all translations: a thin slice through the fundamental zone
+(Rodrigues vectors), one panel per level; colour is the fitted weight, and the counts are for the whole zone. Every level halves the spacing, but only
+around orientations that carry weight: the finest level has 1.6 million orientations where a uniform 0.5° grid would have about 6 million, and the basis
+keeps 34 845 of them (`basis_from_odf`: above 3 % of the maximum, thinned to 0.4°). The coarsest panel shows a thicker slice so that its sparse points are
+visible. How it Works, step 3, shows the same in 3D.
 :::
 
 :::{placeholder} The bulk-ODF basis step by step
@@ -53,7 +54,8 @@ A notebook with `reconstruct_odf` on summed data, `basis_from_odf` with its supp
 :width: 1920
 :height: 1080
 
-The same data reconstructed with each basis. The uniform grid needs its kernels wide (1.3°) to cover orientation space with 100 260 orientations, and its maps are
-about 1° off everywhere. The three bases built for the sample reach about 0.3°, where the remaining errors sit at grain boundaries. The local basis uses 4 % of
-the indexed basis's coefficients and is twice as fast.
+The same simulated data reconstructed with each basis (cubic symmetry; a coefficient is one orientation's weight in one voxel). The uniform grid needs
+wide kernels (1.3°) to cover orientation space with 100 260 orientations, and its maps are about 1° off everywhere. The three bases built for the sample
+use 0.4° kernels and reach about 0.3°; their remaining errors sit at grain boundaries, and the bulk-ODF basis misses a few orientations entirely (dark
+patches inside grains). White: voxels without any orientation. The local basis uses 4 % of the indexed basis's coefficients and is twice as fast.
 :::

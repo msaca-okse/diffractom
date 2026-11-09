@@ -102,6 +102,10 @@ Try the sliders. At every rotation angle the prediction is a product of two fact
 the detector looks), the projection factor on where in the slice that orientation sits. The operators use exactly this split, so the
 two factors are computed and stored separately.
 
+Terms used in the figure: a *ring* is the diffraction from one family of lattice planes {hkl}, at its scattering angle 2θ; a *pole* is the normal of
+one of those planes in a crystal of the given orientation; a *kernel* (or basis function) is a narrow Gaussian distribution of orientations around one
+orientation of the basis, of width σ; x[k] is the image of how much of orientation k each voxel contains.
+
 ## The result
 
 :::{media}

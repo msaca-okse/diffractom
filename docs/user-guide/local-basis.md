@@ -38,9 +38,9 @@ supported: streaming (not needed), projectors other than the native one.
 :width: 1280
 :height: 640
 
-A synthetic grain map. With a local basis, one orientation keeps coefficients only inside a rectangle around its voxels (dark purple: the
-grain; light purple: the 2 voxels it is grown by; the grey grains have no coefficients for this orientation). Only the strip of translations that
-the rectangle reaches is projected and stored; the operator keeps one strip width for all angles, the widest it needs. Here the patch is
-12 % of the image and the strip 40 % of the translations. The projection S is what the pole-figure factor then multiplies, which selects the
-rotation angles where this orientation actually diffracts.
+A synthetic grain map. With a local basis, one orientation's coefficients are stored only in a rectangle around its voxels (the patch); the voxels of the
+grain grown by 2 are free, the rest of the patch is held at zero. The rays that cross the patch (blue band) are the strip of translations that is projected
+and stored: 46 bins wide at every angle (the widest it needs; where the strip runs past the detector edge, only bins on the detector exist). Here the patch
+is 12 % of the image and the strip 40 % of the 115 translations, which span the image's diagonal. The projection S is what the pole-figure factor then
+multiplies, which selects the rotation angles where this orientation actually diffracts.
 :::

@@ -31,16 +31,16 @@
       d.innerHTML = `<p class="dt-panel-title"><b>${n}</b>${title}</p><canvas role="img" aria-label="${label}"></canvas><p class="dt-panel-note">${note}</p>`;
       grid.append(d); return d.querySelector("canvas"); };
     const cvS = panel(1, "The crystal's poles on a sphere",
-      "Each dot is the normal of one set of lattice planes (a pole) of this crystal orientation, on a sphere fixed to the sample; hollow dots are on the far side. The blue circle marks the directions the detector ring measures at this rotation ω (dashed: far side). It moves as the sample turns. A pole diffracts when the circle passes over it. Orange: the pole followed in the other panels. Drag to turn the view.",
+      "Each dot is a pole: the normal of one set of lattice planes of this ring's family, for this crystal orientation (aluminium, cubic: 8 poles for {111}), on a sphere fixed to the sample. Filled dots and the solid arc are on the near side; hollow, faded dots and the dashed arc on the far side. The blue circle is the set of plane normals for which this ring's diffraction (Bragg) condition holds at this rotation ω, marked with the azimuth η where each would hit the detector; it moves as the sample turns. A pole diffracts when the circle passes over it: such poles are drawn orange, and the one with a ring is followed in the other panels. Drag to turn the view.",
       "Sphere with the poles of one crystal orientation and the circle of directions probed at the current rotation angle");
-    const cvP = panel(2, "Pole-figure transform: PF(ω, η)",
-      "The pole figure of this orientation, read along the circle: as ω turns, the circle passes over every pole twice, and each crossing is a spot at one (ω, η). Blue line: the current ω (click to move it). The spot width is set by σ, the orientation spread of this basis function.",
+    const cvP = panel(2, "Pole-figure factor: PF(ω, η)",
+      "Not a stereographic pole figure: the pole density of this orientation read along the circle, for every ω. As ω turns, the circle passes over every pole twice, and each crossing is a spot at one (ω, η). Colour: intensity, white = none, dark = strongest. Blue line: the current ω (click to move it). The spot width is set by σ, the orientation spread of this basis function (a Gaussian kernel around the orientation), and by the angle at which the circle crosses the pole: near η = 90° and 270° the circle moves slowly with ω, so spots stretch along ω.",
       "Map of the intensity of this orientation over rotation angle and azimuth");
-    const cvI = panel(3, "Projection: S(ω, y)",
-      "Where in the slice this orientation is present: x[k], the coefficient image of orientation k. The beam adds up the voxels along its path (blue line: the translation y chosen above). The curve S is the amount seen at each translation.",
+    const cvI = panel(3, "Projection of the image x[k]: S(ω, y)",
+      "Where in the slice this orientation is present: x[k], the coefficient image of orientation k. The beam adds up the voxels along its path (blue line: the translation y chosen above; arrows: the beam direction and the direction in which the path moves as y grows). The curve S is the amount seen at each translation. The projection does not depend on the orientation; whether the region diffracts at this ω is decided by step 2.",
       "Image of a region in the slice with the beam path and the projection below");
     const cvD = panel(4, "Prediction at this ω: PF(ω, η) × S(ω, y)",
-      "The predicted intensity for this orientation at this ω. Each row is one translation, each column one azimuth. The two curves on the margins are the factors: the columns come from step 2 (the orange tick is the spot followed there), the rows from step 3.",
+      "The predicted intensity for this orientation at this ω (colours as in step 2): rows are translations y (0 at the bottom), columns azimuths η. The curves on the margins are the two factors: the column profile is the pole-figure factor along the circle (step 2; dashed orange: the followed spot), the row profile is the projection S (step 3).",
       "Image of the predicted intensity over azimuth and translation for the current rotation angle");
     const f = document.createElement("p"); f.className = "dt-formula";
     f.innerHTML = "For one orientation the prediction is this product. For the whole sample, it is the sum over all orientations <i>k</i>: d[ω, y, η, ring] = Σ<sub>k</sub> PF<sub>k</sub>[ω, η, ring] · S<sub>k</sub>[ω, y]. The reconstruction finds the coefficient images x[k] that reproduce the measured data.";
@@ -91,17 +91,21 @@
         V.line(ctx, seg, C.accent, pass ? 2.4 : 1.2, pass ? null : [3, 4]);
       }
       const poles = []; for (const h of r.axes) { const n = G.mv(Uo, h); poles.push(n, G.scale(n, -1)); }
-      let topS = 0, topPole = null, topE = 0;
       for (const n of poles) {
-        let best = 0, be = 0; pts.forEach((v, i) => { const g = G.kernelG(G.dot(n, v), st.sigma * D2R); if (g > best) { best = g; be = i * 2; } });
-        if (best > topS) { topS = best; topPole = n; topE = be; }
-        const p = proj3(n, c), rad = 4.2 + 2.6 * Math.min(1, best);
-        if (p.front) V.dot(ctx, p.x, p.y, rad, C.c3, C.surface, 1); else V.dot(ctx, p.x, p.y, rad, null, C.c3, 1.3);
+        let best = 0; for (const v of pts) best = Math.max(best, G.kernelG(G.dot(n, v), st.sigma * D2R));
+        const p = proj3(n, c), rad = 4.2 + 2.6 * Math.min(1, best), col = best > 0.1 ? C.c2 : C.c3;
+        if (p.front) V.dot(ctx, p.x, p.y, rad, col, C.surface, 1);
+        else { ctx.save(); ctx.globalAlpha = best > 0.1 ? 0.9 : 0.45; V.dot(ctx, p.x, p.y, rad - 1, null, col, 1.3); ctx.restore(); }
       }
-      st.follow = topS > 0.12 ? { e: topE, s: topS } : null;
-      if (st.follow) { const p = proj3(topPole, c); V.dot(ctx, p.x, p.y, 10, null, C.c2, 2.4); }
-      /* eta = 0 on the circle */
-      const e0 = proj3(pts[0], c); V.dot(ctx, e0.x, e0.y, 3.5, C.accent, C.surface, 1); V.text(ctx, e0.x + 7, e0.y + 13, "η = 0", C.accent);
+      /* the followed spot: the pole (of each +/- pair, the one on the circle) nearest to the circle point at its eta */
+      if (st.follow) {
+        const v = G.probedDir(st.om * D2R, st.follow.e * D2R, r.theta, CFG); let bp = null, bd = -2;
+        for (const n of poles) { const d = G.dot(n, v); if (d > bd) { bd = d; bp = n; } }
+        const p = proj3(bp, c), q = proj3(v, c); V.dot(ctx, p.x, p.y, 10, null, C.c2, 2.4); V.dot(ctx, q.x, q.y, 3, C.c2, null);
+      }
+      /* eta ticks on the circle */
+      for (const e of [0, 90, 180, 270]) { const v = G.probedDir(st.om * D2R, e * D2R, th, CFG), q = proj3(v, c), o = proj3(G.scale(v, 1.13), c);
+        V.dot(ctx, q.x, q.y, 2.6, C.accent, C.surface, 1); V.text(ctx, o.x, o.y + 4, `η ${e}°`, C.accent, "center", "11px " + V.FONT); }
       V.text(ctx, 2, 14, `{${r.name}}: ${poles.length} poles`, C.muted);
     }
     function drawPF() {
@@ -128,6 +132,12 @@
       ctx.save(); ctx.beginPath(); ctx.rect(box.x, box.y, box.w, box.h); ctx.clip();
       V.line(ctx, [[px2(ox - Math.cos(a) * L), py2(oy - Math.sin(a) * L)], [px2(ox + Math.cos(a) * L), py2(oy + Math.sin(a) * L)]], C.accent, 2);
       ctx.restore();
+      /* beam direction in the image: -(cos a, sin a) in (ix, iy); the path moves along (sin a, -cos a) as y grows */
+      { const qx = box.x + box.w + 26, qy = box.y + 30, La = 18;
+        V.arrow(ctx, qx + Math.cos(a) * La, qy + Math.sin(a) * La, qx - Math.cos(a) * La, qy - Math.sin(a) * La, C.accent, 1.6, 7);
+        V.text(ctx, qx, qy + 34, "beam", C.accent, "center", "11px " + V.FONT);
+        const ry = box.y + 96; V.arrow(ctx, qx - Math.sin(a) * La * 0.8, ry + Math.cos(a) * La * 0.8, qx + Math.sin(a) * La * 0.8, ry - Math.cos(a) * La * 0.8, C.muted, 1.6, 7);
+        V.text(ctx, qx, ry + 30, "y", C.muted, "center", "italic 12px " + V.FONT); }
       const pb = { x: 44, y: box.y + box.h + 10, w: w - 52, h: h - (box.y + box.h) - 44 }, mx = 1.05 * Math.max(...S, 1e-9), pts = [];
       for (let i = 0; i < NY; i++) pts.push([pb.x + (i + 0.5) / NY * pb.w, pb.y + pb.h - S[i] / mx * pb.h]);
       V.line(ctx, pts, C.c1, 1.8); V.frame(ctx, pb, [0, NY], [0, 1], [[0, "0"], [NY, String(NY)]], null, "translation y", null, C);
@@ -135,7 +145,7 @@
       V.text(ctx, pb.x - 6, pb.y + 10, "S", C.muted, "right");
     }
     function drawProduct(S) {
-      const { ctx, w, h } = V.setup(cvD, 0.82), C = V.colors(), box = { x: 86, y: 44, w: w - 94, h: h - 84 };
+      const { ctx, w, h } = V.setup(cvD, 0.82), C = V.colors(), box = { x: 86, y: 44, w: w - 120, h: h - 84 };
       const i0 = Math.min(NO - 1, Math.max(0, Math.floor(st.om))), prof = new Float32Array(NE);
       for (let e = 0; e < NE; e++) prof[e] = st.pf[e * NO + i0];
       const sm = Math.max(...S, 1e-9), field = new Float32Array(NY * NE);
@@ -143,12 +153,22 @@
       V.drawField(ctx, box, field, NY, NE, true, 0.6);
       const t = [0, 180, 360].map((v) => [v, v + "°"]);
       V.frame(ctx, box, [0, 360], [0, NY], t, null, "azimuth η", null, C);
-      V.text(ctx, 12, box.y + box.h / 2 - 34, "translation y", C.muted, "left", "11px " + V.FONT);
       const pm = Math.max(...prof, 1e-9), p1 = []; for (let e = 0; e < NE; e += 1) p1.push([box.x + (e + 0.5) / NE * box.w, box.y - 4 - prof[e] / pm * 32]);
       V.line(ctx, p1, C.c3, 1.6); V.text(ctx, box.x, 12, "PF(ω, η)", C.c3);
       const p2 = []; for (let y = 0; y < NY; y++) p2.push([box.x - 8 - S[y] / sm * 32, box.y + box.h - (y + 0.5) / NY * box.h]);
-      V.line(ctx, p2, C.c1, 1.6); V.text(ctx, 2, box.y + box.h + 14, "S(ω, y)", C.muted);
+      V.line(ctx, p2, C.c1, 1.6); V.text(ctx, 2, box.y + box.h + 14, "S(ω, y)", C.c1);
       const sy = box.y + box.h - (st.s + 0.5) / NY * box.h; V.line(ctx, [[box.x, sy], [box.x + box.w, sy]], C.accent, 1.2, [4, 3]);
+      V.text(ctx, box.x + box.w + 5, box.y + 9, String(NY), C.muted, "left", "11px " + V.FONT);
+      V.text(ctx, box.x + box.w + 5, box.y + box.h, "0", C.muted, "left", "11px " + V.FONT);
+      V.text(ctx, box.x + box.w + 5, box.y + box.h / 2 + 4, "y", C.muted, "left", "italic 12px " + V.FONT);
+      if (st.follow) {
+        const ex = box.x + st.follow.e / 360 * box.w;
+        V.line(ctx, [[ex, box.y - 40], [ex, box.y + box.h]], C.c2, 1.6, [5, 4]);
+      } else {
+        ctx.save(); ctx.fillStyle = C.surface; ctx.globalAlpha = 0.9; ctx.fillRect(box.x + 6, box.y + box.h / 2 - 18, box.w - 12, 34); ctx.restore();
+        V.text(ctx, box.x + box.w / 2, box.y + box.h / 2 - 2, "No pole lies on the circle at this ω:", C.fg, "center");
+        V.text(ctx, box.x + box.w / 2, box.y + box.h / 2 + 13, "nothing diffracts.", C.fg, "center");
+      }
     }
     /* go to the rotation with a spot closest to the current one, so that the prediction is not empty */
     function snap() {
@@ -159,7 +179,13 @@
       st.om = best; om.set(st.om);
     }
     function drawPanels34() { const S = projection(st.om); drawImage(S); drawProduct(S); }
-    function draw() { drawSphere(); drawPF(); drawPanels34(); }
+    function updateFollow() {
+      if (!st.pf) computePF();
+      const i0 = Math.min(NO - 1, Math.max(0, Math.floor(st.om))); let m = 0, me = 0;
+      for (let e = 0; e < NE; e++) { const v = st.pf[e * NO + i0]; if (v > m) { m = v; me = e + 0.5; } }
+      st.follow = m > 0.08 ? { e: me, s: m } : null;
+    }
+    function draw() { updateFollow(); drawSphere(); drawPF(); drawPanels34(); }
 
     cvS.addEventListener("pointerdown", (e) => { st.drag = [e.clientX, e.clientY, st.yaw, st.pitch]; cvS.setPointerCapture(e.pointerId); });
     cvS.addEventListener("pointermove", (e) => { if (!st.drag) return; st.yaw = st.drag[2] + (e.clientX - st.drag[0]) * 0.01;

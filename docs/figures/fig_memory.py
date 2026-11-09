@@ -34,12 +34,15 @@ def main():
                 v = vals[k] / GiB
                 if v <= 0: continue
                 ax.barh(y, v, left=x0, height=0.62, color=col, edgecolor=t["bg"], linewidth=2)
-                if v > 1.4: ax.text(x0 + v / 2, y, f"{v:.1f}", ha="center", va="center", fontsize=12, color="#ffffff" if k != "rest" else t["fg"])
+                if v > 0.55 and key.startswith("large"): ax.text(x0 + v / 2, y, f"{v:.1f}", ha="center", va="center", fontsize=11 if v < 1.4 else 12, color="#ffffff" if k != "rest" else t["fg"])
                 x0 += v
-            ax.text(x0 + 0.3, y, f"{r['measured_mib'] / 1024:.1f} GiB", va="center", fontsize=13, color=t["fg"], weight=500, bbox=dict(fc=t["bg"], ec="none", pad=1))
+            ax.text(33.0, y, f"{r['measured_mib'] / 1024:.1f} GiB", va="center", fontsize=13, color=t["fg"], weight=500)
+            if key.startswith("example"):
+                parts = [f"{nm} {vals[k] / GiB:.2g}" for k, nm in (("data_arrays", "data"), ("coeff_arrays", "coefficients"), ("stream_buffers", "streaming"), ("pf_matrix", "PF matrix"), ("rest", "other")) if vals[k] > 0]
+                ax.text(x0 + 0.5, y, "(" + ", ".join(parts) + " GiB)", va="center", fontsize=11.5, color=t["muted"])
             ax.text(-0.015, y, lab, transform=ax.get_yaxis_transform(), ha="right", va="center", fontsize=13.5, color=t["fg"])
-        ax.set_yticks([]); ax.set_xlim(0, 37); ax.set_xlabel("GPU memory (GiB)"); ax.grid(True, axis="x", alpha=0.6); ax.set_axisbelow(True)
-        ax.axvline(32, color=t["muted"], lw=1.2, ls="--"); ax.text(31.8, 3.38, "GPU size (32 GiB)", ha="right", fontsize=12, color=t["muted"])
+        ax.set_yticks([]); ax.set_xlim(0, 36.5); ax.set_xlabel("GPU memory (GiB)"); ax.grid(True, axis="x", alpha=0.6); ax.set_axisbelow(True)
+        ax.axvline(32, color=t["muted"], lw=1.2, ls="--"); ax.text(31.8, 3.42, "GPU size (32 GiB)", ha="right", fontsize=12, color=t["muted"]); ax.text(33.0, 3.42, "total", fontsize=12, color=t["muted"])
         for s in ("left",): ax.spines[s].set_visible(False)
         from matplotlib.patches import Patch
         ax.legend(handles=[Patch(fc=col, ec="none", label=lab) for _, lab, col in cats], ncol=3, loc="lower left", bbox_to_anchor=(0, 1.02),

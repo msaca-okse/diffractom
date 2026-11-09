@@ -22,7 +22,7 @@ def main():
         t = style.use(theme, 14)
         fig = plt.figure(figsize=style.size(12.8, 7.2))
         W = 0.158; X0 = 0.025; gap = 0.033
-        mis_cm = LinearSegmentedColormap.from_list("m", [t["line"], t["c1"], t["c3"], t["c2"]])
+        mis_cm = LinearSegmentedColormap.from_list("m", ["#e9eef6", "#7a9cc6", "#3b4f8a", "#1b1340"] if theme == "light" else ["#1b2a44", "#3f6aa8", "#9fbde6", "#f2f6ff"])
         for j in range(5):
             x = X0 + j * (W + gap)
             Hh = W * 12.8 / 7.2

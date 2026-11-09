@@ -65,20 +65,21 @@ def main():
         rng = np.random.default_rng(3); tone = 0.10 + 0.20 * rng.random(16)
         for k in range(16):
             base[lab == k] = tone[k]
-        def img_rgb(glob):
-            """glob = 1: the whole slice is the orientation's image; glob = 0: only its support."""
+        def img_rgb(show_support):
+            """the grain; with show_support also the voxels grown around it (the free coefficients of the local basis)"""
             a = base[..., None] * disc[..., None]
             im = bgc * (1 - a) + fgc * a
-            im = np.where(support[..., None], bgc * 0.45 + brand * 0.55, im)
+            if show_support:
+                im = np.where(support[..., None], bgc * 0.45 + brand * 0.55, im)
             im = np.where(grain[..., None], brand, im)
             return im
         mix = plt.matplotlib.colors.to_hex(bgc * 0.45 + brand * 0.55); grey_c = plt.matplotlib.colors.to_hex(bgc * 0.8 + fgc * 0.2)
         def render(phase_title, sub, glob_alpha, patch_alpha, a_now, sweep_done, counts, legend=True, rays=False):
             fig = plt.figure(figsize=(12.8, 6.4))
-            axI = fig.add_axes([0.075, 0.17, 0.335, 0.615]); axS = fig.add_axes([0.525, 0.17, 0.445, 0.615])
+            axI = fig.add_axes([0.075, 0.25, 0.335, 0.54]); axS = fig.add_axes([0.525, 0.25, 0.445, 0.54])
             fig.text(0.04, 0.94, phase_title, fontsize=21, weight=500, color=t["fg"])
             fig.text(0.04, 0.89, sub, fontsize=15, color=t["muted"])
-            axI.imshow(img_rgb(0), interpolation="nearest", extent=(-0.5, N - 0.5, N - 0.5, -0.5))
+            axI.imshow(img_rgb(patch_alpha > 0.5), interpolation="nearest", extent=(-0.5, N - 0.5, N - 0.5, -0.5))
             if glob_alpha > 0:
                 axI.add_patch(Rectangle((-0.5, -0.5), N, N, fc=t["accent"], ec=t["accent"], lw=2.5, alpha=0.20 * glob_alpha))
                 axI.add_patch(Rectangle((-0.5, -0.5), N, N, fc="none", ec=t["accent"], lw=2.5, alpha=glob_alpha))
@@ -92,6 +93,9 @@ def main():
             om_d = np.rad2deg(om)
             if glob_alpha > 0:
                 axS.add_patch(Rectangle((0, -0.5), 180, MY, fc=t["accent"], ec=t["accent"], lw=2.5, alpha=0.18 * glob_alpha, zorder=1))
+            if glob_alpha > 0.5:
+                c = cm(np.clip(sino, 0, 1) ** 0.7); rgb = c.copy(); rgb[..., 3] = (sino > 0.01) * 1.0
+                axS.imshow(rgb, aspect="auto", interpolation="nearest", extent=(0, 180, MY - 0.5, -0.5), origin="upper", zorder=2)
             if sweep_done >= 0:
                 n = sweep_done + 1
                 # the strip of the patch, and inside it the projection of the voxels
@@ -108,35 +112,51 @@ def main():
                 axS.imshow(rgb, aspect="auto", interpolation="nearest", extent=(0, 180, MY - 0.5, -0.5), origin="upper", zorder=2)
                 axS.plot(om_d[:n], off[:n], color=t["accent"], lw=1.4, zorder=3); axS.plot(om_d[:n], off[:n] + W, color=t["accent"], lw=1.4, zorder=3)
                 axS.axvline(om_d[a_now], color=t["fg"], lw=1.2, zorder=4)
+                if sweep_done > 20:
+                    a0 = 14
+                    axS.annotate("", (om_d[a0], off[a0]), (om_d[a0], off[a0] + W), arrowprops=dict(arrowstyle="<->", color=t["fg"], lw=1.4), zorder=6)
+                    axS.text(om_d[a0], off[a0] - 3, f"{W} bins", color=t["fg"], fontsize=13, ha="center", va="bottom", zorder=6, bbox=dict(fc=t["bg"], ec="none", pad=1.5, alpha=0.85))
                 if sweep_done > 45:
                     i = 40
-                    axS.annotate("strip (one width for all angles)", (om_d[i], off[i] + W), (om_d[i] + 8, off[i] + W + 20), color=t["accent"], fontsize=15,
+                    axS.annotate("stored strip\n(the same width at every angle)", (om_d[i], off[i] + W), (om_d[i] + 6, off[i] + W + 24), color=t["accent"], fontsize=14,
                                  arrowprops=dict(arrowstyle="-", color=t["accent"], lw=1), zorder=5, bbox=dict(fc=t["bg"], ec="none", pad=1.5, alpha=0.9))
-            axS.set(xlim=(0, 180), ylim=(MY - 0.5, -0.5), xticks=[0, 45, 90, 135, 180], yticks=[0, 57, 114], xlabel="rotation angle ω (deg)", ylabel="translation y")
+            axS.set(xlim=(0, 180), ylim=(MY - 0.5, -0.5), xticks=[0, 45, 90, 135, 180], yticks=[0, 57, 114], xlabel="rotation angle ω (deg)", ylabel="translation index y")
             for s in axS.spines.values(): s.set_visible(True)
             axI.set_title("where this orientation has coefficients", fontsize=15.5, color=t["fg"], loc="left", pad=8)
             axS.set_title("its projection S(ω, y), before the pole-figure factor", fontsize=15.5, color=t["fg"], loc="left", pad=8)
             if a_now >= 0:
                 a = a_now; dirx, diry = np.cos(om[a]), np.sin(om[a])
+                ends = []
                 for tt in (tmin[a], tmax[a]):
                     c0 = tt - (MY - 1) / 2
                     px, py = cx + np.sin(om[a]) * c0, cx - np.cos(om[a]) * c0
                     axI.plot([px - dirx * 200, px + dirx * 200], [py - diry * 200, py + diry * 200], color=t["accent"], lw=1.8)
+                    ends.append(((px - dirx * 200, py - diry * 200), (px + dirx * 200, py + diry * 200)))
+                from matplotlib.patches import Polygon
+                axI.add_patch(Polygon([ends[0][0], ends[0][1], ends[1][1], ends[1][0]], closed=True, fc=t["accent"], ec="none", alpha=0.16, zorder=3))
                 axI.set(xlim=(-0.5, N - 0.5), ylim=(N - 0.5, -0.5))
-            fig.text(0.075, 0.025, counts[0], fontsize=15, color=t["fg"]); fig.text(0.525, 0.025, counts[1], fontsize=15, color=t["fg"])
+            fig.text(0.075, 0.03, counts[0], fontsize=14, color=t["fg"]); fig.text(0.525, 0.03, counts[1], fontsize=14, color=t["fg"])
             if legend:
-                fig.text(0.075, 0.083, "■", color=t["brand"], fontsize=13); fig.text(0.092, 0.083, "the grain", color=t["muted"], fontsize=13)
-                fig.text(0.155, 0.083, "■", color=mix, fontsize=13); fig.text(0.172, 0.083, "grown by 2 voxels", color=t["muted"], fontsize=13)
-                fig.text(0.285, 0.083, "■", color=grey_c, fontsize=13); fig.text(0.302, 0.083, "other grains", color=t["muted"], fontsize=13)
+                from matplotlib.patches import Rectangle as Rt
+                items = ((0.075, t["brand"], "the grain"), (0.165, mix, "grown by 2 voxels"), (0.300, grey_c, "other grains")) if patch_alpha > 0.5 else \
+                        ((0.075, t["brand"], "the grain"), (0.165, grey_c, "other grains"))
+                for xx, col_, lab_ in items:
+                    fig.add_artist(Rt((xx, 0.098), 0.012, 0.024, transform=fig.transFigure, fc=col_, ec=t["line"], lw=0.6))
+                    fig.text(xx + 0.017, 0.11, lab_, color=t["muted"], fontsize=13, va="center")
+                if glob_alpha > 0.5:
+                    fig.text(0.075, 0.07, "blue: where this orientation has coefficients (everywhere)", color=t["accent"], fontsize=13, va="center")
+                    fig.text(0.525, 0.11, "colour: projection of the grain · blue: stored (every translation)", color=t["muted"], fontsize=13, va="center")
+                else:
+                    fig.text(0.525, 0.11, "colour: projection of the grain · light blue: stored strip · line: current ω", color=t["muted"], fontsize=13, va="center")
             if rays:
-                fig.text(0.525, 0.083, "— outermost rays through the patch at this ω (left)", color=t["accent"], fontsize=13)
+                fig.text(0.075, 0.07, "blue band: the rays (translations) that cross the patch at this ω", color=t["accent"], fontsize=13, va="center")
             arr = style.fig_to_rgb(fig); plt.close(fig)
             return arr
         fr = []
         c_glob = (f"coefficients of this orientation: {n_global}", f"translation positions per angle: {MY}")
-        c_loc = (f"coefficients of this orientation: {n_patch}  ({100 * n_patch / n_global:.0f} % of {n_global})", f"translation positions per angle: {W}  ({100 * W / MY:.0f} % of {MY})")
+        c_loc = (f"stored: {n_patch} coefficients ({100 * n_patch / n_global:.0f} % of {n_global}), {n_pairs} free", f"translation positions per angle: {W}  ({100 * W / MY:.0f} % of {MY})")
         c_mid = (c_loc[0], "")
-        T1, S1 = "Global basis", "Every orientation has an image of the whole slice, and is projected over the whole detector."
+        T1, S1 = "Global basis", "Every orientation has an image of the whole slice, and its projection is stored for every translation."
         for i in range(24): fr.append(render(T1, S1, 1, 0, -1, -1, c_glob))
         T2, S2 = "Local basis", "Coefficients only where the orientation can occur: its voxels, grown by 2, inside one rectangle (the patch)."
         for i in range(20):

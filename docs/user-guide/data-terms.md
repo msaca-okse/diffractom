@@ -2,7 +2,24 @@
 
 Photon-counting data are Poisson distributed, so diffractom minimises the Poisson deviance by default: every data
 point is weighted by its own counting statistics, which matters most for the many low-count and empty bins of a
-scan. Three solvers minimise it, all for non-negative coefficients (`prox_kind` `"nonneg"` or `"nonneg_l1"` with
+scan.
+
+:::{media}
+:light: dataterm_light.webp
+:dark: dataterm_dark.webp
+:alt: Left: share of voxels more than 5 degrees off against the photon count for least squares at 400 iterations, least squares at its best stop, and the Poisson likelihood. Right: three error maps at the lowest count.
+:width: 1920
+:height: 705
+
+A simulated sample (grains spread over about 10° of orientation; basis from point-by-point indexing) at three counting levels; a data point is one
+(rotation step, translation, azimuth bin, ring), and neither fit is regularised. Least squares (FISTA) drifts away from the truth as the iterations go on:
+after 400 iterations at 1.1 photons per data point, 27 % of the voxels are more than 5° off, as speckle all over the slice. Stopped at its best iteration
+count (open squares; fitted on 80 % of the rotation angles) it reaches 6 %, but that count is known only from the ground truth: its error on the
+held-out angles kept falling all the way to 400 iterations, so they cannot tell when to stop it. The Poisson likelihood (SPDHG, 50 epochs) stays at 4 %;
+those errors, present without noise too, sit at grain boundaries.
+:::
+
+Three solvers minimise the Poisson deviance, all for non-negative coefficients (`prox_kind` `"nonneg"` or `"nonneg_l1"` with
 weight `lam`):
 
 - `SPDHGPoisson(op, subsets=M)` (recommended): stochastic primal-dual hybrid gradient over `M` interleaved subsets
@@ -15,6 +32,19 @@ weight `lam`):
 - `PDHGPoisson`: the deterministic Chambolle-Pock method (diagonally preconditioned, no line search).
 - `FISTAPoisson`: FISTA in a diagonal (separable quadratic surrogate) metric with backtracking, because the
   likelihood has no global Lipschitz constant.
+
+
+:::{media}
+:light: solvers_light.webp
+:dark: solvers_dark.webp
+:alt: Held-out deviance against iterations on a log scale for SPDHGPoisson, PDHGPoisson and FISTAPoisson; SPDHG falls fastest and all three meet.
+:width: 1080
+:height: 660
+
+The three solvers on the same sample at 1.6 photons per data point, with every fifth block of five rotation steps held out; the deviance is the Poisson
+misfit per held-out data point. An SPDHG epoch updates each of its 8 angle subsets once and costs about one PDHG iteration; each took about 0.3 s here
+(FISTA a little more, for its backtracking). All three reach the same fit; SPDHG in the fewest passes over the data.
+:::
 
 `run(x0, b, ..., gain=..., background=..., weights=...)`. A NumPy `x0` keeps the coefficient arrays in host memory
 and streams them through the GPU (build the operator with `reserve_coefficient_arrays=0`); a pyopencl `x0` keeps
@@ -49,16 +79,3 @@ from diffractom import FISTAHuber, estimate_L_power_streamed
 L = estimate_L_power_streamed(op, niter=6)
 x = FISTAHuber(op, prox_kind="nonneg", L=1.1 * L, huber_delta=30).run(x, b, niter=100, weights=weights)
 ```
-
-:::{media}
-:light: dataterm_light.webp
-:dark: dataterm_dark.webp
-:alt: Left: share of voxels more than 5 degrees off against the photon count for least squares and the Poisson likelihood. Middle: two error maps. Right: held-out deviance against passes over the data for three Poisson solvers.
-:width: 1920
-:height: 690
-
-A simulated sample (10° mosaicity, indexed basis) at three counting levels. Left and middle: with few photons per data point, least squares fits the noise,
-and a quarter of the voxels end up more than 5° off; the Poisson likelihood stays at 4 %. Least squares ran 400 FISTA iterations here. Stopped earlier it does
-better, but the data give no rule for when to stop. Right: the three Poisson solvers reach the same fit, SPDHG in the fewest passes over the data (held-out
-rotation angles, 1.6 photons per data point).
-:::
