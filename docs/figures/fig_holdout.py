@@ -49,14 +49,16 @@ def main():
         # 2. the change in held-out error, per split
         d.axhline(0, color=t["muted"], lw=1.2, ls="--")
         d.text(cw[0] * 0.92, 0.25, "no regularisation", color=t["muted"], fontsize=12.5, ha="left", va="bottom")
+        d.semilogx(cw, rel.mean(0), "-", color=t["c1"], lw=1.6, alpha=0.8)
+        jit = np.array([-0.08, -0.04, 0, 0.04, 0.08])
         for s in range(5):
-            d.semilogx(cw, rel[s], "-", color=t["c1"], lw=1, alpha=0.55)
-        d.semilogx(cw, rel.mean(0), "-o", color=t["c1"], lw=2.2, ms=7, mec=t["bg"], mew=1.2)
+            d.semilogx(cw * 10 ** jit[s], rel[s], "o", color=t["c1"], ms=5.5, mec=t["bg"], mew=0.8, zorder=4)
         k = CS.index(best)
-        d.plot(cw[k], rel.mean(0)[k], "o", ms=16, mfc="none", mec=t["c2"], mew=2.2)
+        d.plot(cw[k], rel.mean(0)[k], "o", ms=22, mfc="none", mec=t["c2"], mew=2.0)
         d.annotate("lowest in all\nfive splits", (cw[k], rel.mean(0)[k]), xytext=(0.0024, -1.75), textcoords="data", color=t["fg"], ha="left", va="center", fontsize=12.5,
                    arrowprops=dict(arrowstyle="-", color=t["c2"], lw=1))
-        d.text(cw[-1] * 0.8, rel[:, -1].min() - 0.15, "thin lines: the five splits", color=t["muted"], fontsize=11.5, ha="right", va="top")
+        d.text(0.0024, 3.9, "dots: the five splits\nline: their mean\nlower is better", color=t["muted"], fontsize=11.5, ha="left", va="top", linespacing=1.25)
+        d.set_xticks(cw); d.set_xticklabels([c for c in CS], fontsize=11.5); d.minorticks_off()
         d.set(xlabel="total-variation weight c", ylabel="held-out deviance change (%)", ylim=(-2.2, 4.2), xlim=(0.002, 0.45))
         d.set_title("Choosing the TV weight", loc="left", fontsize=15.5, color=t["fg"], pad=8); d.grid(True, axis="y", alpha=0.6)
         # 3. what the weight does to the image
@@ -69,6 +71,10 @@ def main():
             for s_ in ax.spines.values(): s_.set_visible(False)
             ax.set_title("no TV" if c == "0" else f"c = {c}", fontsize=13, color=t["fg"], pad=5)
             ax.text(0.5, -0.05, f"{cv['2/' + c]['holes']} empty\nvoxels", transform=ax.transAxes, ha="center", va="top", fontsize=11.5, color=t["muted"], linespacing=1.15)
+        cax = fig.add_axes([0.70, 0.085, 0.2, 0.022])
+        cax.imshow(np.linspace(0, 1, 256)[None], aspect="auto", cmap=cm, extent=(0, 1, 0, 1)); cax.set_xticks([]); cax.set_yticks([])
+        for s_ in cax.spines.values(): s_.set_visible(False)
+        fig.text(0.695, 0.096, "density 0", ha="right", va="center", fontsize=11.5, color=t["muted"]); fig.text(0.905, 0.096, "high", ha="left", va="center", fontsize=11.5, color=t["muted"])
         style.save_still(fig, f"holdout_{theme}", dpi=150); plt.close(fig)
     style.register({"holdout_light.webp": "Held-out rotation angles: which rows, the change in held-out error with the TV weight over five splits, density maps, light.",
                     "holdout_dark.webp": "The same, dark."})

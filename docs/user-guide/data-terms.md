@@ -7,16 +7,17 @@ scan.
 :::{media}
 :light: dataterm_light.webp
 :dark: dataterm_dark.webp
-:alt: Left: share of voxels more than 5 degrees off against the photon count for least squares at 400 iterations, least squares at its best stop, and the Poisson likelihood. Right: three error maps at the lowest count.
+:alt: Top: share of voxels more than 5 degrees off against the photon count, the same against iterations at the lowest count for least squares and the Poisson likelihood, and the held-out misfit against iterations. Bottom: three error maps at the lowest count.
 :width: 1920
-:height: 705
+:height: 1320
 
-A simulated sample (grains spread over about 10° of orientation; basis from point-by-point indexing) at three counting levels; a data point is one
-(rotation step, translation, azimuth bin, ring), and neither fit is regularised. Least squares (FISTA) drifts away from the truth as the iterations go on:
-after 400 iterations at 1.1 photons per data point, 27 % of the voxels are more than 5° off, as speckle all over the slice. Stopped at its best iteration
-count (open squares; fitted on 80 % of the rotation angles) it reaches 6 %, but that count is known only from the ground truth: its error on the
-held-out angles kept falling all the way to 400 iterations, so they cannot tell when to stop it. The Poisson likelihood (SPDHG, 50 epochs) stays at 4 %;
-those errors, present without noise too, sit at grain boundaries.
+A simulated sample (grains spread over about 10° of orientation; basis: the orientations found by indexing the diffraction spots voxel by voxel) at
+three counting levels. A data point is one (rotation step, translation, azimuth bin, ring); most of them are empty, and the photon counts are medians over
+the others. Neither fit is regularised. Top middle: at 1.1 photons, least squares (FISTA) drifts away from the truth after about 50 iterations, to over a
+quarter of the voxels more than 5° off at 400; the Poisson likelihood (SPDHG) stays at 4.3-4.6 % from 10 to 200 epochs. Both were fitted on 80 % of the
+rotation angles, and the error on the held-out angles keeps falling for both (top right): it cannot tell when to stop least squares, whose best stop
+(open squares) is known only from the ground truth. Bottom: error maps of the fits on all angles. Least squares speckles all over the slice; the Poisson
+errors, present without noise too, sit at grain boundaries.
 :::
 
 Three solvers minimise the Poisson deviance, all for non-negative coefficients (`prox_kind` `"nonneg"` or `"nonneg_l1"` with
@@ -41,9 +42,10 @@ weight `lam`):
 :width: 1080
 :height: 660
 
-The three solvers on the same sample at 1.6 photons per data point, with every fifth block of five rotation steps held out; the deviance is the Poisson
-misfit per held-out data point. An SPDHG epoch updates each of its 8 angle subsets once and costs about one PDHG iteration; each took about 0.3 s here
-(FISTA a little more, for its backtracking). All three reach the same fit; SPDHG in the fewest passes over the data.
+The three solvers on the same sample at 1.6 photons per non-empty data point, with every fifth block of five rotation steps held out; the deviance is
+the Poisson misfit per held-out data point (small, because most data points are empty). All three minimise the same objective and end at the same
+held-out deviance; SPDHG gets there in the fewest passes over the data. An SPDHG epoch updates each of its 8 angle subsets once and costs about one PDHG
+iteration; each took about 0.3 s here (FISTA a little more, for its backtracking).
 :::
 
 `run(x0, b, ..., gain=..., background=..., weights=...)`. A NumPy `x0` keeps the coefficient arrays in host memory

@@ -72,23 +72,23 @@
    "about": "One detector frame unrolled into azimuth and scattering angle, ring windows summed (README A2), light."
   },
   "local_patches_light.webp": {
-   "bytes": 1701808,
-   "sha256": "60e40352927b4bf6d039ebb7635dbe573c216554ebe2a9bc4ee80fe44323773f",
+   "bytes": 1788934,
+   "sha256": "5dae498b19d75a66744e531b65fdbe4cae5c1f47c1a6856ef4adc07746fb18df",
    "about": "Local basis: a patch of the image and its strip on the detector, light."
   },
   "local_patches_dark.webp": {
-   "bytes": 1532602,
-   "sha256": "088bcf7f654c74cb7510d489fb740deddf7cde921fcae117086a5f65848d1735",
+   "bytes": 1609588,
+   "sha256": "8e7a8fcc18ea63e7927a20cbbf7dcddc938b3a3fde8b29a187fcc3eaaae8b6ef",
    "about": "The same, dark."
   },
   "local_patches_light.poster.webp": {
-   "bytes": 68500,
-   "sha256": "454ff9c8ee8cf2bfb655f61f6d99960045d0c886885330a534f55f36c66d06ae",
+   "bytes": 70104,
+   "sha256": "7017934b41290a7a78a798fdde1284850515baaa702fd151b8f4b662ce6c1f98",
    "about": "Last frame."
   },
   "local_patches_dark.poster.webp": {
-   "bytes": 61646,
-   "sha256": "c261fcb0b2c949bb8e2211b41e9d92631b5da4264b2f28102b75e6c046df8716",
+   "bytes": 63720,
+   "sha256": "77600f12333a911ab1c262b4d8d685b4f81ad69957927759670ca2cf0367096f",
    "about": "Last frame."
   },
   "ring_factors_light.webp": {
@@ -132,13 +132,13 @@
    "about": "Last frame."
   },
   "holdout_light.webp": {
-   "bytes": 168274,
-   "sha256": "9e91c7f01fb7e368d5e338e2a1fd6fef1451de1481942b0945fed7f14c0c7597",
+   "bytes": 175258,
+   "sha256": "e0c02f9b6158e061caf3f30ca486891f53ced9dc2987b0e30d8b8ca7441d006f",
    "about": "Held-out rotation angles: which rows, the change in held-out error with the TV weight over five splits, density maps, light."
   },
   "holdout_dark.webp": {
-   "bytes": 151148,
-   "sha256": "b0ba99e66ae7949217a93a355c0945a1183c21236548c01b58fd2aee15816795",
+   "bytes": 157008,
+   "sha256": "02c2af5dbe35d73643f67a917d358d6b40ff07b13ef8180fadae675095c8e523",
    "about": "The same, dark."
   },
   "odf_levels_light.webp": {
@@ -152,33 +152,33 @@
    "about": "The same, dark."
   },
   "dataterm_light.webp": {
-   "bytes": 175524,
-   "sha256": "46ab25791f5525336ba969a63a455bbca3af63aadaf4a7da795585d2bd2e4e40",
+   "bytes": 257478,
+   "sha256": "eae7f6c67d78318067791dfd7418154641d0ac9588343b6f303e82ce9472b2d1",
    "about": "Poisson against least squares at low counts, with error maps, light."
   },
   "dataterm_dark.webp": {
-   "bytes": 162124,
-   "sha256": "733b130699a986c3057d4ce074997dbb506336888b67e46948ac26b8d2d61380",
+   "bytes": 236002,
+   "sha256": "f60e96f4578133f8b334ca44d2768e233721c5aab49b6f14c6ca45e6b1a50921",
    "about": "The same, dark."
   },
   "first_result_light.webp": {
-   "bytes": 109956,
-   "sha256": "1b06ea626e41205f25db3a0600283d406c9f0511194caef0b183e381b159d3af",
+   "bytes": 112196,
+   "sha256": "7579ca62ed7945b6ea680bd005c75e011e27b9e37362714b8a95c48e0a14c63d",
    "about": "Result of the first reconstruction: orientation maps and data against prediction, light."
   },
   "first_result_dark.webp": {
-   "bytes": 100406,
-   "sha256": "39a4e99a5a69d51604969b7d6d1ab3a2c796b099d8e0a8171b414a133b057b9f",
+   "bytes": 102520,
+   "sha256": "c8aca0f716b7ce6c62359bcc962767fb181cb212f4169237890caa20c7c4ae07",
    "about": "The same, dark."
   },
   "bases_light.webp": {
-   "bytes": 307826,
-   "sha256": "f1b759cb2f5f1937e1f86e49a4de9cce17eda0616e3eaf9fd2936ad0631a94bb",
+   "bytes": 307970,
+   "sha256": "3c63e68160ce20e045111ce069e4e6f617d5c6ae4fa2080909ecbab212b60f24",
    "about": "Four orientation bases on the simulated 10 deg sample, light."
   },
   "bases_dark.webp": {
-   "bytes": 282956,
-   "sha256": "9b0c69fc10646c5c006ec63ca1c82542aa2ca64b666d1cbc62cabda085e99174",
+   "bytes": 282978,
+   "sha256": "0ba83e232a8c777084a4d460bbf4101f2732af70437f76b77c85394a1e6518b3",
    "about": "The same, dark."
   },
   "gallery_sim1_light.webp": {

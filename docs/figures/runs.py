@@ -367,6 +367,27 @@ def memory():
             import gc; gc.collect()
 
 
+def poisson_epochs():
+    """SPDHGPoisson on the same training angles as ls_early, accuracy and held-out deviance at several epoch counts."""
+    level = sys.argv[2]
+    P, b, w, g, op = setup_noisy(level)
+    mats = np.asarray(P["basis"], np.float64)
+    test = (np.arange(b.shape[0]) // 5) % 5 == 2; train = np.nonzero(~test)[0]; rows = np.nonzero(test)[0]
+    checks = [10, 25, 50, 100, 200]
+    if all(have("poisson_epochs.json", f"{level}/{n}") for n in checks): return
+    snaps = {}
+    def cb(ep, x, st):
+        k = ep + 1
+        if k in checks: snaps[k] = (x.get() if hasattr(x, "get") else np.array(x)).copy()
+        return False
+    x = np.zeros(op.coeff_shape, np.float32)
+    SPDHGPoisson(op, subsets=[train[m::8] for m in range(8)]).run(x, b, n_epochs=max(checks), weights=w, gain=g, callback=cb, diagnostics_interval=10 ** 7)
+    for n in checks:
+        xs = snaps[n]; hd = deviance(op, xs, b, w, g, rows)
+        *_, st = evaluate(xs, mats, f"Pe_{level}_{n}", "pe"); st["heldout_dev"] = hd
+        store("poisson_epochs.json", f"{level}/{n}", st); print(level, n, st, flush=True)
+
+
 def ls_early():
     """Least squares on all but the held-out rotation angles, for 25 ... 400 iterations; the iteration count with the lowest
     held-out residual is what a user without ground truth would pick."""

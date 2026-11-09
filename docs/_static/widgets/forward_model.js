@@ -31,7 +31,7 @@
       d.innerHTML = `<p class="dt-panel-title"><b>${n}</b>${title}</p><canvas role="img" aria-label="${label}"></canvas><p class="dt-panel-note">${note}</p>`;
       grid.append(d); return d.querySelector("canvas"); };
     const cvS = panel(1, "The crystal's poles on a sphere",
-      "Each dot is a pole: the normal of one set of lattice planes of this ring's family, for this crystal orientation (aluminium, cubic: 8 poles for {111}), on a sphere fixed to the sample. Filled dots and the solid arc are on the near side; hollow, faded dots and the dashed arc on the far side. The blue circle is the set of plane normals for which this ring's diffraction (Bragg) condition holds at this rotation ω, marked with the azimuth η where each would hit the detector; it moves as the sample turns. A pole diffracts when the circle passes over it: such poles are drawn orange, and the one with a ring is followed in the other panels. Drag to turn the view.",
+      "Each dot is a pole: the normal of one set of lattice planes of this ring's family, for this crystal orientation (aluminium, cubic: 8 poles for {111}), on a sphere fixed to the sample. Filled dots and the solid arc are on the near side; hollow, faded dots and the dashed arc on the far side. The blue circle is the set of plane normals for which this ring's diffraction (Bragg) condition holds at this rotation ω, marked with the azimuth η where each would hit the detector (η = 0 horizontal, η = 90° down along the rotation axis; see Geometry and conventions); it moves as the sample turns. A pole diffracts when the circle passes over it: such poles are drawn orange, and the one with a ring is followed in the other panels. A near-side dot can look as if it sat on the far-side (dashed) arc: the line at the bottom gives the angle from the nearest pole to the circle. Drag to turn the view.",
       "Sphere with the poles of one crystal orientation and the circle of directions probed at the current rotation angle");
     const cvP = panel(2, "Pole-figure factor: PF(ω, η)",
       "Not a stereographic pole figure: the pole density of this orientation read along the circle, for every ω. As ω turns, the circle passes over every pole twice, and each crossing is a spot at one (ω, η). Colour: intensity, white = none, dark = strongest. Blue line: the current ω (click to move it). The spot width is set by σ, the orientation spread of this basis function (a Gaussian kernel around the orientation), and by the angle at which the circle crosses the pole: near η = 90° and 270° the circle moves slowly with ω, so spots stretch along ω.",
@@ -80,7 +80,7 @@
       const { ctx, w, h } = V.setup(cvS, 0.82), C = V.colors(), c = { cx: w / 2, cy: h / 2 + 4, R: Math.min(w, h) * 0.4 };
       V.dot(ctx, c.cx, c.cy, c.R, null, C.line, 1);
       const a = proj3([0, 0, 1.2], c), b = proj3([0, 0, -1.2], c);
-      V.line(ctx, [[b.x, b.y], [a.x, a.y]], C.muted, 1, [4, 4]); V.text(ctx, a.x + 6, a.y - 2, "rotation axis", C.muted);
+      V.line(ctx, [[b.x, b.y], [a.x, a.y]], C.muted, 1, [4, 4]); V.text(ctx, a.x + 8, a.y - 16, "rotation axis", C.muted);
       /* beam direction in the sample frame at this omega */
       const bm = G.mv(G.tr(G.rotAxis(CFG.k0, st.om * D2R)), CFG.p0), p0 = proj3(G.scale(bm, 0.72), c), q0 = proj3(G.scale(bm, 1.32), c);
       V.arrow(ctx, p0.x, p0.y, q0.x, q0.y, C.muted, 1.6, 8); V.text(ctx, q0.x + 4, q0.y + 4, "beam", C.muted);
@@ -91,8 +91,10 @@
         V.line(ctx, seg, C.accent, pass ? 2.4 : 1.2, pass ? null : [3, 4]);
       }
       const poles = []; for (const h of r.axes) { const n = G.mv(Uo, h); poles.push(n, G.scale(n, -1)); }
+      let near = 180;
       for (const n of poles) {
-        let best = 0; for (const v of pts) best = Math.max(best, G.kernelG(G.dot(n, v), st.sigma * D2R));
+        let best = 0, dm = -2; for (const v of pts) { best = Math.max(best, G.kernelG(G.dot(n, v), st.sigma * D2R)); dm = Math.max(dm, G.dot(n, v)); }
+        near = Math.min(near, Math.acos(Math.min(1, dm)) / D2R);
         const p = proj3(n, c), rad = 4.2 + 2.6 * Math.min(1, best), col = best > 0.1 ? C.c2 : C.c3;
         if (p.front) V.dot(ctx, p.x, p.y, rad, col, C.surface, 1);
         else { ctx.save(); ctx.globalAlpha = best > 0.1 ? 0.9 : 0.45; V.dot(ctx, p.x, p.y, rad - 1, null, col, 1.3); ctx.restore(); }
@@ -104,9 +106,10 @@
         const p = proj3(bp, c), q = proj3(v, c); V.dot(ctx, p.x, p.y, 10, null, C.c2, 2.4); V.dot(ctx, q.x, q.y, 3, C.c2, null);
       }
       /* eta ticks on the circle */
-      for (const e of [0, 90, 180, 270]) { const v = G.probedDir(st.om * D2R, e * D2R, th, CFG), q = proj3(v, c), o = proj3(G.scale(v, 1.13), c);
+      for (const e of [0, 90, 180, 270]) { const v = G.probedDir(st.om * D2R, e * D2R, th, CFG), q = proj3(v, c), o = proj3(G.scale(v, 1.2), c);
         V.dot(ctx, q.x, q.y, 2.6, C.accent, C.surface, 1); V.text(ctx, o.x, o.y + 4, `η ${e}°`, C.accent, "center", "11px " + V.FONT); }
       V.text(ctx, 2, 14, `{${r.name}}: ${poles.length} poles`, C.muted);
+      V.text(ctx, 2, h - 6, near < 1.5 ? "a pole lies on the circle" : `nearest pole: ${near.toFixed(0)}° from the circle`, near < 1.5 ? C.c2 : C.muted);
     }
     function drawPF() {
       if (!st.pf) computePF();

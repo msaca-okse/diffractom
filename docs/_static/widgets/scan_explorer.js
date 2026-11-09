@@ -24,7 +24,7 @@
     const c3 = document.createElement("canvas"); c3.setAttribute("role", "img");
     c3.setAttribute("aria-label", "Three-dimensional view of the beam, the sample slice, the rotation axis and the detector"); el.append(c3);
     const note3 = document.createElement("p"); note3.className = "dt-panel-note";
-    note3.textContent = "The lab frame. The sample (grey box: the rod; grid: the measured slice; arrows x, y: the sample axes) turns about the rotation axis and steps sideways between measurements; the beam and the detector stay fixed. Purple circle: one diffraction ring, the cone of directions at the scattering angle 2θ of one family of lattice planes (2θ exaggerated here). η is the angle around the ring. Dashed line: where a voxel on the beam would diffract at the chosen η; purple line when the chosen voxel is on the beam. Arrow v: the plane normal that has to lie along this direction for the voxel to diffract there (it bisects the beam and the diffracted ray). Drag to change the view.";
+    note3.textContent = "The lab frame. The sample (grey box: the rod; grid: the measured slice; arrows x, y: the sample axes) turns about the rotation axis and steps sideways between measurements; the beam and the detector stay fixed. Purple circle: one diffraction ring, the cone of directions at the scattering angle 2θ of one family of lattice planes (2θ exaggerated here). η is the angle around the ring. Dashed line: where a voxel on the beam would diffract at the chosen η; purple line when the chosen voxel is on the beam. Arrow v: the plane normal that has to lie along this direction for the voxel to diffract there (it points along the diffracted direction minus the beam direction). Ringed square: the chosen voxel; black dot: voxel [0, 0]. Drag to change the view.";
     el.append(note3);
     const grid = document.createElement("div"); grid.className = "dt-grid2"; grid.style.marginTop = "0.9rem"; el.append(grid);
     const panel = (title, note, label) => { const d = document.createElement("div");
@@ -100,6 +100,7 @@
       const onBeam = Math.abs(G.pixelBin(st.ix, st.iy, omega() * D2R, geo()) - st.j) < 0.5;
       const vx = (dx, dy) => labOf(-(st.ix + dx - CX), st.iy + dy - CX, 0);
       poly(ctx, [vx(-0.5, -0.5), vx(0.5, -0.5), vx(0.5, 0.5), vx(-0.5, 0.5)].map(P), onBeam ? C.brand : C.c3, C.fg, 1);
+      { const vc = P(vx(0, 0)); V.dot(ctx, vc[0], vc[1], 7, null, onBeam ? C.brand : C.c3, 2); }
       /* the voxel [0, 0] of the array */
       { const v00 = P(labOf(-(0 - CX), 0 - CX, 0)); V.dot(ctx, v00[0], v00[1], 3.6, C.fg, C.surface, 1); V.text(ctx, v00[0] - 6, v00[1] + 14, "[0, 0]", C.fg, "right"); }
       /* beam after the sample */
@@ -124,7 +125,7 @@
       /* lab axes */
       const t0 = [-46, -36, -30], dA = 13; a3(t0, G.add(t0, P0, dA), C.accent, 1.8, 7); a3(t0, G.add(t0, [0, 1, 0], dA), C.muted, 1.8, 7); a3(t0, G.add(t0, K0, dA), C.muted, 1.8, 7);
       lab(G.add(t0, P0, dA + 3), "x lab (beam)", C.muted); lab(G.add(t0, [0, 1, 0], dA + 3), "y lab", C.muted, "center"); lab(G.add(t0, K0, dA + 3), "z lab", C.muted, "center");
-      V.text(ctx, w - 4, 14, `ω = ${omega().toFixed(1)}° (centre of rotation step ${st.i})`, C.fg, "right", "500 13px " + V.FONT);
+      V.text(ctx, w - 4, 14, `ω = ${omega().toFixed(1)}° (middle of rotation step ${st.i})`, C.fg, "right", "500 13px " + V.FONT);
       if (onBeam) { V.text(ctx, w - 4, 30, "chosen voxel is in the beam (purple line):", C.brand, "right");
         V.text(ctx, w - 4, 46, "it diffracts at this η only if orientation k has a {111} normal along v", C.brand, "right"); }
       else V.text(ctx, w - 4, 30, "chosen voxel is not in the beam", C.muted, "right");
@@ -164,7 +165,7 @@
     }
     function drawRO() {
       const t = G.pixelBin(st.ix, st.iy, omega() * D2R, geo());
-      const v = G.probedDir(omega() * D2R, st.eta * D2R, Math.asin(0.2479 * Math.sqrt(3) / (2 * 4.05)), cfg());
+      const th111 = Math.asin(0.2479 * Math.sqrt(3) / (2 * 4.05)), v = G.probedDir(omega() * D2R, st.eta * D2R, th111, cfg());
       if (full) ro.textContent =
 `cfg = {
     "k_direction_0": [0, 0, 1],  "p_direction_0": [1, 0, 0],  "N_Omega": ${NOM},
@@ -174,8 +175,10 @@
 }
 The voxel x[k, iy=${st.iy}, ix=${st.ix}] is in the beam at translation index
 t = (My - 1)/2 + sin ω (ix - (Nx - 1)/2) - cos ω (iy - (Ny - 1)/2) - cor_offset = ${t.toFixed(2)}   (now at ${st.j}: ${Math.abs(t - st.j) < 0.5 ? "in the beam" : "not in the beam"}).
-At this (ω, η) the detector ring of the 111 reflection probes the sample direction v = R(ω)ᵀ [cos θ (cos η d₀ + sin η d₉₀) − sin θ p₀] = (${v.map((c) => c.toFixed(3)).join(", ")}).
-My = number of translations; cor_offset = shift of the rotation axis from the centre of the scan, in translation steps.`;
+At this (ω, η) the detector ring of the 111 reflection probes the sample direction v = R(ω)ᵀ [cos θ (cos η d₀ + sin η d₉₀) − sin θ p₀] = (${v.map((c) => c.toFixed(3)).join(", ")}),
+  with d₀ = detector_direction_origin, d₉₀ = detector_direction_positive_90, p₀ = p_direction_0, R(ω) the rotation by ω about k_direction_0
+  (right-handed), θ = ${(th111 / D2R).toFixed(3)}° (aluminium 111 at 0.2479 Å; the 3D view exaggerates it).
+My = number of translations; cor_offset = shift of the rotation axis from the centre of the scan, in translation steps (positive: the axis sits at a smaller translation index).`;
       else ro.textContent = `The voxel x[k, iy=${st.iy}, ix=${st.ix}] is in the beam at this ω for translation index ${t.toFixed(1)}. (Translation now: ${st.j}.)`;
     }
     function draw() { draw3(); drawI(); drawS(); drawRO(); }

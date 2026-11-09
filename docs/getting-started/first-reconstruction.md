@@ -83,13 +83,11 @@ This assumes that the sample stays in the beam during the scan. `support=None` d
 :height: 660
 
 Left and middle: for every voxel the orientation with the largest coefficient, coloured by the crystal direction along the rotation axis z
-(perpendicular to the slice), for the script above (a uniform grid of K = 9 899 orientations with 2° kernels) and for the example notebook's tailored
-grid (K = 543, 0.5° kernels); voxels with little intensity are blank. The tailored grid holds orientations close to those of the simulated grains, the
-kind of prior knowledge that indexing gives ({doc}`../user-guide/orientation-bases`), so it is the best case. The example files have no ground-truth map;
-the two maps show the same grains and differ by 2° (median) in orientation, about what a grid 3° apart allows. Right: one rotation step of the data
-(ring 111; translations up, azimuth across) and both predictions, on the same square-root colour scale. The uniform grid's wide kernels blur the spots
-and add weak ones that are not in the data; the tailored grid reproduces them. The white specks inside grains of the tailored map are voxels that the
-unregularised fit leaves nearly empty; the total-variation option (`tv=`) removes most of them ({doc}`../user-guide/subsets`). Reconstructions of
-simulated samples compared with their ground truth are in {doc}`../user-guide/orientation-bases` and the {doc}`../tutorials/index` gallery. The script
-took 13 s on a V100 GPU, including building the operator.
+(perpendicular to the slice), for the script above (a uniform grid, orientations 3° apart with 2° kernels) and for the example notebook's tailored grid,
+which holds orientations close to those of the simulated grains (the kind of prior knowledge that indexing gives, so the best case); voxels with little
+intensity are blank. The example has no ground-truth map: the two maps show the same grains and differ by 2° in orientation (median), about what a grid
+3° apart allows. Right: one rotation step of the data (103 translations across the 99-voxel slice, against the azimuth) and both predictions, on the same
+square-root colour scale. The uniform grid's wide kernels blur the spots and add weak ones that are not in the data; the tailored grid reproduces the
+spots. The white specks in the tailored map are voxels that the unregularised fit leaves nearly empty (`tv=` removes most, {doc}`../user-guide/subsets`).
+Comparisons with a ground truth are in {doc}`../user-guide/orientation-bases` and the {doc}`../tutorials/index` gallery. The script took 13 s on a V100.
 :::

@@ -115,12 +115,12 @@ def main():
                 if sweep_done > 20:
                     a0 = 14
                     axS.annotate("", (om_d[a0], off[a0]), (om_d[a0], off[a0] + W), arrowprops=dict(arrowstyle="<->", color=t["fg"], lw=1.4), zorder=6)
-                    axS.text(om_d[a0], off[a0] - 3, f"{W} bins", color=t["fg"], fontsize=13, ha="center", va="bottom", zorder=6, bbox=dict(fc=t["bg"], ec="none", pad=1.5, alpha=0.85))
+                    axS.text(om_d[a0], off[a0] - 3, f"{W} bins", color=t["fg"], fontsize=13, ha="center", va="top", zorder=6, bbox=dict(fc=t["bg"], ec="none", pad=1.5, alpha=0.85))
                 if sweep_done > 45:
                     i = 40
-                    axS.annotate("stored strip\n(the same width at every angle)", (om_d[i], off[i] + W), (om_d[i] + 6, off[i] + W + 24), color=t["accent"], fontsize=14,
+                    axS.annotate(f"stored strip, {W} bins wide\n(cut where it runs off the detector)", (om_d[i], off[i] + W), (om_d[i] + 6, off[i] + W + 24), color=t["accent"], fontsize=14,
                                  arrowprops=dict(arrowstyle="-", color=t["accent"], lw=1), zorder=5, bbox=dict(fc=t["bg"], ec="none", pad=1.5, alpha=0.9))
-            axS.set(xlim=(0, 180), ylim=(MY - 0.5, -0.5), xticks=[0, 45, 90, 135, 180], yticks=[0, 57, 114], xlabel="rotation angle ω (deg)", ylabel="translation index y")
+            axS.set(xlim=(0, 180), ylim=(-0.5, MY - 0.5), xticks=[0, 45, 90, 135, 180], yticks=[0, 57, 114], xlabel="rotation angle ω (deg)", ylabel="translation index y")
             for s in axS.spines.values(): s.set_visible(True)
             axI.set_title("where this orientation has coefficients", fontsize=15.5, color=t["fg"], loc="left", pad=8)
             axS.set_title("its projection S(ω, y), before the pole-figure factor", fontsize=15.5, color=t["fg"], loc="left", pad=8)
@@ -131,7 +131,13 @@ def main():
                     c0 = tt - (MY - 1) / 2
                     px, py = cx + np.sin(om[a]) * c0, cx - np.cos(om[a]) * c0
                     axI.plot([px - dirx * 200, px + dirx * 200], [py - diry * 200, py + diry * 200], color=t["accent"], lw=1.8)
+                for tt in (max(off[a], 0) - 0.5, min(off[a] + W, MY) - 0.5):       # the stored strip, as rays through the slice
+                    c0 = tt - (MY - 1) / 2
+                    px, py = cx + np.sin(om[a]) * c0, cx - np.cos(om[a]) * c0
                     ends.append(((px - dirx * 200, py - diry * 200), (px + dirx * 200, py + diry * 200)))
+                # the beam direction in the image: -(cos a, sin a) in (ix, iy)
+                axI.annotate("", (72 - 6 * dirx, 72 - 6 * diry), (72 + 6 * dirx, 72 + 6 * diry), arrowprops=dict(arrowstyle="-|>", color=t["fg"], lw=1.6), zorder=7)
+                axI.text(64.5, 72, "beam", color=t["fg"], fontsize=12, ha="right", va="center", zorder=7)
                 from matplotlib.patches import Polygon
                 axI.add_patch(Polygon([ends[0][0], ends[0][1], ends[1][1], ends[1][0]], closed=True, fc=t["accent"], ec="none", alpha=0.16, zorder=3))
                 axI.set(xlim=(-0.5, N - 0.5), ylim=(N - 0.5, -0.5))
@@ -149,7 +155,7 @@ def main():
                 else:
                     fig.text(0.525, 0.11, "colour: projection of the grain · light blue: stored strip · line: current ω", color=t["muted"], fontsize=13, va="center")
             if rays:
-                fig.text(0.075, 0.07, "blue band: the rays (translations) that cross the patch at this ω", color=t["accent"], fontsize=13, va="center")
+                fig.text(0.075, 0.07, "lines: outermost rays through the patch · band: the stored strip of rays", color=t["accent"], fontsize=13, va="center")
             arr = style.fig_to_rgb(fig); plt.close(fig)
             return arr
         fr = []

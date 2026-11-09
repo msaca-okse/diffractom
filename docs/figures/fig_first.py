@@ -20,7 +20,7 @@ def main():
         fig = plt.figure(figsize=style.size(12.8, 4.4))
         W = 0.19; Hh = W * 12.8 / 4.4
         axes = [fig.add_axes([0.05 + i * 0.225, 0.12, W, Hh]) for i in range(2)]
-        for ax, o, dn, title in ((axes[0], f["ori"], f["dens"], "uniform grid\nK = " + f"{int(f['K']):,}".replace(",", " ") + ", σ = 2°"),
+        for ax, o, dn, title in ((axes[0], f["ori"], f["dens"], "uniform grid, 3° apart\nK = " + f"{int(f['K']):,}".replace(",", " ") + ", σ = 2°"),
                                  (axes[1], f["ori2"], f["dens2"], f"tailored grid\nK = {int(f['K2'])}, σ = 0.5°")):
             mask = dn > 0.08 * np.percentile(dn, 99)
             ax.imshow(rgba(o, mask), interpolation="nearest"); ax.set_xticks([0, 98]); ax.set_yticks([0, 98])
@@ -30,7 +30,7 @@ def main():
         k = fig.add_axes([0.485, 0.42, 0.075, 0.2]); draw_key(k, t, 0.85)
         fig.text(0.522, 0.37, "crystal direction\nalong the\nrotation axis z", ha="center", va="top", fontsize=11, color=t["muted"])
         b = f["b"][io, :, :, 0]; p = f["pred"][io, :, :, 0]; p2 = f["pred2"][io, :, :, 0]; v = np.percentile(b[b > 0], 99)
-        for i, (m, title) in enumerate(((b, f"data, rotation step {io} of {f['b'].shape[0]}, ring {{111}}"), (p, "predicted, uniform grid"), (p2, "predicted, tailored grid"))):
+        for i, (m, title) in enumerate(((b, f"data, rotation step {io} of {f['b'].shape[0]} (ω = {io + 0.5:.1f}°), ring {{111}}"), (p, "predicted, uniform grid"), (p2, "predicted, tailored grid"))):
             ax = fig.add_axes([0.655, 0.685 - i * 0.265, 0.305, 0.185])
             ax.imshow(np.clip(m / v, 0, 1) ** 0.5, aspect="auto", cmap=style.cmap(theme), origin="lower", extent=(0, 360, 0, m.shape[0]), interpolation="nearest")
             ax.set_title(title, fontsize=12.5, color=t["fg"], loc="left", pad=3); ax.set_yticks([0, m.shape[0] - 1]); ax.set_ylabel("translation", fontsize=11)

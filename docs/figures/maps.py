@@ -48,6 +48,6 @@ def draw_key(ax, t, size=1.0):
     ax.imshow(img, origin="lower", extent=(xs[0], xs[-1], ys[0], ys[-1]), interpolation="bilinear")
     def proj(d):
         d = np.asarray(d, float); d = d / np.linalg.norm(d); return d[0] / (1 + d[2]), d[1] / (1 + d[2])
-    for d, lab, off in (((0, 0, 1), "001", (-0.03, -0.035)), ((1, 0, 1), "101", (0.0, -0.03)), ((1, 1, 1), "111", (0.0, 0.02))):
+    for d, lab, off in (((0, 0, 1), "001", (-0.03, -0.035)), ((1, 0, 1), "101", (0.0, -0.03)), ((1, 1, 1), "111", (0.012, 0.035))):
         x, y = proj(d); ax.text(x + off[0], y + off[1], lab, color=t["muted"], fontsize=12 * size, ha="center", va="center")
     ax.set_xlim(-0.04, 0.47); ax.set_ylim(-0.06, 0.42); ax.set_aspect("equal"); ax.axis("off")

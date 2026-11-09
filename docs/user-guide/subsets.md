@@ -21,18 +21,23 @@ to hold angles out for validation). The local-basis operator ({doc}`local-basis`
 :width: 1920
 :height: 735
 
-The example data (ring 111, summed over η) with every fifth block of five rotation steps held out (hatched; blocks rather than single steps, so that
-neighbouring angles cannot stand in for them). Middle: SPDHG fits of 100 epochs on the other angles for several total-variation weights
-(`tv = c * D / TV`, with D and TV of an unregularised fit), as the change in deviance (Poisson misfit per data point) on the held-out angles against
-the fit without regularisation. The held-out deviance itself differs by 3 % between the five shifts of the held-out blocks, more than the weight
-changes it, but the change is the same in all five (thin lines): compare settings on the same split. It is lowest at c = 0.03, 0.8 % below no
-regularisation, and c = 0.3 costs 3.5 %. Right: the total density of one split's fits. Without regularisation, voxels inside grains are left nearly
-empty (below 5 % of the maximum next to dense neighbours); c = 0.03 removes most of them, c = 0.3 starts to blur.
+The example data (the intensity of one diffraction ring, summed over the detector azimuth) with every fifth block of five rotation steps held out
+(hatched; blocks rather than single steps, so that neighbouring angles cannot stand in for them). Middle: SPDHG fits of 100 epochs on the other angles for
+several total-variation weights, as the change in deviance (Poisson misfit per data point) on the held-out angles against the fit without regularisation;
+lower is better. The held-out deviance itself differs by 3 % between the five shifts of the held-out blocks, more than the weight changes it, but the change
+is nearly the same in all five (dots): compare settings on the same split. It is lowest at c = 0.03 in every split, 0.8 % below no regularisation; c = 0.3
+costs 3.5 %. Right: the total density of one split's fits. Without regularisation, voxels inside grains are left nearly empty (below 5 % of the maximum
+next to dense neighbours); c = 0.03 removes most of them, c = 0.3 flattens the grains. The held-out error changes by less than 1 % while the speckle goes
+away: it measures how well the angles are predicted, not how clean the image is, so look at the images too.
 :::
 
 ```python
-test = (np.arange(N_Omega) // 5) % 5 == 2                  # every fifth block of 5 rotation steps
-train = np.nonzero(~test)[0]
-x = SPDHGPoisson(op, subsets=[train[m::8] for m in range(8)]).run(x, b, n_epochs=100)
-# compare op.direct(x)[test] with b[test]
+# tv = c * D / TV, with the deviance D and the total variation TV of an unregularised fit (see Data terms and solvers)
+for shift in range(5):                                         # the five shifts of the held-out blocks
+    test = (np.arange(N_Omega) // 5) % 5 == shift              # every fifth block of 5 rotation steps
+    train = np.nonzero(~test)[0]
+    for tv in tv_weights:
+        x = np.zeros(op.coeff_shape, np.float32)
+        x = SPDHGPoisson(op, subsets=[train[m::8] for m in range(8)], tv=tv).run(x, b, n_epochs=100)
+        # held-out score: the Poisson deviance of op.direct(x)[test] against b[test]
 ```
