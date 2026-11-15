@@ -501,6 +501,8 @@ class SinglePhaseForwardOperator:
         # Allocate buffers
         self.allocate_coefficient_buffer()
 
+        self.ring_factors = None     # (K, N_peaks) per-orientation ring factors (set_ring_factors), None = off
+        self._kfac_gpu = None
         # --- PF matrix mode ---
         if pf_mode not in ("dense", "sparse", "generated", "auto"):
             raise ValueError(f"pf_mode must be 'dense', 'sparse', 'generated' or 'auto', not {pf_mode!r}")
@@ -1203,6 +1205,32 @@ class SinglePhaseForwardOperator:
         return 0.5 * max(free, 0) / 1024**3
 
 
+
+    def kfac_gpu_or_dummy(self):
+        if self._kfac_gpu is None:
+            self._kfac_gpu = clarray.zeros(self.queue, 1, np.float32)
+        return self._kfac_gpu
+
+    def set_ring_factors(self, factors):
+        """Per-orientation ring factors: the predicted intensity of orientation k in ring p is multiplied by
+        factors[k, p] (an intensity correction per crystal and reflection family, e.g. extinction or the crystal's
+        shape). None switches them off. Only the sparse and generated PF modes (the PF generator) apply them; the
+        stored PF matrix is rebuilt as it was set up. Omega subsets are released (set them again). The gradients of
+        diffractom.differentiable do not include them."""
+        if factors is None:
+            if self.ring_factors is None:
+                return
+            self.ring_factors = None
+        else:
+            if self.pf_mode == "dense" or self._pf_build["mode"] == "dense":
+                raise NotImplementedError("set_ring_factors needs pf_mode 'sparse' or 'generated'")
+            f = np.ascontiguousarray(factors, np.float32).reshape(self.K, self.N_peaks)
+            self.ring_factors = f
+            if self._kfac_gpu is not None:
+                self._kfac_gpu.base_data.release()
+            self._kfac_gpu = clarray.to_device(self.queue, f.reshape(-1))
+        from ..differentiable.update import _rebuild
+        _rebuild(self, False, False)
 
     def build_sparse_pf(self, mode="auto", max_fill=0.3, max_gb=None, max_fill_partial=0.1):
         """

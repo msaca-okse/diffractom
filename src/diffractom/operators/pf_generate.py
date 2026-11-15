@@ -234,7 +234,7 @@ class SparsePFGenerator:
                              self.cand_j.data, self.cand_row.data, cand_ptr.data, op.coords_gpu.data,
                              op.poles_gpu.data, op.axis_start_gpu.data, op.axis_count_gpu.data,
                              op.inv_sigma2_gpu.data, op.norm_factor_gpu.data, op.quad_weights_gpu.data,
-                             op.intens_gpu.data,
+                             op.intens_gpu.data, op.kfac_gpu_or_dummy().data, np.int32(op.ring_factors is not None),
                              self.cand_val.data, self.flag.data,
                              *self._ints(n_rows, n_flags, Kb, k0, C, P, op.N_axes, op.N_Omega_subdivisions,
                                          op.N_eta_subdivisions, op.normalized),
