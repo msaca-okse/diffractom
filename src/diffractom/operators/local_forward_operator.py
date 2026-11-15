@@ -90,6 +90,9 @@ def spatial_moments(k, iy, ix, v, K):
     return pos, cov
 
 
+_LOCAL_KERNELS = {}   # (context, build options) -> program and kernels, shared by the local operators of a process
+
+
 class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
     """
     data = PF @ Radon(coeffs) with a local basis.
@@ -120,6 +123,9 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
     Only the native projector (radon_kernel "trapezoid" or "hat") and the sparse PF modes ("auto", "sparse",
     "generated"; auto never switches to the dense path here) are supported.
     """
+
+    # the local kernels project the patches themselves (only the radon geometry is used): no timing of radon modes
+    _RADON_TILED = False
 
     coefficient_layout = "local"
 
@@ -269,12 +275,12 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
         options = [f"-DNB={self.radon.bins_per_item}", f"-DTY={TY}"]
         if trap:
             options += ["-DTRAPEZOID", f"-DNTAP={ntap}"]
-        src = Path(__file__).with_name("local_kernels.cl").read_text()
-        self._lprg = cl.Program(self.ctx, src).build(options=options)
-        self._k_rf = self._lprg.local_radon_forward
-        self._k_rb = self._lprg.local_radon_backward
-        self._k_pff = self._lprg.local_pf_forward
-        self._k_pfa = self._lprg.local_pf_adjoint
+        key = (self.ctx.int_ptr, tuple(options))
+        if key not in _LOCAL_KERNELS:        # one build per context and options and process (arguments are set at every call)
+            src = Path(__file__).with_name("local_kernels.cl").read_text()
+            prg = cl.Program(self.ctx, src).build(options=options)
+            _LOCAL_KERNELS[key] = (prg, prg.local_radon_forward, prg.local_radon_backward, prg.local_pf_forward, prg.local_pf_adjoint)
+        self._lprg, self._k_rf, self._k_rb, self._k_pff, self._k_pfa = _LOCAL_KERNELS[key]
         CP = int(self.N_seg)
         if 4 * TY * self.K_batch_max > self.queue.device.local_mem_size - 1024:
             raise ValueError(f"orientation batches of {self.K_batch_max} need {4 * TY * self.K_batch_max} bytes of local "

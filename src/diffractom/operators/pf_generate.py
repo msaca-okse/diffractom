@@ -37,6 +37,12 @@ def _ceil(n, m=_LOCAL):
     return -(-int(n) // m) * m
 
 
+# built programs' kernels and scan kernels, shared by the generators of one process (kernel arguments are set at every
+# call, so sharing the objects between operators on one queue is safe); keyed by context (and build options)
+_KERNELS = {}
+_SCANS = {}
+
+
 class SparsePFGenerator:
     """Generates (and transposes) the sparse PF matrix of orientation batches of an operator.
 
@@ -58,15 +64,21 @@ class SparsePFGenerator:
         if op.quad_weights_cpu is not None:     # the span of the nodes in an eta bin, for the candidate search
             x, _ = nodes_weights(op.quadrature.p_eta, op.quadrature.k_eta)
             quad += [f"-DQX_LO={float(x.min())!r}f", f"-DQX_HI={float(x.max())!r}f"]
-        prg = cl.Program(op.ctx, src).build(options=[f"-DMAXWC={maxwc}", f"-DPPW={self.ppw}", f"-DRPG={self.rpg}",
-                                                     *op.pf_cut_options, *quad, *getattr(op, "wp_options", [])])
-        self.k = {n: cl.Kernel(prg, n) for n in ("pf_gen_candidates", "pf_gen_evaluate", "pf_gen_compact",
-                                                  "pf_gen_count_fwd", "pf_gen_fill_fwd", "pf_gen_rank_rows",
-                                                  "pf_gen_row_of", "pf_gen_sub_counts", "pf_gen_sub_lengths",
-                                                  "pf_gen_count_fwd_sub", "pf_gen_fill_fwd_sub")}
+        options = [f"-DMAXWC={maxwc}", f"-DPPW={self.ppw}", f"-DRPG={self.rpg}", *op.pf_cut_options, *quad,
+                   *getattr(op, "wp_options", [])]
+        key = (op.ctx.int_ptr, tuple(options))
+        if key not in _KERNELS:      # one build (and one set of kernel objects) per context and options and process
+            prg = cl.Program(op.ctx, src).build(options=options)
+            _KERNELS[key] = {n: cl.Kernel(prg, n) for n in ("pf_gen_candidates", "pf_gen_evaluate", "pf_gen_compact",
+                                                             "pf_gen_count_fwd", "pf_gen_fill_fwd", "pf_gen_rank_rows",
+                                                             "pf_gen_row_of", "pf_gen_sub_counts", "pf_gen_sub_lengths",
+                                                             "pf_gen_count_fwd_sub", "pf_gen_fill_fwd_sub")}
+        self.k = _KERNELS[key]
         # the scan's temporary buffers come from a pool (a fresh allocation every call costs ms)
         self.pool = cltools.MemoryPool(cltools.ImmediateAllocator(q))
-        self.scan = ExclusiveScanKernel(op.ctx, np.int32, "a+b", "0")
+        if op.ctx.int_ptr not in _SCANS:
+            _SCANS[op.ctx.int_ptr] = ExclusiveScanKernel(op.ctx, np.int32, "a+b", "0")
+        self.scan = _SCANS[op.ctx.int_ptr]
 
         # frame vectors rotated like the probed directions in detector_coordinates (R^T d)
         cfg = op.cfg

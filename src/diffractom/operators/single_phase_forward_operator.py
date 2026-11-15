@@ -163,6 +163,10 @@ class SinglePhaseForwardOperator:
     All heavy computation runs on OpenCL.
     """
 
+    # projector modes of the native ParallelRadon: "auto" times the tiled and plain kernels once per operator. Subclasses
+    # that project with their own kernels (the local operator) set False: no timing, no tiled build.
+    _RADON_TILED = "auto"
+
     coefficient_layout = "dense"   # coefficients (K, Ny, Nx); "local": LocalSinglePhaseForwardOperator's patches
     _pf_forward_csr = True         # the sparse modes keep (or transpose to) the forward CSR for the PF products
 
@@ -491,6 +495,7 @@ class SinglePhaseForwardOperator:
                 angle_weights=angle_weight,
                 bins_per_item=3,
                 kernel=radon_kernel,
+                tiled=self._RADON_TILED,
             )
             self.PS = None
         else:
