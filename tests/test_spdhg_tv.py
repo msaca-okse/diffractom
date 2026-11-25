@@ -29,9 +29,9 @@ def _material():
 
 
 def _grid(K):
-    from diffractom import Grid
+    from diffractom import OrientationSet
     np.random.seed(5)
-    return Grid.from_random_fundamental_zone(K, "cubic", np.deg2rad(6.0))
+    return OrientationSet.random_fundamental_zone(K, "cubic", np.deg2rad(6.0))
 
 
 def _problem(ctx, queue, K=4, n=8, max_gb=0.2, **kw):

@@ -155,9 +155,7 @@ def choose_rule(d_omega: float, d_eta: float, sigma: float, tol: float = DEFAULT
 
 def grid_sigma_min(grid) -> float:
     """Smallest Gaussian width (radians) of a grid's active orientations."""
-    if hasattr(grid, "leaf_arrays"):
-        return float(np.min(grid.leaf_arrays()[1]))
-    return float(min(grid.nodes[i].sigma for i in grid.active_leaf_nodes()))
+    return float(np.min(grid.sigmas))
 
 
 def cut_share(pf_cutoff_sigma) -> float:

@@ -112,7 +112,7 @@ The following runs on the example data from the repository root:
 ```python
 import h5py
 import numpy as np
-from diffractom import Material, Grid, SinglePhaseForwardOperator, SPDHGPoisson
+from diffractom import Material, OrientationSet, SinglePhaseForwardOperator, SPDHGPoisson
 
 with h5py.File("examples/example_data.h5", "r") as f:
     data = f["data_array"][...].squeeze()     # (N_Omega, My, N_eta, N_rings)
@@ -143,10 +143,10 @@ mat = Material.from_lattice_parameters(
     wavelength_A=wavelength, hkl_list=hkl_list,
 )
 
-# Orientation grid: Gaussian kernels of width sigma (radians) at random
-# orientations in the fundamental zone, pruned to orientations 3 deg apart
-grid = Grid.from_random_fundamental_zone(50000, "cubic", np.deg2rad(2.0))
-grid.prune_close_orientations(theta_deg=3.0, target=15000)
+# Orientations: Gaussian kernels of width sigma (radians) at random orientations
+# in the fundamental zone, pruned to orientations at least 3 deg apart
+grid = OrientationSet.random_fundamental_zone(50000, "cubic", np.deg2rad(2.0), seed=0)
+grid = grid.prune(3.0, target=15000)
 
 # Forward operator; reserve_coefficient_arrays=0: the coefficients stay in host memory
 op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=0.5, normalized=True,
@@ -398,7 +398,7 @@ from diffractom.orientation_search import (poisson_score_inputs, scramble_eta, s
 
 e, d = poisson_score_inputs(b, mu, gain, weights)
 e0, d0 = scramble_eta(e, N_eta, N_rings), scramble_eta(d, N_eta, N_rings)
-make_op = lambda R: SinglePhaseForwardOperator(cfg_coarse, material, MatrixGrid(R, np.full(len(R), sigma)),
+make_op = lambda R: SinglePhaseForwardOperator(cfg_coarse, material, OrientationSet(R, sigma),
                                                max_gb, pf_mode="generated", ctx=ctx, queue=queue)
 dev = [cl_array.to_device(queue, a) for a in (e, d, e0, d0)]
 fitted = (np.arange(N_Omega) // 5) % 5 != 2

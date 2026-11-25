@@ -17,7 +17,7 @@ def _context():
 @pytest.mark.parametrize("angle_range", [(0, 180), (0, 360), (0, 90), (180, 0)])
 def test_adjoint_is_transpose(projector, angle_range):
     import pyopencl.array as clarray
-    from diffractom import Grid, Material, SinglePhaseForwardOperator
+    from diffractom import OrientationSet, Material, SinglePhaseForwardOperator
     if projector == "fft":
         pytest.importorskip("pyvkfft")
     ctx, queue = _context()
@@ -28,7 +28,7 @@ def test_adjoint_is_transpose(projector, angle_range):
            "p_direction_0": [1, 0, 0], "detector_direction_origin": [0, -1, 0],
            "detector_direction_positive_90": [0, 0, -1]}
     np.random.seed(0)
-    grid = Grid.from_random_fundamental_zone(12, "cubic", np.deg2rad(4.0))
+    grid = OrientationSet.random_fundamental_zone(12, "cubic", np.deg2rad(4.0))
     op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=0.2, normalized=True,
                                     projector=projector, ctx=ctx, queue=queue)
     rng = np.random.default_rng(1)

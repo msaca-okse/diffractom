@@ -4,7 +4,7 @@ __version__ = "0.3.0.dev0"  # the single source: pyproject.toml reads it (dynami
 
 from .crystallography.material import Material
 from .crystallography.intensity import IntensityModel
-from .utils.grid import Grid, MatrixGrid
+from .utils.orientations import OrientationSet
 from .utils.support import fov_support_mask
 from .utils.counting import pyfai_gain, gain_from_pairs
 from .operators.single_phase_forward_operator import SinglePhaseForwardOperator, estimate_L_power
@@ -38,8 +38,7 @@ from .utils.reinterpolation.reinterpolationS2 import (
 __all__ = [
     "IntensityModel",
     "Material",
-    "Grid",
-    "MatrixGrid",
+    "OrientationSet",
     "fov_support_mask",
     "pyfai_gain",
     "gain_from_pairs",

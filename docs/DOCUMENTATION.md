@@ -23,7 +23,7 @@ diffractom/
 └── orientation_search.py Residual orientation search
 ```
 
-The top-level package exports (`diffractom.__all__`) `Material`, `IntensityModel`, `Grid`, `MatrixGrid`,
+The top-level package exports (`diffractom.__all__`) `Material`, `IntensityModel`, `OrientationSet`,
 `fov_support_mask`, `pyfai_gain`, `gain_from_pairs`, `SinglePhaseForwardOperator`,
 `LocalSinglePhaseForwardOperator`, `LocalSupport`, `QuadratureRule`, `estimate_L_power`, `MatrixTomographicOperator`, `BraggEdgeTomographicOperator`, `bragg_edge_matrix`,
 the solvers `SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`, `OSEMPoisson`, `FISTAHuber`, `FISTAL2`, `FISTASum`,
@@ -308,35 +308,27 @@ two coefficient-sized vectors in host memory. `FISTAL2` streams the same way.
 
 | Module | Contents |
 |--------|----------|
-| `grid.py` | `Grid`, a hierarchical orientation grid of Gaussian kernels. |
+| `orientations.py` | `OrientationSet`: the orientations and kernel widths of a basis. |
 | `support.py` | `fov_support_mask(Nx, Ny, n_detectors, angles, ...)`. |
 | `reinterpolation/` | Interpolation of coefficients between orientation grids (SO(3)) and of values on the sphere (S²). |
 | `gpu_live_tracker.py` | `GPUMemoryLogger`, which polls GPU memory through nvidia-smi. |
 | `instrument.py` | `raden_pulse_tail`, the pulse-tail model of the RADEN beamline (J-PARC). |
 
-### `Grid`
+### `OrientationSet`
 
-Every node holds a rotation and a kernel width sigma (radians). The active
-leaf nodes are the basis functions of the operators.
+K rotation matrices (crystal to sample frame, `matrices`, (K, 3, 3)) and the
+kernel width of every basis function (`sigmas`, radians). The operators take
+one as `grid`.
 
 ```python
-grid = Grid.from_random_fundamental_zone(50000, "cubic", sigma=np.deg2rad(2.0))
-grid.prune_close_orientations(theta_deg=3.0, target=15000)   # thin out to about 15000 nodes
-
-grid = Grid.from_rotation_matrices(R_mats, sigma=np.deg2rad(0.5))  # (N, 3, 3) matrices
+grid = OrientationSet.random_fundamental_zone(50000, "cubic", np.deg2rad(2.0), seed=0)
+grid = grid.prune(3.0, target=15000)     # greedy: orientations at least 3 deg apart (misorientation)
+grid = OrientationSet.from_matrices(R_mats, np.deg2rad(0.5))   # (N, 3, 3), orthonormalized
+grid = OrientationSet(R_mats, sigmas)    # matrices as given, one sigma or one per orientation
 ```
 
-- **Refinement:** `generate_children(parents, radius, stencil=6)` adds child
-  nodes around the chosen parents. `set_sigma_for_level(level, sigma)` changes
-  the kernel width of a level.
-- **Queries:**
-  - `active_leaf_nodes()`, `nodes_at_level(level)` and `active_nodes()` return
-    node indices.
-  - `rotations_at_level(level)` and `scores_at_level(level)` return the
-    rotations and scores of a level.
-  - `summary()`, `print_summary()` and `inspect_node(i)` describe the tree.
-- **Plotting:** `plot_stereographic(level, direction, symmetry)` needs
-  matplotlib.
+`rotations` (a scipy Rotation), `subset(index)`, `with_sigma(sigma)` and
+`plot_stereographic(direction, symmetry)` (needs matplotlib).
 
 ### Reinterpolation
 
@@ -363,7 +355,7 @@ t, mem_mb = logger.as_arrays()
 - **pyopencl**: GPU computation.
 - **pyclblast** (CLBlast): batched GEMM.
 - **pyvkfft** (optional, `pip install ".[fft]"`): the Fourier-slice projector.
-- **matplotlib** (optional): `Grid.plot_stereographic`.
+- **matplotlib** (optional): `OrientationSet.plot_stereographic`.
 - **h5py**, **orix**, **notebook** (optional, `pip install ".[examples]"`): the example notebook.
 
 CIF files are read by the package's own parser (`cif_parser.py`); no crystallography

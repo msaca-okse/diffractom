@@ -15,14 +15,14 @@ def _context():
 
 
 def _operator(ctx, queue, pf_mode="sparse", quadrature="auto", kernel="trapezoid"):
-    from diffractom import Grid, Material, SinglePhaseForwardOperator
+    from diffractom import OrientationSet, Material, SinglePhaseForwardOperator
     mat = Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, symmetry_group="cubic",
                                            wavelength_A=0.35, hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))
     cfg = {"Nx": 14, "Ny": 12, "My": 17, "N_Omega": 16, "angle_range": [0, 360], "cor_offset": 0.7, "N_eta": 24,
            "eta_angle_range": [0, 360], "energy": 12.398 / 0.35, "k_direction_0": [0, 0, 1], "p_direction_0": [1, 0, 0],
            "detector_direction_origin": [0, -1, 0], "detector_direction_positive_90": [0, 0, -1]}
     np.random.seed(5)
-    grid = Grid.from_random_fundamental_zone(12, "cubic", np.deg2rad(6.0))
+    grid = OrientationSet.random_fundamental_zone(12, "cubic", np.deg2rad(6.0))
     return SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=1e-5, normalized=True, pf_mode=pf_mode,
                                       projector="native", radon_kernel=kernel, quadrature=quadrature, ctx=ctx,
                                       queue=queue)
@@ -137,7 +137,7 @@ def test_set_geometry_is_absolute():
 def test_absorption_reference():
     """Self-absorption (AbsorptionReference): mu = 0 is the plain reference; the gradient with respect to mu equals
     central finite differences under strong absorption; the coefficient gradient is the adjoint."""
-    from diffractom import Grid, Material, SinglePhaseForwardOperator
+    from diffractom import OrientationSet, Material, SinglePhaseForwardOperator
     from diffractom.differentiable.absorption import AbsorptionReference
     from diffractom.differentiable.reference import ReferenceModel, perturb
     ctx, queue = _context()
@@ -147,7 +147,7 @@ def test_absorption_reference():
            "eta_angle_range": [0, 360], "energy": 12.398 / 0.35, "k_direction_0": [0, 0, 1], "p_direction_0": [1, 0, 0],
            "detector_direction_origin": [0, -1, 0], "detector_direction_positive_90": [0, 0, -1]}
     np.random.seed(5)
-    grid = Grid.from_random_fundamental_zone(4, "cubic", np.deg2rad(10.0))
+    grid = OrientationSet.random_fundamental_zone(4, "cubic", np.deg2rad(10.0))
     op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=0.2, normalized=True, pf_mode="dense",
                                     projector="native", ctx=ctx, queue=queue)
     rng = np.random.default_rng(0)
@@ -173,7 +173,7 @@ def test_window_model_lattice_gradients():
     """Integration windows as channels (WindowedReference): equal to the operator built with
     rings=windows_to_rings(...); the gradients with respect to the lattice parameters and sig_rel equal central finite
     differences."""
-    from diffractom import Grid, Material, SinglePhaseForwardOperator
+    from diffractom import OrientationSet, Material, SinglePhaseForwardOperator
     from diffractom.differentiable.reference import ReferenceModel, perturb
     from diffractom.differentiable.windows import WindowedReference, windows_to_rings
     ctx, queue = _context()
@@ -185,7 +185,7 @@ def test_window_model_lattice_gradients():
            "eta_angle_range": [0, 360], "energy": 12.398 / 0.35, "k_direction_0": [0, 0, 1], "p_direction_0": [1, 0, 0],
            "detector_direction_origin": [0, -1, 0], "detector_direction_positive_90": [0, 0, -1]}
     np.random.seed(5)
-    grid = Grid.from_random_fundamental_zone(4, "cubic", np.deg2rad(8.0))
+    grid = OrientationSet.random_fundamental_zone(4, "cubic", np.deg2rad(8.0))
     op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=0.2, normalized=True, pf_mode="dense",
                                     projector="native", rings=windows_to_rings(mat, windows, sig), ctx=ctx, queue=queue)
     rng = np.random.default_rng(0)
@@ -237,7 +237,7 @@ def test_beam_blur():
 def test_windowed_operator_gpu():
     """WindowedOperator (family channels + mixing on the GPU) equals WindowedReference, forward and gradients, also
     after set_lattice."""
-    from diffractom import Grid, Material, SinglePhaseForwardOperator
+    from diffractom import OrientationSet, Material, SinglePhaseForwardOperator
     from diffractom.differentiable.reference import ReferenceModel
     from diffractom.differentiable.windows import WindowedOperator, WindowedReference, windows_to_rings
     ctx, queue = _context()
@@ -249,7 +249,7 @@ def test_windowed_operator_gpu():
            "eta_angle_range": [0, 360], "energy": 12.398 / 0.35, "k_direction_0": [0, 0, 1], "p_direction_0": [1, 0, 0],
            "detector_direction_origin": [0, -1, 0], "detector_direction_positive_90": [0, 0, -1]}
     np.random.seed(5)
-    grid = Grid.from_random_fundamental_zone(6, "cubic", np.deg2rad(6.0))
+    grid = OrientationSet.random_fundamental_zone(6, "cubic", np.deg2rad(6.0))
     kw = dict(cfg=cfg, grid=grid, max_gb=1e-5, pf_mode="sparse", projector="native", ctx=ctx, queue=queue)
     wo = WindowedOperator(mat, windows, sig, **kw)
     opw = SinglePhaseForwardOperator(material=mat, normalized=True, rings=windows_to_rings(mat, windows, sig), **kw)
@@ -272,7 +272,7 @@ def test_windowed_operator_unnormalized():
     the operator built with the same rings; the reference's lattice gradient == central finite differences; GPU ==
     reference after set_lattice; adjoint == transpose."""
     import pyopencl.array as clarray
-    from diffractom import Grid, Material, SinglePhaseForwardOperator
+    from diffractom import OrientationSet, Material, SinglePhaseForwardOperator
     from diffractom.differentiable.reference import ReferenceModel, perturb
     from diffractom.differentiable.windows import WindowedOperator, WindowedReference, windows_to_rings
     ctx, queue = _context()
@@ -284,7 +284,7 @@ def test_windowed_operator_unnormalized():
            "eta_angle_range": [0, 360], "energy": 12.398 / 0.35, "k_direction_0": [0, 0, 1], "p_direction_0": [1, 0, 0],
            "detector_direction_origin": [0, -1, 0], "detector_direction_positive_90": [0, 0, -1]}
     np.random.seed(5)
-    grid = Grid.from_random_fundamental_zone(6, "cubic", np.deg2rad(6.0))
+    grid = OrientationSet.random_fundamental_zone(6, "cubic", np.deg2rad(6.0))
     kw = dict(cfg=cfg, grid=grid, max_gb=1e-5, pf_mode="sparse", projector="native", ctx=ctx, queue=queue,
               normalized=False)
     rings = windows_to_rings(mat, windows, sig, families=fams)
@@ -357,7 +357,7 @@ def test_absorption_operator_gpu():
 def test_local_basis_gradients():
     """PFGradient on LocalSinglePhaseForwardOperator == on the global operator with the coefficients zero outside the
     support (also the Gauss-Newton blocks and after set_pf_parameters); split_regions gives one copy per region."""
-    from diffractom import LocalSinglePhaseForwardOperator, LocalSupport, MatrixGrid, SinglePhaseForwardOperator
+    from diffractom import LocalSinglePhaseForwardOperator, LocalSupport, OrientationSet, SinglePhaseForwardOperator
     from diffractom.differentiable import PFGradient, rotate_orientations, set_pf_parameters
     from diffractom.differentiable.local_basis import split_regions
     ctx, queue = _context()
@@ -374,8 +374,8 @@ def test_local_basis_gradients():
     for split in (None, "components", "tiles"):
         m2, s2, sp = (mats, sig, sup) if split is None else split_regions(mats, sig, sup, mode=split, tile=4)[:3]
         kw = dict(normalized=True, ctx=ctx, queue=queue, quadrature="auto")
-        lop = LocalSinglePhaseForwardOperator(cfg, mat, MatrixGrid(m2, s2), 1e-5, support=sp, **kw)
-        gop = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=MatrixGrid(m2, s2), max_gb=1e-5, pf_mode="sparse",
+        lop = LocalSinglePhaseForwardOperator(cfg, mat, OrientationSet(m2, s2), 1e-5, support=sp, **kw)
+        gop = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=OrientationSet(m2, s2), max_gb=1e-5, pf_mode="sparse",
                                          projector="native", **kw)
         x = rng.random(lop.coeff_shape).astype(np.float32)
         xd = lop.to_dense(x).astype(np.float32)

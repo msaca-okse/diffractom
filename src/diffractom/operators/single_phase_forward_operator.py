@@ -8,7 +8,7 @@ import pyopencl as cl
 import pyopencl.array as clarray
 from pyclblast import gemmStridedBatched
 from ._cfg import merge_cfg
-from ..utils.grid import Grid
+from ..utils.orientations import OrientationSet
 from ..crystallography.material import Material
 from ..crystallography.intensity import (as_intensity_model, group_reflections_into_rings,  # noqa: F401
                                          reflection_intensities, ring_intensities)
@@ -170,7 +170,7 @@ class SinglePhaseForwardOperator:
         self,
         cfg: Mapping[str, Any],
         material: Material,
-        grid: Grid,
+        grid: OrientationSet,
         max_gb: float,
         verbose: bool = False,
         normalized: bool = False,
@@ -208,8 +208,8 @@ class SinglePhaseForwardOperator:
             Not given: the image is Nx bins wide (pixel = one step for Nx >= Ny), as before.
         material : Material
             Crystallographic material with reflections and symmetry.
-        grid : Grid
-            Orientation discretisation tree.
+        grid : OrientationSet
+            The orientations and kernel widths of the basis functions.
         max_gb : float
             GPU memory budget (GB) for K-batching.
         verbose : bool
@@ -643,39 +643,15 @@ class SinglePhaseForwardOperator:
     def transfer_grid_parameters_to_gpu(self):
         """
         Transfer active orientation grid parameters (rotations + sigmas)
-        from Grid objects to GPU.
+        from the OrientationSet to the GPU.
         """
 
-        if hasattr(self.grid, "leaf_arrays"):  # MatrixGrid: arrays, no per-node objects
-            mats, sigmas = self.grid.leaf_arrays()
-            self.K = len(mats)
-            self.grid_inv_cpu = np.ascontiguousarray(mats.transpose(0, 2, 1).reshape(self.K, 9), dtype=np.float32)
-            self.grid_inv_gpu = clarray.to_device(self.queue, self.grid_inv_cpu)
-            self.grid_rot_cpu = np.asarray(mats, dtype=np.float64)
-            self.sigma_cpu = np.asarray(sigmas, dtype=np.float32)
-            return
-
-            # --- extract active leaf nodes ---
-        active_indices = self.grid.active_leaf_nodes()
-        nodes = [self.grid.nodes[i] for i in active_indices]
-        self.K = len(nodes)
-
-            # --- inverse rotations ---
-        self.grid_inv_cpu = np.stack(
-            [n.R.inv().as_matrix().reshape(-1) for n in nodes],
-            axis=0
-            ).astype(np.float32)
-
+        mats, sigmas = self.grid.matrices, self.grid.sigmas
+        self.K = len(mats)
+        self.grid_inv_cpu = np.ascontiguousarray(mats.transpose(0, 2, 1).reshape(self.K, 9), dtype=np.float32)
         self.grid_inv_gpu = clarray.to_device(self.queue, self.grid_inv_cpu)
-
-            # --- rotations (for the poles in the sample frame) ---
-        self.grid_rot_cpu = np.stack([n.R.as_matrix() for n in nodes], axis=0)
-
-            # --- sigma per node ---
-        self.sigma_cpu = np.array(
-            [node.sigma for node in nodes],
-            dtype=np.float32
-            )
+        self.grid_rot_cpu = np.asarray(mats, dtype=np.float64)
+        self.sigma_cpu = np.asarray(sigmas, dtype=np.float32)
 
 
 

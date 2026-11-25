@@ -30,8 +30,8 @@ def _material():
 
 def _grid(K=10, sig=3.0, seed=5):
     from scipy.spatial.transform import Rotation
-    from diffractom import MatrixGrid
-    return MatrixGrid(Rotation.random(K, random_state=seed).as_matrix(), np.full(K, np.deg2rad(sig)))
+    from diffractom import OrientationSet
+    return OrientationSet(Rotation.random(K, random_state=seed).as_matrix(), np.full(K, np.deg2rad(sig)))
 
 
 def _operator(ctx, queue, pf_mode="sparse", rings=WINDOWS, refl=True, **kw):

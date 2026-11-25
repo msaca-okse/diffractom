@@ -9,7 +9,7 @@ is reconstructed coarse to fine: a uniform grid of the fundamental zone at spaci
 refinements at half the spacing around the orientations with weight. A TT basis is then the
 support of the fine ODF (thinned to a minimum distance) or a sample drawn from it.
 
-Orientations are rotation matrices U (crystal -> sample frame) as Grid uses them, or their unit
+Orientations are rotation matrices U (crystal -> sample frame) as OrientationSet holds them, or their unit
 quaternions (x, y, z, w); the crystal symmetry acts from the right (U and U S are the same).
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ from .crystallography import point_groups
 from .operators.single_phase_forward_operator import SinglePhaseForwardOperator
 from .optimization.fista_huber import FISTAHuber
 from .optimization.streaming import estimate_L_power_streamed
-from .utils.grid import MatrixGrid
+from .utils.orientations import OrientationSet
 
 POINT_GROUPS = {
     "triclinic": point_groups.trivial,
@@ -177,7 +177,7 @@ def bulk_operator(cfg, material, orientations, sigma_deg, max_gb=4.0, sparse_bat
     orientations is tiny, so the sparse batches are made much larger than for TT (sparse_batch_max)."""
     o = np.asarray(orientations)
     mats = Rotation.from_quat(o).as_matrix() if o.shape[-1] == 4 else o
-    grid = MatrixGrid(mats, np.deg2rad(sigma_deg))
+    grid = OrientationSet(mats, np.deg2rad(sigma_deg))
     # one pixel on one detector bin: no centre-of-rotation offset (the sum over translations removes it)
     return SinglePhaseForwardOperator(cfg={**cfg, "Nx": 1, "Ny": 1, "My": 1, "cor_offset": 0}, material=material,
                                       grid=grid,

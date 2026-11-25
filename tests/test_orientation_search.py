@@ -25,8 +25,8 @@ def _material():
 
 
 def _operator(ctx, queue, rot, pf_mode):
-    from diffractom import MatrixGrid, SinglePhaseForwardOperator
-    return SinglePhaseForwardOperator(cfg=dict(CFG), material=_material(), grid=MatrixGrid(rot, np.full(len(rot), np.deg2rad(4.0))),
+    from diffractom import OrientationSet, SinglePhaseForwardOperator
+    return SinglePhaseForwardOperator(cfg=dict(CFG), material=_material(), grid=OrientationSet(rot, np.full(len(rot), np.deg2rad(4.0))),
                                       max_gb=2e-5, normalized=True, pf_mode=pf_mode, projector="native", ctx=ctx, queue=queue,
                                       sparse_batch_max=16)
 
@@ -167,14 +167,14 @@ def test_refine_candidates_finds_the_orientation():
     """A noise-free crystal: a candidate started 2.5 deg away moves to within half a degree of the truth."""
     import pyopencl.array as clarray
     from scipy.spatial.transform import Rotation
-    from diffractom import LocalSinglePhaseForwardOperator, LocalSupport, MatrixGrid, SinglePhaseForwardOperator
+    from diffractom import LocalSinglePhaseForwardOperator, LocalSupport, OrientationSet, SinglePhaseForwardOperator
     from diffractom.orientation_search import Candidates, refine_candidates
     ctx, q = _context()
     cfg = dict(CFG, N_Omega=60, angle_range=[0, 180], N_eta=60)
     mat = _material()
     U = Rotation.random(random_state=4).as_matrix()
     sig = np.deg2rad(2.0)
-    op = SinglePhaseForwardOperator(cfg=dict(cfg), material=mat, grid=MatrixGrid(U[None], np.array([sig])), max_gb=1e-3, normalized=True,
+    op = SinglePhaseForwardOperator(cfg=dict(cfg), material=mat, grid=OrientationSet(U[None], np.array([sig])), max_gb=1e-3, normalized=True,
                                     pf_mode="sparse", projector="native", ctx=ctx, queue=q)
     x = np.zeros(op.coeff_shape, np.float32)
     x[0, 4:8, 6:10] = 1.0
@@ -184,7 +184,7 @@ def test_refine_candidates_finds_the_orientation():
     start = Rotation.from_rotvec(np.deg2rad([1.5, -1.5, 1.2])).as_matrix() @ U
 
     def make_local(R, sigs, k, iy, ix):
-        return LocalSinglePhaseForwardOperator(dict(cfg), mat, MatrixGrid(R, sigs), 1e-3, support=LocalSupport(k, iy, ix, len(R), shape), normalized=True,
+        return LocalSinglePhaseForwardOperator(dict(cfg), mat, OrientationSet(R, sigs), 1e-3, support=LocalSupport(k, iy, ix, len(R), shape), normalized=True,
                                                pf_mode="generated", ctx=ctx, queue=q)
     tiles = np.array([2 * 7 + 3, 2 * 7 + 4, 3 * 7 + 3, 3 * 7 + 4])       # tiles of 2 voxels on a (6, 7) scoring image
     cand = Candidates(start[None], np.array([1.0]), [tiles], (6, 7))

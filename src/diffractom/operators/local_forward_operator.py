@@ -37,7 +37,7 @@ import pyopencl as cl
 import pyopencl.array as clarray
 
 from ..utils.arrays import as_host, check_device
-from ..utils.grid import MatrixGrid
+from ..utils.orientations import OrientationSet
 from ..utils.support import fov_support_mask
 from .local_support import LocalSupport, build_patches
 from .pf_generate import CAND_BYTES, NNZ_BYTES
@@ -65,13 +65,7 @@ def _morton(y, x):
 
 def _grid_arrays(grid):
     """(K, 3, 3) rotation matrices and (K,) kernel widths of the grid's active leaves, in the operator's order."""
-    if hasattr(grid, "leaf_arrays"):
-        mats, sigmas = grid.leaf_arrays()
-        return np.asarray(mats, dtype=np.float64), np.asarray(sigmas, dtype=np.float64)
-    nodes = [grid.nodes[i] for i in grid.active_leaf_nodes()]
-    mats = np.stack([n.R.as_matrix() for n in nodes]).astype(np.float64)
-    sigmas = np.array([n.sigma for n in nodes], dtype=np.float64)
-    return mats, sigmas
+    return grid.matrices, grid.sigmas
 
 
 def spatial_moments(k, iy, ix, v, K):
@@ -184,7 +178,7 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
         self._pf_chunk = pf_chunk
         t_patch = time.perf_counter() - t0
 
-        inner = MatrixGrid(mats[self.orientation_index], sigmas[self.orientation_index])
+        inner = OrientationSet(mats[self.orientation_index], sigmas[self.orientation_index])
         if kwargs.get("window_parallax") is not None:            # positions in grid order -> operator order
             wp = dict(kwargs["window_parallax"])
             if wp.get("positions") is None:                      # default: the support's centroid and spread
