@@ -92,7 +92,7 @@ class ApplyMixin:
             data = clarray.empty(self.queue, self.data_shape, dtype=np.float32)
             self.direct_cl(coeffs, data)
             return data
-        from ..optimization.streaming import streamer_for
+        from ...optimization.streaming import streamer_for
         x = as_host(coeffs, self.coeff_shape, "coeffs")
         data = clarray.empty(self.queue, self.data_shape, dtype=np.float32)
         st = streamer_for(self)
@@ -196,7 +196,7 @@ class ApplyMixin:
             coeffs = clarray.empty(self.queue, self.coeff_shape, dtype=np.float32)
             self.adjoint_cl(data, coeffs)
             return coeffs
-        from ..optimization.streaming import streamer_for
+        from ...optimization.streaming import streamer_for
         d = clarray.to_device(self.queue, as_host(data, self.data_shape, "data"))
         out = np.empty(self.coeff_shape, np.float32)
         st = streamer_for(self)
@@ -305,7 +305,9 @@ class ApplyMixin:
             npix = int(pix.size)
             # detector positions the listed pixels can read at each angle (with a margin of 3 bins: a superset of the
             # kernel's taps); the products of the other positions are never read, so they are not computed
-            geo = self.radon.geo_gpu.get().reshape(-1, 4).astype(np.float64)
+            if getattr(self, "_geo_host", None) is None or self._geo_host[0] is not self.radon:
+                self._geo_host = (self.radon, self.radon.geo_gpu.get().reshape(-1, 4).astype(np.float64))
+            geo = self._geo_host[1]
             pxy = np.asarray(pixels, np.int64)
             xs, ys = (pxy % int(self.Nx)).astype(np.float64), (pxy // int(self.Nx)).astype(np.float64)
             t = geo[:, :1] * xs[None] + geo[:, 1:2] * ys[None] + geo[:, 2:3]

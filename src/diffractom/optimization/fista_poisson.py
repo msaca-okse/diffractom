@@ -270,6 +270,17 @@ __kernel void extrapolate(__global float *out, __global const float *a, __global
     }
 }
 
+// y = xn + beta (xn - x), then x = xn: extrapolate + copy_buf in one pass (the same arithmetic)
+__kernel void extrapolate_copy(__global float *y, __global const float *xn, __global float *x, const float beta,
+                               const ulong n)
+{
+    for (size_t i = get_global_id(0); i < n; i += get_global_size(0)) {
+        const float ai = xn[i];
+        y[i] = ai + beta * (ai - x[i]);
+        x[i] = ai;
+    }
+}
+
 __kernel void copy_buf(__global const float *src, __global float *dst, const ulong n)
 {
     for (size_t i = get_global_id(0); i < n; i += get_global_size(0)) dst[i] = src[i];
@@ -369,7 +380,7 @@ class FISTAPoisson:
         self.prg = cl.Program(self.ctx, KERNELS).build()
         self.k = {name: cl.Kernel(self.prg, name) for name in (
             "poisson_value_grad", "times_curvature", "invert_metric", "support_ones", "metric_step", "step_sums",
-            "extrapolate", "copy_buf", "project_support", "weighted_sums", "scale_buf", "support_sum", "accumulate")}
+            "extrapolate", "extrapolate_copy", "copy_buf", "project_support", "weighted_sums", "scale_buf", "support_sum", "accumulate")}
         self.state = None
 
     # ---- small helpers ----
@@ -573,9 +584,8 @@ class FISTAPoisson:
             beta = np.float32((t_mom - 1.0) / t_new)
             t_mom = t_new
             # y = xn + beta (xn - x), A y likewise; then x <- xn
-            self.k["extrapolate"](q, gx, None, y.data, xn.data, x.data, beta, nx)
+            self.k["extrapolate_copy"](q, gx, None, y.data, xn.data, x.data, beta, nx)
             self.k["extrapolate"](q, gd, None, Ay.data, Axn.data, Ax.data, beta, nd)
-            self.k["copy_buf"](q, gx, None, xn.data, x.data, nx)
             Ax, Axn = Axn, Ax
             f_x, F_x = f_n, F_n
             switch = self._mode == 1 and it >= wls_until

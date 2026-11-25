@@ -163,7 +163,7 @@ class GeometryMixin:
     def set_window_parallax(self, windows, sigma, distance, positions=None, covariances=None, lorentz=0.0, gamma=None):
         """Window fractions with sample parallax (see the ``window_parallax`` option). Call before the PF matrix is
         built, or rebuild it afterwards (positions in grid order: the operator's orientations)."""
-        from ..differentiable.absorption import image_direction
+        from ...differentiable.absorption import image_direction
         P, A, K = self.N_peaks, self.N_axes, self.K
         win = np.asarray(windows, np.float64).reshape(P, 2)
         st = np.asarray(self.axis_start_cpu); ch = np.repeat(np.arange(P), np.diff(st))

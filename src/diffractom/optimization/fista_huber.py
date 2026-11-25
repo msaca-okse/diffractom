@@ -317,6 +317,9 @@ class FISTAHuber:
                 of a data point in segment j is multiplied by weights[j], zero weight excludes the
                 segment. Or the data shape (N_Omega, My, N_seg): one weight per data point.
                 A NumPy array or a C-contiguous float32 pyopencl array.
+        diagnostics_interval: the objective (with the regularizer value) and ||x|| are computed (iter_stats "g",
+                "obj", "xnorm"; None in between) and printed every diagnostics_interval iterations and in the first
+                and last: the TV value costs three passes over the coefficients, so pass e.g. 10 for speed.
         returns the solution: the NumPy array (streamed, or copied back from the GPU for operators
                 that cannot stream, e.g. MatrixTomographicOperator) or x0 (on the GPU)
         """
@@ -471,9 +474,12 @@ class FISTAHuber:
 
             t = t_new
 
-            # ---- regularizer diagnostics ----
+            # ---- regularizer diagnostics (the objective and ||x||: only every diagnostics_interval iterations) ----
+            diag = (it + 1) % diagnostics_interval == 0 or it == 0 or it == niter - 1
             gval = 0.0
-            if self.prox_kind in ("l1", "nonneg_l1") and self.lam != 0.0:
+            if not diag:
+                gval = None
+            elif self.prox_kind in ("l1", "nonneg_l1") and self.lam != 0.0:
                 if streamed:
                     gval = self.lam * xabs
                 elif self.fused:
@@ -505,8 +511,8 @@ class FISTAHuber:
 
                 gval = self.lam * float(clarray.sum(tvb["div"]).get())
 
-            obj = fval + gval
-            xnorm = float(np.sqrt(xsq if streamed else clarray.vdot(x, x).get()))
+            obj = fval + gval if diag else None
+            xnorm = float(np.sqrt(xsq if streamed else clarray.vdot(x, x).get())) if diag else None
 
             tv_res = None
             if self.prox_kind == "nonneg_tv":
@@ -528,7 +534,7 @@ class FISTAHuber:
             })
 
             # ---- conditional printing only ----
-            if verbose and ((it + 1) % diagnostics_interval == 0 or it == 0 or it == niter - 1):
+            if verbose and diag:
                 extra = ""
                 if tv_res is not None:
                     extra += f"  tv_res={tv_res:.3e}"
