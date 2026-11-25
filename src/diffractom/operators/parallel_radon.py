@@ -218,20 +218,21 @@ class ParallelRadon:
         return [f"-DFCQ={self.FCQ}", f"-DFSB={self.FSB}", f"-DFAB={self.FAB}", f"-DFVR={self.FVR}",
                 f"-DBCQ={self.BCQ}", f"-DBAB={self.BAB}", f"-DBLMAX={self.BLMAX}"]
 
-    def gather(self, coeffs, img_k, k0, Kb, Kstride):
-        """img_k[p, k] = coeffs[k0 + k, p] for k < Kb (p: flat pixel index), 0 for Kb <= k < Kstride.
+    def gather(self, coeffs, img_k, k0, Kb, Kstride, n_channels=None):
+        """img_k[p, k] = coeffs[k0 + k, p] for k < Kb (p: flat pixel index), 0 for Kb <= k < Kstride (or only up to
+        n_channels rounded up to 32, when given: the channels the projections will use).
 
         coeffs : (Ktot, Ny, Nx), C order: coeffs[k] is an image, pixel p = x + Nx * y.
         """
         Npix = self.Nx * self.Ny
-        gsize = (_round_up(Npix, 32), _round_up(Kstride, 32) // 32 * 8)
+        gsize = (_round_up(Npix, 32), _round_up(Kstride if n_channels is None else n_channels, 32) // 32 * 8)
         self._gather(self.queue, gsize, (32, 8), coeffs.data, img_k.data,
                      np.int32(Npix), np.int32(k0), np.int32(Kb), np.int32(Kstride))
 
-    def scatter(self, img_k, coeffs, k0, Kb, Kstride):
+    def scatter(self, img_k, coeffs, k0, Kb, Kstride, n_channels=None):
         """coeffs[k0 + k, p] = img_k[p, k] for k < Kb (the inverse of gather)."""
         Npix = self.Nx * self.Ny
-        gsize = (_round_up(Npix, 32), _round_up(Kstride, 32) // 32 * 8)
+        gsize = (_round_up(Npix, 32), _round_up(Kstride if n_channels is None else n_channels, 32) // 32 * 8)
         self._scatter(self.queue, gsize, (32, 8), img_k.data, coeffs.data,
                       np.int32(Npix), np.int32(k0), np.int32(Kb), np.int32(Kstride))
 
@@ -280,13 +281,16 @@ class ParallelRadon:
         self.tune_times = times
         return out
 
-    def forward(self, img_k, sino_k, Kstride):
-        """sino_k (R, Ns, Kstride) = forward projection of img_k (Nx*Ny, Kstride)."""
+    def forward(self, img_k, sino_k, Kstride, n_channels=None):
+        """sino_k (R, Ns, Kstride) = forward projection of img_k (Nx*Ny, Kstride): of its first n_channels channels
+        (a multiple of 4; default all), the others are left as they are. Channels are independent: the projections
+        of the computed ones do not depend on n_channels."""
         assert Kstride % 4 == 0, "Kstride must be a multiple of 4"
+        nch = self._n_channels(Kstride, n_channels)
         n_strips = -(-self.Ns // self.bins_per_item)
         tiled, cpl = self.modes["forward"]
         if tiled:
-            for k4, n4 in self._slices(Kstride, cpl):
+            for k4, n4 in self._slices(nch, cpl):
                 gsize = (_round_up(n4, self.FCQ), _round_up(n_strips, self.FSB), self.n_blocks * self.FAB)
                 self._fwd_t(self.queue, gsize, (self.FCQ, self.FSB, self.FAB), img_k.data, sino_k.data,
                             self.geo_gpu.data, self.blocks_gpu.data, np.int32(self.Nx), np.int32(self.Ny),
@@ -294,24 +298,26 @@ class ParallelRadon:
                             np.int32(n4), self.scale, np.int32(self.W),
                             cl.LocalMemory(self.FVR * self.W * self.FCQ * 16), cl.LocalMemory(4 * self.FVR))
             return
-        for k4, n4 in self._slices(Kstride, cpl):
+        for k4, n4 in self._slices(nch, cpl):
             gsize = (_round_up(n4, 32), _round_up(n_strips, 4), self.R)
             self._fwd(self.queue, gsize, (32, 4, 1), img_k.data, sino_k.data, self.geo_gpu.data,
                       np.int32(self.Nx), np.int32(self.Ny), np.int32(self.Ns), np.int32(self.R),
                       np.int32(Kstride // 4), np.int32(k4), np.int32(n4), self.scale)
 
-    def backward(self, sino_k, img_k, Kstride):
-        """img_k (Nx*Ny, Kstride) = backward projection of sino_k (R, Ns, Kstride)."""
+    def backward(self, sino_k, img_k, Kstride, n_channels=None):
+        """img_k (Nx*Ny, Kstride) = backward projection of sino_k (R, Ns, Kstride), of its first n_channels channels
+        (as forward)."""
         assert Kstride % 4 == 0, "Kstride must be a multiple of 4"
+        nch = self._n_channels(Kstride, n_channels)
         tiled, cpl = self.modes["backward"]
         if tiled:
-            for k4, n4 in self._slices(Kstride, cpl):
+            for k4, n4 in self._slices(nch, cpl):
                 gsize = (_round_up(n4, self.BCQ), _round_up(self.Nx, self.BT), _round_up(self.Ny, self.BT))
                 self._bwd_t(self.queue, gsize, (self.BCQ, self.BT, self.BT), sino_k.data, img_k.data,
                             self.geo_gpu.data, np.int32(self.Nx), np.int32(self.Ny), np.int32(self.Ns),
                             np.int32(self.R), np.int32(Kstride // 4), np.int32(k4), np.int32(n4))
             return
-        for k4, n4 in self._slices(Kstride, cpl):
+        for k4, n4 in self._slices(nch, cpl):
             gsize = (_round_up(n4, 32), _round_up(self.Nx, 4), self.Ny)
             self._bwd(self.queue, gsize, (32, 4, 1), sino_k.data, img_k.data, self.geo_gpu.data,
                       np.int32(self.Nx), np.int32(self.Ny), np.int32(self.Ns), np.int32(self.R),
@@ -329,6 +335,14 @@ class ParallelRadon:
         self._bwd_l(self.queue, (_round_up(K4, 32), npix), (32, 1), sino_k.data, out.data, self.geo_gpu.data, pix.data,
                     rows.data, np.int32(n_rows), np.int32(self.Nx), np.int32(self.Ns), np.int32(K4), np.int32(Kb),
                     np.int32(npix))
+
+    @staticmethod
+    def _n_channels(Kstride, n_channels):
+        if n_channels is None:
+            return Kstride
+        if n_channels % 4 or not 0 < n_channels <= Kstride:
+            raise ValueError(f"n_channels must be a positive multiple of 4 up to Kstride = {Kstride}, not {n_channels}")
+        return int(n_channels)
 
     def _slices(self, Kstride, cpl):
         """(first, count) of the channel slices of cpl channels, in float4 units."""

@@ -79,6 +79,14 @@ def batched_gemm_adj_clblast(queue, Y3, B3, X3, R, Mx, Nsub, K, alpha):
 class ApplyMixin:
     """Methods of SinglePhaseForwardOperator (see there for the attributes they use)."""
 
+    def _radon_channels(self, Kb):
+        """The channels the native projector computes for a batch of Kb orientations: Kb rounded up to 4 in the
+        sparse modes (the PF products read only the batch's channels), all K_batch_max with the dense GEMM (which
+        reads every channel)."""
+        if self.pf_mode in ("sparse", "generated"):
+            return -(-int(Kb) // 4) * 4
+        return self.K_batch_max
+
     def direct(self, coeffs):
         """
         The forward operator, allocating its output.
@@ -137,8 +145,9 @@ class ApplyMixin:
             if self.projector == "fft":
                 self._sub_radon[m].forward(src, k_src, Kb, self.coeffs_sino_C, Kmax)  # compact (Rm, My, Kmax)
             else:
-                self.radon.gather(src, self._img_k, k_src, Kb, Kmax)
-                self._sub_radon[m].forward(self._img_k, self.coeffs_sino_C, Kmax)
+                nch = self._radon_channels(Kb)
+                self.radon.gather(src, self._img_k, k_src, Kb, Kmax, nch)
+                self._sub_radon[m].forward(self._img_k, self.coeffs_sino_C, Kmax, nch)
             sb, compact = self._pf_batch_sub(ib, True, m)
             ls, chunk = self._spmm_setup()
             kc = min(Kb, chunk)
@@ -153,8 +162,9 @@ class ApplyMixin:
         if self.projector == "fft":
             self.fradon.forward(src, k_src, Kb, self.coeffs_sino_C, Kmax)
         else:
-            self.radon.gather(src, self._img_k, k_src, Kb, Kmax)
-            self.radon.forward(self._img_k, self.coeffs_sino_C, Kmax)
+            nch = self._radon_channels(Kb)
+            self.radon.gather(src, self._img_k, k_src, Kb, Kmax, nch)
+            self.radon.forward(self._img_k, self.coeffs_sino_C, Kmax, nch)
 
         # 2) PF matrix product, accumulated into data
         if self.pf_mode in ("sparse", "generated"):
@@ -398,8 +408,9 @@ class ApplyMixin:
             if self.projector == "fft":
                 self._sub_radon[m].backward(self.coeffs_sino_C, Kmax, target, k_target, Kb)
             else:
-                self._sub_radon[m].backward(self.coeffs_sino_C, self._img_k, Kmax)
-                self.radon.scatter(self._img_k, target, k_target, Kb, Kmax)
+                nch = self._radon_channels(Kb)
+                self._sub_radon[m].backward(self.coeffs_sino_C, self._img_k, Kmax, nch)
+                self.radon.scatter(self._img_k, target, k_target, Kb, Kmax, nch)
             return
 
         # 1) PF^T product -> coeffs_sino_C (R, My, Kmax)
@@ -435,5 +446,6 @@ class ApplyMixin:
         if self.projector == "fft":
             self.fradon.backward(self.coeffs_sino_C, Kmax, target, k_target, Kb)
         else:
-            self.radon.backward(self.coeffs_sino_C, self._img_k, Kmax)
-            self.radon.scatter(self._img_k, target, k_target, Kb, Kmax)
+            nch = self._radon_channels(Kb)
+            self.radon.backward(self.coeffs_sino_C, self._img_k, Kmax, nch)
+            self.radon.scatter(self._img_k, target, k_target, Kb, Kmax, nch)
