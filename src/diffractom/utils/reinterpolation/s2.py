@@ -5,7 +5,8 @@ import pyopencl.array as clarray
 from dataclasses import dataclass
 
 from .interpolation_kernels import Kernels, build_all_opencl
-from .neighbors import s2_csr
+from .gpu_build import s2_csr_gpu
+from .neighbors import s2_csr, sort_rows
 
 
 def _round_up(n: int, block: int) -> int:
@@ -135,11 +136,13 @@ def build_s2_interpolation_kernel(
     ts: int = 256,
     verbose: int = 0,
     chunk_size: int = 200_000,
+    method: str = "auto",
 ) -> S2InterpolationKernel:
     """The interpolation on S² (axial: p and -p are the same pole) from grid_poles (K, 3) to eval_poles (M, 3):
     G[m, k] = exp(-d^2 / (2 sigma_interp^2)), d = arccos|p_m . q_k| (radians), zero beyond
     min(cutoff_sigma * sigma_interp, pi / 2). Built on the host with a KD-tree (neighbors.s2_csr), stored on the GPU
-    as CSR (rows sorted). ts: the work-group size of interpolate_s2."""
+    as CSR (rows sorted). method: "gpu", "kdtree" or "auto", as build_so3_interpolation_kernel.
+    ts: the work-group size of interpolate_s2."""
     if sigma_interp <= 0:
         raise ValueError("sigma_interp must be positive.")
     if cutoff_sigma <= 0:
@@ -156,7 +159,12 @@ def build_s2_interpolation_kernel(
             raise ValueError(f"{name} contains a zero vector.")
         poles.append(P / n)
     K, M = len(poles[0]), len(poles[1])
-    row_ptr, cols, vals = s2_csr(poles[0], poles[1], float(sigma_interp), float(cutoff_sigma), chunk=chunk_size)
+    from .so3 import _use_kdtree
+    if _use_kdtree(method, K):
+        row_ptr, cols, vals = s2_csr(poles[0], poles[1], float(sigma_interp), float(cutoff_sigma), chunk=chunk_size)
+    else:
+        rp, ci, w, _, _ = s2_csr_gpu(queue, poles[0], poles[1], sigma_interp, cutoff_sigma=cutoff_sigma, ts=ts)
+        row_ptr, cols, vals = sort_rows(rp, ci, w)
     _, kernels = build_all_opencl(queue.context, ts=ts)
     if verbose:
         print(f"S2 interpolation: K = {K}, M = {M}, nnz = {len(cols)} ({len(cols) / max(M, 1):.1f} per pole)")

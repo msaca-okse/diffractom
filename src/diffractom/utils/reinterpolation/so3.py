@@ -8,7 +8,8 @@ import pyopencl.array as clarray
 from scipy.spatial.transform import Rotation
 
 from .interpolation_kernels import Kernels, build_all_opencl
-from .neighbors import so3_csr
+from .gpu_build import so3_csr_gpu
+from .neighbors import KDTREE_MIN_K, so3_csr, sort_rows
 
 def _round_up(n: int, block: int) -> int:
     return ((n + block - 1) // block) * block
@@ -51,12 +52,15 @@ def build_so3_interpolation_kernel(
     ts: int = 256,
     verbose: int = 0,
     chunk_size: int = 20_000,
+    method: str = "auto",
 ) -> SO3InterpolationKernel:
     """The interpolation from the K orientations grid_mats (K, 3, 3) to the M orientations eval_mats (M, 3, 3):
     G[m, k] = exp(-angle^2 / (2 sigma_interp^2)), angle the misorientation of eval m and grid k under the crystal
     symmetry symmetry_ops (Ns, 3, 3), zero beyond cutoff_sigma * sigma_interp. Built on the host with a KD-tree
-    (neighbors.so3_csr; chunk_size evaluation orientations at a time), stored on the GPU as CSR (rows sorted).
-    ts: the work-group size of interpolate_so3."""
+    (neighbors.so3_csr; chunk_size evaluation orientations at a time) or on the GPU, stored on the GPU as CSR (rows sorted).
+    method: "gpu" (every pair tested on the GPU, gpu_build.py; fast up to ~1e5 orientations), "kdtree" (neighbors
+    on the host) or "auto" (the KD-tree above KDTREE_MIN_K grid orientations). Both give the same matrix to float32
+    rounding. ts: the work-group size of interpolate_so3."""
     if sigma_interp <= 0:
         raise ValueError("sigma_interp must be positive.")
     if cutoff_sigma <= 0:
@@ -66,7 +70,12 @@ def build_so3_interpolation_kernel(
     quat = lambda m, name: Rotation.from_matrix(_check_mats(m, name)).as_quat()
     g, e, s = quat(grid_mats, "grid_mats"), quat(eval_mats, "eval_mats"), quat(symmetry_ops, "symmetry_ops")
     K, M = len(g), len(e)
-    row_ptr, cols, vals = so3_csr(g, e, s, float(sigma_interp), float(cutoff_sigma), chunk=chunk_size)
+    if _use_kdtree(method, K):
+        row_ptr, cols, vals = so3_csr(g, e, s, float(sigma_interp), float(cutoff_sigma), chunk=chunk_size)
+    else:
+        rp, ci, w, _, _ = so3_csr_gpu(queue, np.asarray(grid_mats), np.asarray(eval_mats), np.asarray(symmetry_ops),
+                                      sigma_interp, cutoff_sigma=cutoff_sigma, ts=ts)
+        row_ptr, cols, vals = sort_rows(rp, ci, w)
     _, kernels = build_all_opencl(queue.context, ts=ts)
     if verbose:
         print(f"SO(3) interpolation: K = {K}, M = {M}, Ns = {len(s)}, nnz = {len(cols)} "
@@ -77,6 +86,12 @@ def build_so3_interpolation_kernel(
         weights=clarray.to_device(queue, vals if len(vals) else np.zeros(1, np.float32)),
         K=K, M=M, nnz=len(cols), sigma_interp=sigma_interp, cutoff_sigma=cutoff_sigma, kernels=kernels,
         context=queue.context, ts=ts)
+
+
+def _use_kdtree(method, K):
+    if method not in ("auto", "gpu", "kdtree"):
+        raise ValueError(f"method must be 'auto', 'gpu' or 'kdtree', not {method!r}")
+    return method == "kdtree" or (method == "auto" and K > KDTREE_MIN_K)
 
 
 def _check_mats(m, name):

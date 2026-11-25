@@ -1,8 +1,22 @@
-"""The sparse interpolation matrices G (CSR, rows sorted by column) of so3.py and s2.py, built on the host with a
-KD-tree: only pairs within the cutoff are visited (O(M log K) instead of testing all M x K pairs on the GPU), and the
+"""The sparse interpolation matrices G (CSR, rows sorted by column) of so3.py and s2.py for large orientation sets, built
+on the host with a KD-tree: only pairs within the cutoff are visited (O(M log K) instead of testing all M x K pairs on the GPU), and the
 rows are in a fixed order, so the interpolation is reproducible bitwise."""
 import numpy as np
 from scipy.spatial import cKDTree
+
+KDTREE_MIN_K = 100_000   # method="auto": the KD-tree above this many grid orientations (V100: the GPU build of 2e4 x 2e4
+                         # took 0.3 s, the KD-tree 1.4 s; the GPU's cost grows with K, the tree's with log K)
+
+
+def sort_rows(row_ptr, cols, vals):
+    """Device CSR arrays (rows filled in any order) -> host arrays with every row sorted by column."""
+    rp = row_ptr.get().astype(np.int64)
+    n = int(rp[-1])
+    c = cols.get()[:n].astype(np.int64)
+    v = vals.get()[:n]
+    rows = np.repeat(np.arange(len(rp) - 1), np.diff(rp))
+    order = np.lexsort((c, rows))
+    return rp.astype(np.int32), c[order].astype(np.int32), v[order].astype(np.float32)
 
 
 def _quat_mul_inv(a, b):

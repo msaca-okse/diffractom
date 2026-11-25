@@ -153,6 +153,7 @@ def em_scales(queue, components, b, channels=None, ties=None, rows=None, weights
     num = clarray.empty(queue, (J, ns), np.float64)
     den = clarray.empty(queue, (J, ns), np.float64)
     prg = _program(ctx, J)
+    k_partials, k_sums = cl.Kernel(prg, "seg_partials"), cl.Kernel(prg, "block_sums")
     ls = 128
     gs = -(-ns // ls) * ls
     n_blocks = int(max(1, min(R * My, -(-TARGET_ITEMS // ns))))   # enough work items to fill the GPU
@@ -163,11 +164,11 @@ def em_scales(queue, components, b, channels=None, ties=None, rows=None, weights
     dens = None
     for it in range(int(niter)):
         a_seg = clarray.to_device(queue, np.ascontiguousarray(a[:, ch], np.float32))
-        prg.seg_partials(queue, (gs, n_blocks), (ls, 1), G.data, bd.data, w.data, np.uint64(pw), g.data,
+        k_partials(queue, (gs, n_blocks), (ls, 1), G.data, bd.data, w.data, np.uint64(pw), g.data,
                          np.uint64(pg), bg.data, np.uint64(pbg), rows_d.data, np.int64(R), np.int64(My), np.int64(ns),
                          a_seg.data, np.float32(eps_counts), np.int32(dens is None), np.int64(n_blocks), pnum.data,
                          pden.data)
-        prg.block_sums(queue, (gs, J), (ls, 1), pnum.data, pden.data, np.int64(n_blocks), np.int64(ns),
+        k_sums(queue, (gs, J), (ls, 1), pnum.data, pden.data, np.int64(n_blocks), np.int64(ns),
                        np.int32(dens is None), num.data, den.data)
         nseg = num.get()
         if dens is None:
