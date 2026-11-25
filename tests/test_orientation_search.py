@@ -5,12 +5,8 @@ import pytest
 
 
 def _context():
-    cl = pytest.importorskip("pyopencl")
-    try:
-        ctx = cl.create_some_context(interactive=False)
-    except Exception:
-        pytest.skip("no OpenCL device")
-    return ctx, cl.CommandQueue(ctx)
+    from conftest import cl_context
+    return cl_context()
 
 
 CFG = {"Nx": 14, "Ny": 12, "My": 17, "N_Omega": 16, "angle_range": [0, 360], "cor_offset": 0.7, "N_eta": 24,

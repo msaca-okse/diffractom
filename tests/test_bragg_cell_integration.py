@@ -29,8 +29,8 @@ def fcc_table(a=3.6):
 
 @pytest.fixture(scope="module")
 def cl_env():
-    ctx = cl.create_some_context(interactive=False)
-    return ctx, cl.CommandQueue(ctx)
+    from conftest import cl_context
+    return cl_context()
 
 
 @pytest.mark.parametrize("partner", [None, Rotation.from_euler("z", 180, degrees=True)])

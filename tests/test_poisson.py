@@ -62,14 +62,11 @@ class _HostOperator:
 
 
 def _context():
-    cl = pytest.importorskip("pyopencl")
-    try:
-        ctx = cl.create_some_context(interactive=False)
-    except Exception:  # no OpenCL device
-        pytest.skip("no OpenCL device")
+    from conftest import cl_context
+    ctx, queue = cl_context()
     if "cl_khr_fp64" not in ctx.devices[0].extensions:
         pytest.skip("the device has no double precision")
-    return ctx, cl.CommandQueue(ctx)
+    return ctx, queue
 
 
 def _problem(seed=0):
