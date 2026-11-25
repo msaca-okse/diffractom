@@ -159,11 +159,14 @@ passed; select the device with the `PYOPENCL_CTX` environment variable.
 
 | Module | Contents |
 |--------|----------|
-| `single_phase_forward_operator.py` | `SinglePhaseForwardOperator`, `estimate_L_power` (rings from `crystallography.intensity.group_reflections_into_rings`). |
+| `single_phase_forward_operator.py`, `single_phase/` | `SinglePhaseForwardOperator`: the class and its parts (geometry, PF matrix, omega subsets, products). |
+| `local_forward_operator.py`, `local_support.py` | `LocalSinglePhaseForwardOperator` and `LocalSupport` (the local basis). |
+| `sum_operator.py` | `SumOperator`: several phases predicting the same data. |
+| `power.py` | `estimate_L_power`. |
 | `matrix_tomographic_operator.py` | `MatrixTomographicOperator`. |
 | `bragg_edge_tomographic_operator.py` | `BraggEdgeTomographicOperator`, `build_bragg_matrix_cpu`, `build_bragg_matrix_gpu`, `build_bragg_matrix_quadrature`. |
 | `parallel_radon.py` | `ParallelRadon`, the parallel-beam Radon transform vectorised over orientations. |
-| `create_pfo_matrix.py`, `pf_kernels.py`, `*.cl` | OpenCL programs for pole-figure matrix evaluation, batched GEMM and sparse products. |
+| `pf_eval.py`, `pf_kernels.py`, `pf_generate.py`, `*.cl` | OpenCL programs for pole-figure matrix evaluation, batched GEMM and sparse products. |
 
 ### `SinglePhaseForwardOperator(cfg, material, grid, max_gb, ...)`
 
@@ -205,21 +208,35 @@ operator raises an error that asks for a lower `max_gb` otherwise.
 
 ### `MatrixTomographicOperator(B, angles, N_Omega, My, Nx, Ny, K, N_seg, ...)`
 
-Computes `b = B @ P(x)`, where P is the parallel-beam projection and `B` is a
-user-supplied matrix of shape `(N_Omega, K, N_seg)`. It also has an
-`estimate_L_power` method.
+Computes `b = B @ P(x)`, where P is the parallel-beam projection (diffractom's
+`ParallelRadon`, `radon_kernel` `"trapezoid"` or `"hat"`) and `B` is a
+user-supplied matrix of shape `(N_Omega, K, N_seg)`. `angles` are in radians;
+the default angle weights are half the gap to the neighboring angles (gratopy's
+rule, `gap_angle_weights`).
 
-### `BraggEdgeTomographicOperator(material, grid, beam_angles, lam, ...)`
+### `BraggEdgeTomographicOperator(material, grid, beam_angles_deg, wavelengths_A, ...)`
 
 A `MatrixTomographicOperator` for time-of-flight neutron Bragg-edge imaging.
-It builds `B` from a material with neutron sites, the orientation grid, the
-beam angles (degrees) and the wavelength grid `lam` (Å). The instrument pulse
-shape is set by `pulse_tail_fn`, e.g. `diffractom.utils.instrument.raden_pulse_tail`.
+It builds `B` (`bragg_edge_matrix`) from a material with neutron sites, an
+`OrientationSet`, the beam angles (degrees) and the wavelength grid (Å). The
+instrument pulse shape is set by `pulse_tail_fn`, e.g.
+`diffractom.utils.instrument.raden_pulse_tail`, the peak shape by `profile`
+(`"legacy"` or `"emg"`).
 
-### `estimate_L_power(op, niter=20, seed=0, eps=1e-30, verbose=1)`
+### `SumOperator(operators)`
 
-Estimates the Lipschitz constant ‖AᵀA‖ with a power iteration. The solvers
-need an upper bound, so pass a margin, e.g. `L=1.1 * estimate_L_power(op)`.
+The multi-phase model: `A x = sum_i A_i x_i` for operators with the same data
+shape (one `SinglePhaseForwardOperator` or `LocalSinglePhaseForwardOperator`
+per phase, with `rings` for windows the phases share). The coefficients are
+flat, the phases one after the other (`split` and `join` convert); the Poisson
+solvers and `FISTAHuber` run on it with all arrays on the GPU, including omega
+subsets (SPDHG, OSEM) and, for local-basis phases, TV.
+
+### `estimate_L_power(op, niter=20, seed=0, eps=1e-30, verbose=0)`
+
+Estimates the Lipschitz constant ‖AᵀA‖ with a power iteration, for any
+operator (`operators/power.py`). The solvers need an upper bound, so pass a
+margin, e.g. `L=1.1 * estimate_L_power(op)`.
 
 ## `optimization`
 

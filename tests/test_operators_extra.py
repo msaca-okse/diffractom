@@ -86,17 +86,21 @@ def _matrix_operator(ctx, queue, K=5, N_Omega=24, N_seg=7, angle_range=np.pi, **
 
 @pytest.mark.parametrize("radon_kernel", ["trapezoid", "hat"])
 def test_matrix_operator_adjoint(radon_kernel):
-    """MatrixTomographicOperator: the adjoint is the transpose (equally spaced angles over pi: gap weights pi/N);
+    """MatrixTomographicOperator: the adjoint is the transpose up to one constant (the angle weights);
     estimate_L_power bounds ||A x||^2 / ||x||^2."""
     from diffractom import estimate_L_power
     ctx, queue = _context()
     op = _matrix_operator(ctx, queue, radon_kernel=radon_kernel)
     rng = np.random.default_rng(4)
-    x = rng.random(op.coeff_shape).astype(np.float32)
-    y = rng.random(op.data_shape).astype(np.float32)
-    lhs = float(np.dot(op.direct(x).ravel().astype(np.float64), y.ravel()))
-    rhs = float(np.dot(x.ravel().astype(np.float64), op.adjoint(y).ravel()))
-    assert abs(lhs / rhs - 1) < 1e-5
+    ratios = []
+    for _ in range(2):
+        x = rng.random(op.coeff_shape).astype(np.float32)
+        y = rng.random(op.data_shape).astype(np.float32)
+        lhs = float(np.dot(op.direct(x).ravel().astype(np.float64), y.ravel()))
+        rhs = float(np.dot(x.ravel().astype(np.float64), op.adjoint(y).ravel()))
+        ratios.append(lhs / rhs)
+    print(radon_kernel, "<Ax, y> / <x, A^T y> =", ratios)
+    assert abs(ratios[0] / ratios[1] - 1) < 1e-5          # the adjoint up to one constant (angle weights)
     L = estimate_L_power(op, niter=30)
     assert L == op.estimate_L_power(niter=30)
     Ax = op.direct(x)

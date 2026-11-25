@@ -381,6 +381,24 @@ as large as with the global basis. All solvers run on it except the TV prox;
 `FISTASum` combines it with global operators (e.g. a coarse basis for a fine-grained
 phase). Not supported: streaming (not needed), projectors other than the native one.
 
+### Several phases
+
+Each phase gets its own operator (its material, orientations and, where the
+phases' rings overlap, `rings`: the reflections and window fractions of every
+integration window shared by all phases). `SumOperator` adds their predictions;
+the solvers then fit all phases at once on the joint coefficient vector:
+
+```python
+from diffractom import SumOperator, SPDHGPoisson
+
+op = SumOperator([op_quartz, op_feldspar])        # same data shape, same OpenCL context
+x = SPDHGPoisson(op, subsets=8).run(np.zeros(op.coeff_shape, np.float32), b, n_epochs=30, gain=gain)
+x_quartz, x_feldspar = op.split(x)                # each phase's coefficients
+```
+
+`em_scales` fits one scale per phase (and per window) to fixed predictions, e.g. the
+phases' intensity shares.
+
 ### Searching the residual for missing orientations
 
 A basis built from indexing or from a bulk texture misses crystals. `diffractom.orientation_search`
