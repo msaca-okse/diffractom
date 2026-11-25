@@ -12,7 +12,8 @@ Poisson problem, and EM solves it with a closed-form update (Poisson deviance as
 
 Components can share their scales (ties: components with the same label get one common factor per channel, their
 ratios fixed, e.g. window scales shared by all phases). The sums are per segment on the GPU (one work item per
-segment, looping over the rows and translations), then per channel on the host.
+segment and block of lines (rows and translations), the blocks summed per segment in double), then per channel on
+the host.
 
 Uses in the rock fits (DanMAX 2026): one scale per phase (the phases' intensity shares), one scale per q window shared
 by all phases (window scales: intensity model and integration errors), one per phase and window (per-mineral window
@@ -26,44 +27,69 @@ import pyopencl.array as clarray
 
 _SRC = r"""
 #define PER(a, p, i) ((p) ? (a)[(i) % (p)] : 0.0f)
-__kernel void seg_sums(__global const float *G, __global const float *b, __global const float *w, const ulong pw,
-                       __global const float *g, const ulong pg, __global const float *bg, const ulong pbg,
-                       __global const long *rows, const long R, const long My, const long ns,
-                       __global const float *a, const float eps, const int with_den,
-                       __global double *num, __global double *den)
+// Partial sums of one segment s over one block of lines (r, y): work item (s, block). Within a block the sums are
+// float, across blocks double (block_sums). G: (NJ, R, My, ns) the components on the selected rows; a: (NJ, ns).
+__kernel void seg_partials(__global const float *G, __global const float *b, __global const float *w, const ulong pw,
+                           __global const float *g, const ulong pg, __global const float *bg, const ulong pbg,
+                           __global const long *rows, const long R, const long My, const long ns,
+                           __global const float *a, const float eps, const int with_den, const long n_blocks,
+                           __global float *pnum, __global float *pden)
 {
-    // one work item per segment s; G: (NJ, R, My, ns) the components on the selected rows; a: (NJ, ns)
     const long s = get_global_id(0);
-    if (s >= ns) return;
-    double nu[NJ], de[NJ];
-    float aj[NJ];
-    for (int j = 0; j < NJ; ++j) { nu[j] = 0.0; de[j] = 0.0; aj[j] = a[j * ns + s]; }
-    const long stride = R * My * ns;
-    for (long r = 0; r < R; ++r) {
-        for (long y = 0; y < My; ++y) {
-            const long loc = (r * My + y) * ns + s;
-            const long full = (rows[r] * My + y) * ns + s;
-            const float wi = PER(w, pw, full);
-            if (wi == 0.0f) continue;
-            const float gi = PER(g, pg, full);
-            float p = 0.0f;
-            for (int j = 0; j < NJ; ++j) p += aj[j] * G[j * stride + loc];
-            const float mu = fmax(p, 0.0f) + PER(bg, pbg, full) + eps * gi;
-            const double f = (double)(wi / gi);
-            const double rat = f * b[full] / mu;
-            for (int j = 0; j < NJ; ++j) {
-                const double pj = G[j * stride + loc];
-                nu[j] += pj * rat;
-                de[j] += pj * f;
-            }
+    const long blk = get_global_id(1);
+    if (s >= ns || blk >= n_blocks) return;
+    const long lines = R * My;
+    const long l0 = blk * lines / n_blocks, l1 = (blk + 1) * lines / n_blocks;
+    float nu[NJ], de[NJ], aj[NJ];
+    for (int j = 0; j < NJ; ++j) { nu[j] = 0.0f; de[j] = 0.0f; aj[j] = a[j * ns + s]; }
+    const long stride = lines * ns;
+    for (long l = l0; l < l1; ++l) {
+        const long r = l / My, y = l - r * My;
+        const long loc = l * ns + s;
+        const long full = (rows[r] * My + y) * ns + s;
+        const float wi = PER(w, pw, full);
+        if (wi == 0.0f) continue;
+        const float gi = PER(g, pg, full);
+        float p = 0.0f;
+        for (int j = 0; j < NJ; ++j) p += aj[j] * G[j * stride + loc];
+        const float mu = fmax(p, 0.0f) + PER(bg, pbg, full) + eps * gi;
+        const float f = wi / gi;
+        const float rat = f * b[full] / mu;
+        for (int j = 0; j < NJ; ++j) {
+            const float pj = G[j * stride + loc];
+            nu[j] += pj * rat;
+            de[j] += pj * f;
         }
     }
     for (int j = 0; j < NJ; ++j) {
-        num[j * ns + s] = nu[j];
-        if (with_den) den[j * ns + s] = de[j];
+        pnum[(j * n_blocks + blk) * ns + s] = nu[j];
+        if (with_den) pden[(j * n_blocks + blk) * ns + s] = de[j];
     }
 }
+
+// The per-segment sums over the blocks, in block order (double): work item (s, j).
+__kernel void block_sums(__global const float *pnum, __global const float *pden, const long n_blocks, const long ns,
+                         const int with_den, __global double *num, __global double *den)
+{
+    const long s = get_global_id(0), j = get_global_id(1);
+    if (s >= ns) return;
+    double nu = 0.0, de = 0.0;
+    for (long k = 0; k < n_blocks; ++k) {
+        nu += pnum[(j * n_blocks + k) * ns + s];
+        if (with_den) de += pden[(j * n_blocks + k) * ns + s];
+    }
+    num[j * ns + s] = nu;
+    if (with_den) den[j * ns + s] = de;
+}
 """
+
+
+TARGET_ITEMS = 1 << 17   # work items of seg_partials (segments x blocks of lines)
+
+
+def _program(ctx, J):
+    """The kernels for J components (PyOpenCL caches the binary)."""
+    return cl.Program(ctx, _SRC).build(options=[f"-DNJ={J}"])
 
 
 def _periodic_dev(queue, a, dshape, name, fill):
@@ -126,17 +152,23 @@ def em_scales(queue, components, b, channels=None, ties=None, rows=None, weights
     rows_d = clarray.to_device(queue, ridx)
     num = clarray.empty(queue, (J, ns), np.float64)
     den = clarray.empty(queue, (J, ns), np.float64)
-    seg_sums = cl.Program(ctx, _SRC).build(options=[f"-DNJ={J}"]).seg_sums
+    prg = _program(ctx, J)
     ls = 128
     gs = -(-ns // ls) * ls
+    n_blocks = int(max(1, min(R * My, -(-TARGET_ITEMS // ns))))   # enough work items to fill the GPU
+    pnum = clarray.empty(queue, (J, n_blocks, ns), np.float32)
+    pden = clarray.empty(queue, (J, n_blocks, ns), np.float32)
 
     a = np.ones((J, C)) if a0 is None else np.array(a0, np.float64).reshape(J, C)
     dens = None
     for it in range(int(niter)):
         a_seg = clarray.to_device(queue, np.ascontiguousarray(a[:, ch], np.float32))
-        seg_sums(queue, (gs,), (ls,), G.data, bd.data, w.data, np.uint64(pw), g.data, np.uint64(pg), bg.data,
-                     np.uint64(pbg), rows_d.data, np.int64(R), np.int64(My), np.int64(ns), a_seg.data,
-                     np.float32(eps_counts), np.int32(dens is None), num.data, den.data)
+        prg.seg_partials(queue, (gs, n_blocks), (ls, 1), G.data, bd.data, w.data, np.uint64(pw), g.data,
+                         np.uint64(pg), bg.data, np.uint64(pbg), rows_d.data, np.int64(R), np.int64(My), np.int64(ns),
+                         a_seg.data, np.float32(eps_counts), np.int32(dens is None), np.int64(n_blocks), pnum.data,
+                         pden.data)
+        prg.block_sums(queue, (gs, J), (ls, 1), pnum.data, pden.data, np.int64(n_blocks), np.int64(ns),
+                       np.int32(dens is None), num.data, den.data)
         nseg = num.get()
         if dens is None:
             dseg = den.get()
@@ -160,6 +192,6 @@ def em_scales(queue, components, b, channels=None, ties=None, rows=None, weights
             print(f"em_scales iteration {it + 1}: max relative change {change:.3g}", flush=True)
         if tol is not None and change <= tol:
             break
-    for arr in (G, num, den, rows_d, dummy):
+    for arr in (G, num, den, pnum, pden, rows_d, dummy):
         arr.base_data.release()
     return a

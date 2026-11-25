@@ -177,3 +177,27 @@ def test_orientation_refiner_recovers_orientations():
     print("misorientation median", np.median(m0[used]), "->", np.median(m1[used]), "f", f0, "->", ref.history[-1]["f_fit"])
     assert ref.history[-1]["f_fit"] < f0
     assert np.median(m1[used]) < 0.5 * np.median(m0[used])
+
+
+def test_em_scales_matches_host_update():
+    """One EM step of em_scales (GPU block sums) equals the update computed on the host in float64."""
+    from diffractom import em_scales
+    ctx, queue = _context()
+    rng = np.random.default_rng(11)
+    shape = (13, 9, 24)
+    P = [rng.random(shape).astype(np.float32) for _ in range(3)]
+    b = rng.poisson(5 * (P[0] + 0.5 * P[1] + 2 * P[2])).astype(np.float32)
+    ch = np.arange(shape[2]) % 4
+    w = rng.random(shape[2]).astype(np.float32)
+    rows = np.arange(shape[0]) % 3 != 1
+    a0 = rng.uniform(0.5, 1.5, (3, 4))
+    a = em_scales(queue, P, b, channels=ch, a0=a0, weights=w, rows=rows, niter=1, eps_counts=1e-3)
+    Pd = np.stack(P).astype(np.float64)[:, rows]
+    mu = np.maximum(np.einsum("js,jrys->rys", a0[:, ch], Pd), 0) + 1e-3
+    ratio = (w * b[rows] / mu)
+    ref = np.empty_like(a0)
+    for j in range(3):
+        nu = np.bincount(ch, weights=(Pd[j] * ratio).sum(axis=(0, 1)), minlength=4)
+        de = np.bincount(ch, weights=(Pd[j] * w).sum(axis=(0, 1)), minlength=4)
+        ref[j] = a0[j] * nu / de
+    np.testing.assert_allclose(a, ref, rtol=2e-5)
