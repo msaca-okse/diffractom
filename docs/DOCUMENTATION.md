@@ -27,8 +27,8 @@ The top-level package exports (`diffractom.__all__`) `Material`, `IntensityModel
 `fov_support_mask`, `pyfai_gain`, `gain_from_pairs`, `SinglePhaseForwardOperator`,
 `LocalSinglePhaseForwardOperator`, `LocalSupport`, `QuadratureRule`, `estimate_L_power`, `MatrixTomographicOperator`, `BraggEdgeTomographicOperator`, `bragg_edge_matrix`,
 the solvers `SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`, `OSEMPoisson`, `FISTAHuber`, `FISTAL2`, `FISTASum`,
-`em_scales`, `OrientationTree`, `estimate_L_sum`, `estimate_L_power_streamed` and the reinterpolation functions (`build_interpolation_kernelSO3`, `interpolateSO3`,
-`build_interpolation_kernelS2`, `interpolateS2`, `project_rotations_to_s2`).
+`em_scales`, `OrientationTree`, `estimate_L_sum`, `estimate_L_power_streamed` and the reinterpolation functions (`build_so3_interpolation_kernel`, `interpolate_so3`,
+`build_s2_interpolation_kernel`, `interpolate_s2`, `project_rotations_to_s2`).
 
 ## Array conventions
 
@@ -77,12 +77,15 @@ older `j_direction_0` entry, for instance, is ignored).
 
 | Module | Contents |
 |--------|----------|
-| `material.py` | `Material`: lattice, space group, reflections, reciprocal-lattice vectors and point-group operators. |
+| `material.py` | `Material`: a phase (cell, symmetry, atoms or neutron sites) and its reflection families. |
 | `cif_parser.py` | `parse_cif(path)`, a pure-Python CIF parser used by `Material.from_cif`. |
 | `form_factors.py` | X-ray atomic form factors (Cromer-Mann): `form_factor`, `form_factor_array`. |
 | `space_group_centering.py` | Space-group number/symbol table (`resolve_space_group`) and the integral (centering) reflection conditions. |
-| `lattice.py` | Direct lattice matrices for the crystal systems (`cubic`, `tetragonal`, `orthorhombic`, `hexagonal`, `trigonal_rhombohedral`, `monoclinic`, `triclinic`) and `reciprocal_lattice(A)` = 2π (A⁻¹)ᵀ. |
-| `point_groups.py` | Proper point groups as tuples of `scipy.spatial.transform.Rotation`: `trivial`, `cyclic_2`, `cyclic_3`, `cyclic_4`, `cyclic_6`, `orthorhombic`, `trigonal`, `tetragonal`, `hexagonal`, `tetrahedral`, `cubic` (= `octahedral`). |
+| `cell.py` | `lattice_matrix(a, b, c, alpha, beta, gamma)` (columns = lattice vectors, ImageD11's frame), `reciprocal_lattice(A)` = 2π (A⁻¹)ᵀ, crystal systems from space groups or the metric. |
+| `symmetry.py` | Space-group operations on Miller indices (`hkl_operations`, `equivalent_hkls`) and as Cartesian Laue rotations (`laue_rotations_cartesian`). |
+| `scattering.py` | `xray_structure_factor` (form factors, Debye-Waller, anomalous dispersion) and `neutron_sf_squared`. |
+| `intensity.py` | `IntensityModel`, `reflection_intensities`, `ring_intensities`, `ring_scale_factors`, `group_reflections_into_rings`. |
+| `point_groups.py` | Proper point groups as tuples of `scipy.spatial.transform.Rotation`: `trivial`, `cyclic_2`, `cyclic_3`, `cyclic_4`, `cyclic_6`, `orthorhombic`, `trigonal`, `tetragonal`, `hexagonal`, `tetrahedral`, `cubic` (= `octahedral`); `for_crystal_system(name)` and `matrices(name)`. |
 
 ### `Material`
 
@@ -93,38 +96,46 @@ Factory methods (all keyword arguments after the first):
 mat = Material.from_cif("Al.cif", wavelength_A=0.35,
                         min_two_theta=np.deg2rad(2), max_two_theta=np.deg2rad(15))
 
-# From lattice parameters: no atomic basis, intensities 1 scaled by multiplicity
+# From lattice parameters: no atomic basis (no structure factors)
 mat = Material.from_lattice_parameters(a=4.05, space_group_number=225, wavelength_A=0.35,
                                        hkl_list=[(1, 1, 1), (2, 0, 0), (2, 2, 0)])
 
 # From a lattice matrix and a crystal system
 mat = Material.from_lattice_parameters(lattice_matrix=A, lattice_matrix_kind="direct",
-                                       symmetry_group="cubic", wavelength_A=0.35, hkl_list=hkls)
+                                       crystal_system="cubic", wavelength_A=0.35, hkl_list=hkls)
 
 # From neutron scattering sites (for Bragg-edge imaging)
 mat = Material.from_neutron_sites(sites, a=3.596, space_group_number=225)
 ```
 
-- **Radiation:** give either `wavelength_A` (Å) or `energy_kev` (keV).
+- **Radiation:** give either `wavelength_A` (Å) or `energy_keV` (keV).
 - **Reflections:** select them with `hkl_list`, a 2θ range
   (`min_two_theta` and `max_two_theta`, in radians) or a q range (`q_min`, `q_max`,
   in Å⁻¹, q = 2π/d).
-- **Space group:** `space_group_number` or `symbol` sets it. Reflections
+- **Space group:** `space_group_number` or `space_group_symbol` sets it. Reflections
   forbidden by the lattice centering are then removed (`filter_extinct`).
   Glide and screw extinctions are not applied, and R-centred groups assume
   hexagonal axes.
 
-Reflections are stored in the structured array `mat.reflections` with fields
-`hkl`, `multiplicity`, `d_spacing`, `two_theta` (radians) and `intensity`.
-Accessors: `hkls()`, `multiplicities()`, `two_theta()`, `d_spacings()`,
-`intensities()`, `reflection(i)` and `summary()`. `filter_by_intensity` and
-`filter_by_two_theta` remove reflections in place.
+Reflections are stored in the structured array `mat.reflections`, one row per
+family, with fields `hkl`, `multiplicity`, `d_spacing`, `two_theta` (radians)
+and `sf_squared` (|F|² of one reflection, NaN without atoms). Accessors:
+`hkls()`, `multiplicities()`, `two_theta()`, `d_spacings()`; `filter_extinct`
+and `filter_by_two_theta` remove reflections in place. Ring intensities
+(m |F|² with the Lorentz factor) are in `crystallography.intensity`.
 
-`compute_reflections` also computes the reciprocal-lattice vectors
-(`compute_h_vectors`) and the point-group operators (`attach_point_group`),
-which the operators read. The point group follows the crystal system:
+The cell is in `mat.direct_lattice` (columns = lattice vectors, ImageD11's
+crystal frame) and `mat.reciprocal_lattice` (with 2π); the atoms in
+`basis_frac`, `elements`, `occupancies`, `uiso`; the space-group operations in
+`sym_ops` and their Laue rotations in `laue_rotations`. `structure_factors(hkl)`
+gives X-ray F, `neutron_sf_squared(hkl)` neutron |F|² and
+`neutron_bragg_table(lam_min, lam_max)` the input of the Bragg-edge operator.
+
+`compute_reflections` also sets the arrays the operators read: `h_vecs`
+(B h), `h_vecs_normed` and `point_group_matrices` (the Laue rotations of the
+space group if known, otherwise the point group of the crystal system:
 triclinic → `trivial`, monoclinic → `cyclic_2`, orthorhombic, trigonal,
-tetragonal, hexagonal and cubic → the group of the same name. Note that
+tetragonal, hexagonal and cubic → the group of the same name). Note that
 `cyclic_2` rotates about z, while the conventional monoclinic unique axis is b.
 
 ## `operators`
@@ -332,10 +343,10 @@ grid = OrientationSet(R_mats, sigmas)    # matrices as given, one sigma or one p
 
 ### Reinterpolation
 
-`build_interpolation_kernelSO3(queue, grid_mats, eval_mats, symmetry_ops, sigma_interp)`
+`build_so3_interpolation_kernel(queue, grid_mats, eval_mats, symmetry_ops, sigma_interp)`
 builds a sparse GPU kernel that evaluates coefficients given on `grid_mats` at
-the orientations `eval_mats`. `interpolateSO3(out, coeffs, kernel, queue)`
-applies it. `build_interpolation_kernelS2` and `interpolateS2` do the same for
+the orientations `eval_mats`. `interpolate_so3(out, coeffs, kernel, queue)`
+applies it. `build_s2_interpolation_kernel` and `interpolate_s2` do the same for
 values on the sphere, and `project_rotations_to_s2(rotations, direction)` maps
 orientations to poles.
 

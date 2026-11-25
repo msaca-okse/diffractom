@@ -16,7 +16,7 @@ def _round_up(n: int, block: int) -> int:
     return ((n + block - 1) // block) * block
 
 @dataclass
-class SparseInterpolationKernelSO3:
+class SO3InterpolationKernel:
     """
     GPU-resident sparse interpolation kernel.
 
@@ -61,7 +61,7 @@ def _matrices_to_quaternions(
         quaternions,
         dtype=np.float32,
     )
-def build_interpolation_kernelSO3(
+def build_so3_interpolation_kernel(
     queue: cl.CommandQueue,
     grid_mats: np.ndarray,
     eval_mats: np.ndarray,
@@ -72,7 +72,7 @@ def build_interpolation_kernelSO3(
     verbose: int = 0,
     chunk_size: int = 250_000,
     pair_chunk_size: int = 5_000_000,
-) -> SparseInterpolationKernelSO3:
+) -> SO3InterpolationKernel:
 
     if sigma_interp <= 0:
         raise ValueError("sigma_interp must be positive.")
@@ -528,7 +528,7 @@ def build_interpolation_kernelSO3(
         print("Interpolation kernel ready")
         print("=" * 70)
 
-    return SparseInterpolationKernelSO3(
+    return SO3InterpolationKernel(
         row_ptr=row_ptr,
         col_indices=col_indices,
         weights=weights,
@@ -542,10 +542,10 @@ def build_interpolation_kernelSO3(
         ts=ts,
     )
 
-def interpolateSO3(
+def interpolate_so3(
     coeffs_interp: clarray.Array,
     coeffs: clarray.Array,
-    interpolation_kernel: SparseInterpolationKernelSO3,
+    interpolation_kernel: SO3InterpolationKernel,
     queue: cl.CommandQueue,
 ) -> None:
     """
@@ -573,7 +573,7 @@ def interpolateSO3(
             (Nz, Nx, Ny, K)
 
     interpolation_kernel
-        SparseInterpolationKernelSO3 returned by
+        SO3InterpolationKernel returned by
         build_interpolation_kernel().
 
     queue

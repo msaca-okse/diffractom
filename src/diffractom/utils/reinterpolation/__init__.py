@@ -1,33 +1,13 @@
-from .interpolation_kernels import (
-    Kernels,
-    bind_kernels,
-    build_all_opencl,
-    build_interpolation_program,
-)
-
-from .reinterpolationSO3 import (
-    SparseInterpolationKernelSO3,
-    build_interpolation_kernelSO3,
-    interpolateSO3,
-)
-
-from .reinterpolationS2 import (
-    SparseInterpolationKernelS2,
-    build_interpolation_kernelS2,
-    interpolateS2,
-    project_rotations_to_s2,
-)
+"""Interpolation of coefficients between orientation sets (SO(3)) and of values on the sphere (S²), on the GPU."""
+from .so3 import SO3InterpolationKernel, build_so3_interpolation_kernel, interpolate_so3
+from .s2 import S2InterpolationKernel, build_s2_interpolation_kernel, interpolate_s2, project_rotations_to_s2
 
 __all__ = [
-    "Kernels",
-    "bind_kernels",
-    "build_all_opencl",
-    "build_interpolation_program",
-    "SparseInterpolationKernelSO3",
-    "build_interpolation_kernelSO3",
-    "interpolateSO3",
-    "SparseInterpolationKernelS2",
-    "build_interpolation_kernelS2",
-    "interpolateS2",
+    "SO3InterpolationKernel",
+    "build_so3_interpolation_kernel",
+    "interpolate_so3",
+    "S2InterpolationKernel",
+    "build_s2_interpolation_kernel",
+    "interpolate_s2",
     "project_rotations_to_s2",
 ]

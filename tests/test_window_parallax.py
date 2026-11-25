@@ -80,7 +80,7 @@ def test_local_operator_default_positions_are_the_support_centroids():
     from diffractom import LocalSinglePhaseForwardOperator, LocalSupport
     from diffractom.operators.local_forward_operator import spatial_moments
     g = _grid()
-    K = len(g.leaf_arrays()[0])
+    K = len(g.matrices)
     rng = np.random.default_rng(3)
     k = np.repeat(np.arange(K), 6); iy = rng.integers(2, 10, len(k)); ix = rng.integers(2, 12, len(k))
     key = np.unique(np.stack([k, iy, ix], 1), axis=0)

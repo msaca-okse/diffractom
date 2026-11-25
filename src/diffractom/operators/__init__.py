@@ -1,6 +1,7 @@
 """Forward and adjoint operators for pole-figure texture tomography."""
 
-from .single_phase_forward_operator import SinglePhaseForwardOperator, estimate_L_power
+from .single_phase_forward_operator import SinglePhaseForwardOperator
+from .power import estimate_L_power
 from .local_forward_operator import LocalSinglePhaseForwardOperator
 from .local_support import LocalSupport
 from .quadrature import QuadratureRule

@@ -16,7 +16,7 @@ def _context():
 
 def _operator(ctx, queue, pf_mode="sparse", quadrature="auto", kernel="trapezoid"):
     from diffractom import OrientationSet, Material, SinglePhaseForwardOperator
-    mat = Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, symmetry_group="cubic",
+    mat = Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, crystal_system="cubic",
                                            wavelength_A=0.35, hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))
     cfg = {"Nx": 14, "Ny": 12, "My": 17, "N_Omega": 16, "angle_range": [0, 360], "cor_offset": 0.7, "N_eta": 24,
            "eta_angle_range": [0, 360], "energy": 12.398 / 0.35, "k_direction_0": [0, 0, 1], "p_direction_0": [1, 0, 0],
@@ -141,7 +141,7 @@ def test_absorption_reference():
     from diffractom.differentiable.absorption import AbsorptionReference
     from diffractom.differentiable.reference import ReferenceModel, perturb
     ctx, queue = _context()
-    mat = Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, symmetry_group="cubic",
+    mat = Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, crystal_system="cubic",
                                            wavelength_A=0.35, hkl_list=np.array([[1, 1, 1], [2, 0, 0]]))
     cfg = {"Nx": 8, "Ny": 7, "My": 11, "N_Omega": 6, "angle_range": [0, 360], "cor_offset": 0.4, "N_eta": 8,
            "eta_angle_range": [0, 360], "energy": 12.398 / 0.35, "k_direction_0": [0, 0, 1], "p_direction_0": [1, 0, 0],
@@ -177,7 +177,7 @@ def test_window_model_lattice_gradients():
     from diffractom.differentiable.reference import ReferenceModel, perturb
     from diffractom.differentiable.windows import WindowedReference, windows_to_rings
     ctx, queue = _context()
-    mat = Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, symmetry_group="cubic",
+    mat = Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, crystal_system="cubic",
                                            wavelength_A=0.35, hkl_list=np.array([[1, 1, 1], [2, 0, 0], [3, 1, 1],
                                                                                  [2, 2, 2]]))
     windows, sig = [(2.55, 2.90), (2.90, 3.30), (4.95, 5.26), (5.26, 5.60)], 0.04
@@ -241,7 +241,7 @@ def test_windowed_operator_gpu():
     from diffractom.differentiable.reference import ReferenceModel
     from diffractom.differentiable.windows import WindowedOperator, WindowedReference, windows_to_rings
     ctx, queue = _context()
-    mat = Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, symmetry_group="cubic",
+    mat = Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, crystal_system="cubic",
                                            wavelength_A=0.35, hkl_list=np.array([[1, 1, 1], [2, 0, 0], [3, 1, 1],
                                                                                  [2, 2, 2]]))
     windows, sig = [(2.55, 2.90), (2.90, 3.30), (4.95, 5.26), (5.26, 5.60)], 0.04

@@ -90,7 +90,7 @@ def project_rotations_to_s2(
 
 
 @dataclass
-class SparseInterpolationKernelS2:
+class S2InterpolationKernel:
     """
     GPU-resident sparse interpolation kernel on S².
 
@@ -125,7 +125,7 @@ class SparseInterpolationKernelS2:
     ts: int
 
 
-def build_interpolation_kernelS2(
+def build_s2_interpolation_kernel(
     queue: cl.CommandQueue,
     grid_poles: np.ndarray,
     eval_poles: np.ndarray,
@@ -134,7 +134,7 @@ def build_interpolation_kernelS2(
     ts: int = 256,
     verbose: int = 0,
     pair_chunk_size: int = 5_000_000,
-) -> SparseInterpolationKernelS2:
+) -> S2InterpolationKernel:
     """
     Build a GPU-resident sparse interpolation kernel on S².
 
@@ -172,7 +172,7 @@ def build_interpolation_kernelS2(
 
     Returns
     -------
-    SparseInterpolationKernelS2
+    S2InterpolationKernel
         GPU-resident CSR interpolation kernel.
     """
 
@@ -580,7 +580,7 @@ def build_interpolation_kernelS2(
         print("S² interpolation kernel ready")
         print("=" * 70)
 
-    return SparseInterpolationKernelS2(
+    return S2InterpolationKernel(
         row_ptr=row_ptr,
         col_indices=col_indices,
         weights=weights,
@@ -595,10 +595,10 @@ def build_interpolation_kernelS2(
     )
 
 
-def interpolateS2(
+def interpolate_s2(
     values_interp: clarray.Array,
     values: clarray.Array,
-    interpolation_kernel: SparseInterpolationKernelS2,
+    interpolation_kernel: S2InterpolationKernel,
     queue: cl.CommandQueue,
 ) -> None:
     """

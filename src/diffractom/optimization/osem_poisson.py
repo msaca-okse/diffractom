@@ -40,7 +40,7 @@ from ..utils.arrays import as_host, check_device
 class OSEMPoisson:
     """Ordered-subsets EM for the Poisson deviance (module docstring)."""
 
-    def __init__(self, operator, subsets=8, lam=0.0, support="fov", eps_counts=1e-3, seed=0,
+    def __init__(self, operator, *, subsets=8, lam=0.0, support="fov", eps_counts=1e-3, seed=0,
                  store_sensitivities=True):
         """subsets: the number of interleaved angle subsets, or a list of angle-index arrays (passed to
         operator.set_omega_subsets, as SPDHGPoisson's; evaluation.interleaved_subsets builds them from a held-out
@@ -92,7 +92,7 @@ class OSEMPoisson:
         else:
             self.op.adjoint_cl(r, out, subset=m)
 
-    def run(self, x0, b, n_epochs, weights=None, gain=None, background=None, start_floor=0.01, verbose=0,
+    def run(self, x0, b, n_epochs, *, weights=None, gain=None, background=None, start_floor=0.01, verbose=0,
             diagnostics_interval=1, callback=None):
         """n_epochs passes over all subsets. x0: a pyopencl array (updated in place and returned) or a NumPy array (a
         new NumPy array is returned); shape op.coeff_shape. b, weights, gain, background: as SPDHGPoisson.run.

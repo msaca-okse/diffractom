@@ -299,7 +299,7 @@ class _Coeff:
 class SPDHGPoisson:
     """SPDHG over omega subsets for the Poisson deviance (module docstring)."""
 
-    def __init__(self, operator, subsets=8, prox_kind="nonneg", lam=0.0, support="fov", eps_counts=1e-3, rho="auto",
+    def __init__(self, operator, *, subsets=8, prox_kind="nonneg", lam=0.0, support="fov", eps_counts=1e-3, rho="auto",
                  seed=0, resident="auto", tv=0.0, tv_prob=None, tv_tree=None):
         """subsets: the number of interleaved angle subsets, or a list of angle-index arrays (both passed to
         operator.set_omega_subsets, which needs the native or FFT projector and a sparse PF mode; also the
@@ -514,7 +514,7 @@ class SPDHGPoisson:
                 compute(ib, ib % 2, op.Nx * op.Ny * b["K_batch"])
 
     # ---------------------------------------------------------------- run
-    def run(self, x0, b, n_epochs, weights=None, gain=None, background=None, verbose=0, diagnostics_interval=1,
+    def run(self, x0, b, n_epochs, *, weights=None, gain=None, background=None, verbose=0, diagnostics_interval=1,
             callback=None, state=None):
         """As PDHGPoisson.run, in epochs (n_epochs passes over all subsets). x0: a pyopencl array (all coefficient
         arrays on the GPU; returned, updated) or a NumPy array (updated in place if it is C-contiguous float32,
@@ -819,7 +819,7 @@ class SPDHGPoisson:
         if self.tv > 0:
             qx, qy = clarray.zeros(q, cshape, np.float32), clarray.zeros(q, cshape, np.float32)
             dqx, dqy = clarray.empty(q, cshape, np.float32), clarray.empty(q, cshape, np.float32)
-            nbr = [clarray.to_device(q, a) for a in _patch_neighbours(op)]   # right, down, left, up
+            nbr = [clarray.to_device(q, a) for a in patch_neighbours(op)]   # right, down, left, up
             levels = _tree_levels(q, op, self.tv_tree, T, elementwise) if self.tv_tree is not None else []
             leaf_edge = float(self.tv_tree.leaf_edge) if self.tv_tree is not None else 1.0
             ps_lev = np.float32(TV_SAFETY * self.tv_prob / (1 + len(levels)))   # the step shared among the levels
@@ -983,7 +983,7 @@ def _tree_levels(q, op, tree, T, elementwise):
     return out
 
 
-def _patch_neighbours(op):
+def patch_neighbours(op):
     """(right, down, left, up) int32 index arrays of the local operator's flat coefficients: the neighbour within the
     coefficient's patch (row-major h x w box at coff), -1 at the box edges."""
     P = op._patches

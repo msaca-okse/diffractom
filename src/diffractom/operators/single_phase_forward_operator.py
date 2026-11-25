@@ -713,7 +713,7 @@ class SinglePhaseForwardOperator:
         h = np.asarray(self.material.h_vecs_normed, dtype=np.float64)
         sym = np.asarray(self.material.point_group_matrices, dtype=np.float64).reshape(-1, 3, 3)
         multiplicity = np.asarray(self.material.reflections["multiplicity"], dtype=np.float64)
-        intensities = np.asarray(self.material.intensities(), dtype=np.float64)
+        intensities = None
         if not self.normalized:
             # family shares of a ring by their integrated intensity (m |F|^2; the Lorentz and data factors are the
             # same within a ring)
@@ -2016,76 +2016,3 @@ def batched_gemm_adj_clblast(queue, Y3, B3, X3, R, Mx, Nsub, K, alpha):
 def gpu_norm(x):
     """Compute L2 norm of a GPU array."""
     return float(clarray.sum(x*x).get() ** 0.5)
-
-
-def estimate_L_power(
-    op,
-    niter: int = 20,
-    seed: int = 0,
-    eps: float = 1e-30,
-    verbose: int = 1,
-) -> float:
-    """Estimate the Lipschitz constant L = ||A^T A|| via power iteration."""
-    if niter < 1:
-        raise ValueError("niter must be >= 1")
-
-    q = op.queue
-    rng = np.random.default_rng(seed)
-
-    dense = getattr(op, "coefficient_layout", "dense") == "dense"
-    # x in domain, (K, Ny, Nx) (or the operator's coefficient shape)
-    x = clarray.empty(q, (op.K, op.Ny, op.Nx) if dense else op.coeff_shape, np.float32)
-    # y in range, C
-    Ax = clarray.empty(q, (op.N_Omega, op.My, op.N_seg), np.float32, order="C")
-    # z = A^*Ax in domain
-    z = clarray.empty(q, x.shape, np.float32)
-
-    # init x random (drawn as (Nx, Ny, K) and stored with the pixel fastest, as before the
-    # coefficients became (K, Ny, Nx) C-order: the same start, the same estimate)
-    if dense:
-        x_host = np.ascontiguousarray(rng.standard_normal((op.Nx, op.Ny, op.K)).astype(np.float32).transpose(2, 1, 0))
-    else:
-        x_host = rng.standard_normal(op.coeff_shape).astype(np.float32)
-    assert x.data is not None
-    cl.enqueue_copy(q, x.data, x_host)
-    q.finish()
-
-    # normalize x
-    xnorm = float(np.sqrt(clarray.vdot(x, x).get()) + eps)
-    x *= np.float32(1.0 / xnorm)
-    q.finish()
-
-    L_est: float = 0.0
-    for it in range(niter):
-        # Ax = A x
-        op.direct_cl(x, Ax)
-        # z = A^* Ax
-        op.adjoint_cl(Ax, z)
-        q.finish()
-
-        num = float(clarray.vdot(x, z).get())
-        den = float(clarray.vdot(x, x).get()) + eps
-        L_est = num / den
-
-        znorm = float(np.sqrt(clarray.vdot(z, z).get()) + eps)
-        z *= np.float32(1.0 / znorm)  # in place: no third coefficient-sized array
-        x, z = z, x
-        q.finish()
-
-        if verbose:
-            print(f"[power {it+1:02d}] L_est={L_est:.6e}  ||z||={znorm:.6e}")
-
-    # ---------- GPU cleanup ----------
-    if x.base_data is not None:
-        x.base_data.release()
-    if Ax.base_data is not None:
-        Ax.base_data.release()
-    if z.base_data is not None:
-        z.base_data.release()
-
-    del x, Ax, z, x_host
-    gc.collect()
-    q.finish()
-    # --------------------------------
-
-    return float(L_est)

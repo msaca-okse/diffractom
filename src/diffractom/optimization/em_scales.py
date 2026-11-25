@@ -73,7 +73,7 @@ def _periodic_dev(queue, a, dshape, name, fill):
 
 
 def em_scales(queue, components, b, channels=None, ties=None, rows=None, weights=None, gain=None, background=None,
-              a0=None, iters=30, eps_counts=1e-3, tol=None, verbose=False):
+              a0=None, niter=30, eps_counts=1e-3, tol=None, verbose=False):
     """EM for the scales of fixed components (module docstring).
 
     queue: a pyopencl CommandQueue. components: a list of J data-shaped arrays (N_Omega, My, N_seg) (NumPy or
@@ -132,7 +132,7 @@ def em_scales(queue, components, b, channels=None, ties=None, rows=None, weights
 
     a = np.ones((J, C)) if a0 is None else np.array(a0, np.float64).reshape(J, C)
     dens = None
-    for it in range(int(iters)):
+    for it in range(int(niter)):
         a_seg = clarray.to_device(queue, np.ascontiguousarray(a[:, ch], np.float32))
         seg_sums(queue, (gs,), (ls,), G.data, bd.data, w.data, np.uint64(pw), g.data, np.uint64(pg), bg.data,
                      np.uint64(pbg), rows_d.data, np.int64(R), np.int64(My), np.int64(ns), a_seg.data,

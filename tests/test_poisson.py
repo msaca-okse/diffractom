@@ -155,7 +155,7 @@ def test_poisson_solvers_streamed_equal_gpu():
     from diffractom import OrientationSet, Material, SinglePhaseForwardOperator
     from diffractom.optimization.fista_poisson import FISTAPoisson
     ctx, queue = _context()
-    mat = Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, symmetry_group="cubic",
+    mat = Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, crystal_system="cubic",
                                            wavelength_A=0.35, hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))
     cfg = {"Nx": 16, "Ny": 16, "My": 17, "N_Omega": 30, "angle_range": [0, 360], "cor_offset": 0.5,
            "N_eta": 36, "eta_angle_range": [0, 360], "energy": 12.398 / 0.35, "k_direction_0": [0, 0, 1],

@@ -318,7 +318,7 @@ class FISTAPoisson:
     data layout: (N_Omega, My, N_seg) C order
     """
 
-    def __init__(self, operator, prox_kind="nonneg", lam=0.0, support="fov", eps_counts=1e-3, floor_counts=1.0,
+    def __init__(self, operator, *, prox_kind="nonneg", lam=0.0, support="fov", eps_counts=1e-3, floor_counts=1.0,
                  refresh=DEFAULT_REFRESH, refresh_on_failure=True, max_backtracks=60, start="wls", n_start=20):
         """
         Parameters
@@ -415,7 +415,7 @@ class FISTAPoisson:
             self.adjoint_scale = at_u / u_r  # the operator's adjoint is adjoint_scale x A^T
         self.k["invert_metric"](q, gx, None, D.data, x_tmp.data, supp, npix, nx)
 
-    def run(self, x0, b, niter, weights=None, gain=None, background=None, verbose=0, diagnostics_interval=10,
+    def run(self, x0, b, niter, *, weights=None, gain=None, background=None, verbose=0, diagnostics_interval=10,
             state=None, callback=None):
         """
         x0 : starting point (NumPy or pyopencl, the operator's coeff_shape, float32; zeros are fine). A NumPy array is

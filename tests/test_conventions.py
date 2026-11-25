@@ -5,7 +5,8 @@ import numpy as np
 import pytest
 
 from diffractom.crystallography import point_groups as pg
-from diffractom.crystallography.material import _laue_rotations_cartesian, _lattice_matrix_from_params
+from diffractom.crystallography.symmetry import laue_rotations_cartesian
+from diffractom.crystallography.cell import lattice_matrix
 
 CELLS = {
     "cubic": (4.05, 4.05, 4.05, 90, 90, 90),
@@ -26,13 +27,13 @@ def canon(ms):
 def test_matches_imaged11_B(name):
     unitcell = pytest.importorskip("ImageD11.unitcell")
     cell = CELLS[name]
-    A = _lattice_matrix_from_params(*cell)
+    A = lattice_matrix(*cell)
     B = unitcell.unitcell(list(cell)).B                        # columns a*, b*, c*, ImageD11 frame
     np.testing.assert_allclose(A.T @ B, np.eye(3), atol=1e-12)
 
 
 def test_frame_axes():
-    A = _lattice_matrix_from_params(*CELLS["triclinic"])
+    A = lattice_matrix(*CELLS["triclinic"])
     astar = np.linalg.inv(A).T[:, 0]
     assert abs(astar[1]) < 1e-12 and abs(astar[2]) < 1e-12 and astar[0] > 0          # a* along x
     assert abs(A[0, 2]) < 1e-12 and abs(A[1, 2]) < 1e-12 and A[2, 2] > 0              # c along z
@@ -40,7 +41,7 @@ def test_frame_axes():
 
 def test_orthogonal_cells_unchanged():
     a, b, c = 4.1, 5.3, 6.7
-    A = _lattice_matrix_from_params(a, b, c, 90.0, 90.0, 90.0)
+    A = lattice_matrix(a, b, c, 90.0, 90.0, 90.0)
     np.testing.assert_allclose(A, np.diag([a, b, c]), atol=1e-12)
 
 
@@ -50,13 +51,13 @@ def test_orthogonal_cells_unchanged():
       "-x,-x+y,-z", "-y,-x,-z+1/2", "-x+y,y,-z+1/2", "x,x-y,-z+1/2"], pg.hexagonal),                          # P6322
 ])
 def test_builtin_point_groups_match_space_groups(ops, builtin):
-    A = _lattice_matrix_from_params(*CELLS["hexagonal"])
-    assert canon(_laue_rotations_cartesian(ops, A)) == canon([r.as_matrix() for r in builtin])
+    A = lattice_matrix(*CELLS["hexagonal"])
+    assert canon(laue_rotations_cartesian(ops, A)) == canon([r.as_matrix() for r in builtin])
 
 
 def test_monoclinic_laue_orthogonal():
-    A = _lattice_matrix_from_params(*CELLS["monoclinic"])
-    L = _laue_rotations_cartesian(["x,y,z", "-x,y,-z", "-x,-y,-z", "x,-y,z"], A)       # 2/m, unique axis b
+    A = lattice_matrix(*CELLS["monoclinic"])
+    L = laue_rotations_cartesian(["x,y,z", "-x,y,-z", "-x,-y,-z", "x,-y,z"], A)       # 2/m, unique axis b
     assert L is not None and len(L) == 2
     two = [m for m in L if not np.allclose(m, np.eye(3))][0]
     np.testing.assert_allclose(two, np.diag([-1, 1, -1]), atol=1e-9)                  # 2-fold along b = y
@@ -94,9 +95,9 @@ Si Si 0.4697 0.0 0.0 1.0 0.0078
     m = Material()
     m.load_cif(str(cif))
     m.set_lattice(4.95, 4.95, 5.45, 90, 90, 120)
-    A = _lattice_matrix_from_params(4.95, 4.95, 5.45, 90, 90, 120)
-    assert canon(m._laue_rotations) == canon(_laue_rotations_cartesian(m._sym_op_strings, A))
-    assert canon(m._laue_rotations) == canon([r.as_matrix() for r in pg.trigonal])
+    A = lattice_matrix(4.95, 4.95, 5.45, 90, 90, 120)
+    assert canon(m.laue_rotations) == canon(laue_rotations_cartesian(m.sym_ops, A))
+    assert canon(m.laue_rotations) == canon([r.as_matrix() for r in pg.trigonal])
 
 
 @pytest.mark.parametrize("name", ["trigonal", "hexagonal", "cubic", "tetragonal"])

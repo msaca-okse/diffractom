@@ -5,6 +5,7 @@ import pyopencl as cl
 import pyopencl.array as clarray
 from pyclblast import gemmStridedBatched
 from .parallel_radon import ParallelRadon
+from .power import estimate_L_power
 from ..utils.arrays import as_host, check_device
 from ..utils.support import fov_support_mask
 
@@ -275,70 +276,9 @@ class MatrixTomographicOperator:
         self.radon.backward(self.sino_C, self.img_k, self.Kstride)
         self.radon.scatter(self.img_k, coeffs, 0, self.K, self.Kstride)
 
-    def estimate_L_power(self, niter=20, seed=0, eps=1e-30, verbose=1):
-        """Estimate the Lipschitz constant L = ||A^T A|| via power iteration.
-
-        Parameters
-        ----------
-        niter : int
-            Number of power iterations.
-        seed : int
-            RNG seed for initial vector.
-        eps : float
-            Small constant to avoid division by zero.
-        verbose : int
-            Print per-iteration diagnostics.
-
-        Returns
-        -------
-        L_est : float
-        """
-        if niter < 1:
-            raise ValueError("niter must be >= 1")
-
-        q = self.queue
-        rng = np.random.default_rng(seed)
-
-        x = clarray.empty(q, self.coeff_shape, np.float32)
-        Ax = clarray.empty(q, (self.N_Omega, self.My, self.N_seg), np.float32, order="C")
-        z = clarray.empty(q, x.shape, np.float32)
-
-        # drawn as (Nx, Ny, K), pixel fastest: the same start as before the (K, Ny, Nx) layout
-        x_host = np.ascontiguousarray(rng.standard_normal((self.Nx, self.Ny, self.K)).astype(np.float32).transpose(2, 1, 0))
-        cl.enqueue_copy(q, x.data, x_host)
-        q.finish()
-
-        xnorm = float(np.sqrt(clarray.vdot(x, x).get()) + eps)
-        x *= np.float32(1.0 / xnorm)
-        q.finish()
-
-        L_est = 0.0
-        for it in range(niter):
-            self.direct_cl(x, Ax)
-            self.adjoint_cl(Ax, z)
-            q.finish()
-
-            num = float(clarray.vdot(x, z).get())
-            den = float(clarray.vdot(x, x).get()) + eps
-            L_est = num / den
-
-            znorm = float(np.sqrt(clarray.vdot(z, z).get()) + eps)
-            z *= np.float32(1.0 / znorm)  # in place: no third coefficient-sized array
-            x, z = z, x
-            q.finish()
-
-            if verbose:
-                print(f"[power {it + 1:02d}] L_est={L_est:.6e}  ||z||={znorm:.6e}")
-
-        # --- GPU cleanup ---
-        for arr in (x, Ax, z):
-            if arr.base_data is not None:
-                arr.base_data.release()
-        del x, Ax, z, x_host
-        gc.collect()
-        q.finish()
-
-        return float(L_est)
+    def estimate_L_power(self, niter=20, seed=0, eps=1e-30, verbose=0):
+        """L = ||A^T A|| by power iteration (operators.power.estimate_L_power)."""
+        return estimate_L_power(self, niter=niter, seed=seed, eps=eps, verbose=verbose)
 
     def free_memory(self):
         """Release OpenCL buffers and remove corresponding attributes."""

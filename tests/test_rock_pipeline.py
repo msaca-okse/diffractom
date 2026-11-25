@@ -132,7 +132,7 @@ def test_em_scales_recovers_scales():
     mu = a_true[0, ch] * P1 + a_true[1, ch] * P2 + 0.01
     b = (rng.poisson(mu / gain) * gain).astype(np.float32)
     a = em_scales(queue, [P1, P2], b, channels=ch, gain=gain, background=np.full(n_seg, 0.01, np.float32),
-                  iters=300, tol=1e-7)
+                  niter=300, tol=1e-7)
     print("scales", a)
     np.testing.assert_allclose(a, a_true, rtol=0.03)
     # tied: one factor per channel for both components (their ratio fixed at a0)
@@ -141,7 +141,7 @@ def test_em_scales_recovers_scales():
     b = (rng.poisson(mu / gain) * gain).astype(np.float32)
     import pyopencl.array as clarray
     a = em_scales(queue, [clarray.to_device(queue, P1), P2], clarray.to_device(queue, b), channels=ch, ties=[0, 0],
-                  a0=np.array([[1.0] * 3, [2.0] * 3]), gain=gain, iters=300, tol=1e-7)
+                  a0=np.array([[1.0] * 3, [2.0] * 3]), gain=gain, niter=300, tol=1e-7)
     np.testing.assert_allclose(a[1] / a[0], 2.0, rtol=1e-6)
     np.testing.assert_allclose(a[0], t_true, rtol=0.03)
 

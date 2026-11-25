@@ -139,7 +139,7 @@ cfg = {
 
 # Material: lattice, wavelength and the diffraction rings in the data
 mat = Material.from_lattice_parameters(
-    lattice_matrix=lattice, symmetry_group="cubic",
+    lattice_matrix=lattice, crystal_system="cubic",
     wavelength_A=wavelength, hkl_list=hkl_list,
 )
 
