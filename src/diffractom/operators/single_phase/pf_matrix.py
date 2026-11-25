@@ -13,6 +13,14 @@ from .constants import SPARSE_MIN_BATCHES, SPMM_TY
 class PFMatrixMixin:
     """Methods of SinglePhaseForwardOperator (see there for the attributes they use)."""
 
+    def _pf_eval_local_size(self):
+        """Work-group size of the dense PF evaluation: 256, or the kernel's maximum on this device if smaller."""
+        ls = getattr(self, "_pf_eval_ls", None)
+        if ls is None:
+            wg = self.pfpoles_kernel.get_work_group_info(cl.kernel_work_group_info.WORK_GROUP_SIZE, self.queue.device)
+            ls = self._pf_eval_ls = int(min(256, 1 << (int(wg).bit_length() - 1)))
+        return ls
+
     def get_pf_batches_for_material(self, K_batch=None):
         """
         Compute K-batching for PF-matrix generation for ONE material: batches of K_batch
@@ -91,10 +99,11 @@ class PFMatrixMixin:
         Kmax = self.K_batch_max
         if self.wp_options:
             raise ValueError("window_parallax needs a sparse PF mode (the dense PF path does not apply window fractions)")
+        ls = self._pf_eval_local_size()
         self.pfpoles_kernel(
             self.queue,
-            (R * Kmax * C * P,),
-            None,
+            (-(-(R * Kmax * C * P) // ls) * ls,),   # padded (the kernel checks gid < total)
+            (ls,),
             self.coords_gpu.data,
             self.poles_gpu.data,
             self.axis_start_gpu.data,
@@ -484,8 +493,8 @@ class PFMatrixMixin:
         total = R * Kb * C * P
         self.k.SCALE_PF_BY_INTENSITY_INPLACE(
             self.queue,
-            (total,),
-            None,
+            (-(-total // 256) * 256,),
+            (256,),
             PF_GPU.data,
             INTENSITY_GPU.data,
             np.int32(R),
