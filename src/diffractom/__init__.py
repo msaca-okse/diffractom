@@ -16,7 +16,6 @@ from .operators.matrix_tomographic_operator import MatrixTomographicOperator
 from .operators.sum_operator import SumOperator
 from .operators.bragg_edge_tomographic_operator import BraggEdgeTomographicOperator, bragg_edge_matrix
 from .optimization.fista_huber import FISTAHuber
-from .optimization.fista_l2 import FISTAL2
 from .optimization.fista_poisson import FISTAPoisson
 from .optimization.pdhg_poisson import PDHGPoisson
 from .optimization.spdhg_poisson import SPDHGPoisson
@@ -47,7 +46,6 @@ __all__ = [
     "LocalSupport",
     "estimate_L_power",
     "FISTAHuber",
-    "FISTAL2",
     "FISTAPoisson",
     "PDHGPoisson",
     "SPDHGPoisson",

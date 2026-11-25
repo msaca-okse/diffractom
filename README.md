@@ -233,10 +233,10 @@ should be modelled (or removed in the reduction) rather than left to the
 orientations. The primal-dual step balance `rho` (`"auto"` by default) is
 discussed in the solvers' docstrings.
 
-`FISTAL2` and `FISTAHuber` minimise a least-squares or Huber misfit instead
-(step `L` from `estimate_L_power` or `estimate_L_power_streamed`), with
-`prox_kind` `"nonneg"`, `"l1"`, `"nonneg_l1"` and `"nonneg_tv"` (weight `lam`). `FISTAHuber.run` takes `weights`: one per segment (eta bin,
-ring) or one per data point, zero excluding it; `FISTAL2.run` has no weights. See
+`FISTAHuber` minimizes a Huber misfit instead (`huber_delta=np.inf`: weighted
+least squares; step `L` from `estimate_L_power` or `estimate_L_power_streamed`), with
+`prox_kind` `"nonneg"`, `"l1"`, `"nonneg_l1"` and `"nonneg_tv"` (weight `lam`). Its
+`weights` are one per segment (eta bin, ring) or one per data point, zero excluding it. See
 [docs/DOCUMENTATION.md](docs/DOCUMENTATION.md) for the full API.
 
 ### Subsets of the rotation angles

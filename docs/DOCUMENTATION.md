@@ -26,7 +26,7 @@ diffractom/
 The top-level package exports (`diffractom.__all__`) `Material`, `IntensityModel`, `OrientationSet`,
 `fov_support_mask`, `pyfai_gain`, `gain_from_pairs`, `SinglePhaseForwardOperator`,
 `LocalSinglePhaseForwardOperator`, `LocalSupport`, `QuadratureRule`, `estimate_L_power`, `MatrixTomographicOperator`, `BraggEdgeTomographicOperator`, `bragg_edge_matrix`,
-the solvers `SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`, `OSEMPoisson`, `FISTAHuber`, `FISTAL2`, `FISTASum`,
+the solvers `SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`, `OSEMPoisson`, `FISTAHuber`, `FISTASum`,
 `em_scales`, `OrientationTree`, `estimate_L_sum`, `estimate_L_power_streamed` and the reinterpolation functions (`build_so3_interpolation_kernel`, `interpolate_so3`,
 `build_s2_interpolation_kernel`, `interpolate_s2`, `project_rotations_to_s2`).
 
@@ -248,13 +248,12 @@ margin, e.g. `L=1.1 * estimate_L_power(op)`.
 | `osem_poisson.py` | `OSEMPoisson`: ordered-subsets EM (dense, overlapping problems). |
 | `em_scales.py` | `em_scales`: EM updates of per-segment or per-ring scale factors. |
 | `fista_sum.py` | `FISTASum`, `estimate_L_sum`: data that are the sum of several operators' predictions, one coefficient set per operator (e.g. one `SinglePhaseForwardOperator` per phase). |
-| `fista_huber.py` | `FISTAHuber`: FISTA with a Huber data term. |
-| `fista_l2.py` | `FISTAL2`: FISTA with a least-squares data term. |
+| `fista_huber.py` | `FISTAHuber`: FISTA with a Huber data term (`huber_delta=np.inf`: least squares). |
 | `prox.py` | Non-negativity and L1 proximal operators, support projection. |
 | `prox_tv.py` | Non-negative total-variation prox (Chambolle), applied per orientation channel. |
 | `launch.py` | Launch sizes for the 64-bit-indexed element-wise kernels. |
 
-### `FISTAHuber` and `FISTAL2`
+### `FISTAHuber`
 
 ```python
 solver = FISTAHuber(op, prox_kind="nonneg", lam=0.0, L=1.1 * L_est, huber_delta=30)
@@ -268,7 +267,7 @@ The constructor arguments are:
 - `L` or `tau`: give `L` (the step is 1/L) or the step `tau` directly.
 - `tv_niter`: the number of inner iterations of the TV prox.
 - `huber_delta`: the threshold between the quadratic and linear parts of the
-  Huber loss. It applies to `FISTAHuber` only and is in the units of the data.
+  Huber loss, in the units of the data; `np.inf` gives (weighted) least squares.
 - `support`: the support constraint.
   - `"fov"` (the default) restricts the reconstruction to the operator's
     field-of-view disk, i.e. it assumes that the sample stays in the beam
@@ -291,7 +290,7 @@ copy is updated and returned); a pyopencl `x` keeps everything on the GPU and
 is updated in place. `b` may be a NumPy array (uploaded for the run) or a
 pyopencl array.
 
-- `weights` (`FISTAHuber` only) holds one weight per segment, i.e. per
+- `weights` holds one weight per segment, i.e. per
   (eta bin, ring): `N_eta * N_rings` elements, e.g. shaped `(N_eta, N_rings)`,
   a NumPy or a C-contiguous float32 pyopencl array. The same weights apply to every
   rotation and translation, so the array is small. Zero weights exclude
@@ -330,7 +329,7 @@ x = FISTAHuber(op, prox_kind="nonneg", L=L, huber_delta=100).run(x, b, niter=200
 arrays the operator's default sparse-PF budget leaves room for on the GPU;
 pass 0 when streaming, so that the sparse PF matrix gets the memory.
 `estimate_L_power_streamed(op, niter, seed)` is `estimate_L_power` with its
-two coefficient-sized vectors in host memory. `FISTAL2` streams the same way.
+two coefficient-sized vectors in host memory.
 
 ## `utils`
 

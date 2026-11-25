@@ -91,7 +91,7 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
     Coefficients: a flat float32 vector of length n_coef (coeff_shape = (n_coef,)); to_dense / from_dense convert
     from and to (K, Ny, Nx) arrays in the grid's orientation order, to_coo gives (k, iy, ix, value) per allowed pair.
     NumPy and pyopencl arrays as with SinglePhaseForwardOperator (NumPy coefficients are uploaded whole: they are
-    small). FISTAHuber and FISTAL2 run on it with the element-wise proxes (no TV, no streaming, no fused update: the
+    small). FISTAHuber runs on it with the element-wise proxes (no TV, no streaming, no fused update: the
     four coefficient-sized arrays are small); the support constraint is part of the operator.
 
     Parameters (besides those of SinglePhaseForwardOperator)
