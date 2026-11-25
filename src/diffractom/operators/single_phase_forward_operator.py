@@ -201,7 +201,7 @@ class SinglePhaseForwardOperator:
         ----------
         cfg : dict
             Experiment configuration (keys: Nx, Ny, My, N_Omega, N_eta, angle_range,
-            wavelength, detector_direction_origin, etc.). Optional ``voxel_size``: the edge of a
+            energy (keV), detector_direction_origin, etc.; table in docs/DOCUMENTATION.md). Optional ``voxel_size``: the edge of a
             reconstruction pixel in translation steps (detector bins), e.g. 0.5 for a grid twice as
             fine as the scan (Nx, Ny then count the finer pixels; the image stays centred on the
             rotation axis; coefficients are densities, so their scale does not change with it).

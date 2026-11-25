@@ -200,8 +200,8 @@ class Grid:
             indices = [i for i in indices if self.nodes[i].active]
         return [self.nodes[i].R for i in indices]
 
-    def active_rotations(self, level, active_only=True):
-        """Rotations for all active leaf nodes."""
+    def active_rotations(self, level=None, active_only=True):
+        """Rotations of all active leaf nodes (the arguments are ignored; kept for old callers)."""
         indices = self.active_leaf_nodes()
         return [self.nodes[i].R for i in indices]
 

@@ -181,7 +181,7 @@ support.
 Photon-counting data are Poisson distributed, so diffractom minimises the Poisson
 deviance by default: every data point is weighted by its own counting
 statistics, which matters most for the many low-count and empty bins of a scan.
-Three solvers minimise it, all for non-negative coefficients (`prox_kind`
+Four solvers minimize it, all for non-negative coefficients (`prox_kind`
 `"nonneg"` or `"nonneg_l1"` with weight `lam`):
 
 - `SPDHGPoisson(op, subsets=M)` (recommended): stochastic primal-dual hybrid
@@ -235,8 +235,8 @@ discussed in the solvers' docstrings.
 
 `FISTAL2` and `FISTAHuber` minimise a least-squares or Huber misfit instead
 (step `L` from `estimate_L_power` or `estimate_L_power_streamed`), with
-`prox_kind` `"nonneg"`, `"l1"`, `"nonneg_l1"` and `"nonneg_tv"` (weight `lam`). Their `weights` are one per
-segment (eta bin, ring), zero excluding the segment. See
+`prox_kind` `"nonneg"`, `"l1"`, `"nonneg_l1"` and `"nonneg_tv"` (weight `lam`). `FISTAHuber.run` takes `weights`: one per segment (eta bin,
+ring) or one per data point, zero excluding it; `FISTAL2.run` has no weights. See
 [docs/DOCUMENTATION.md](docs/DOCUMENTATION.md) for the full API.
 
 ### Subsets of the rotation angles

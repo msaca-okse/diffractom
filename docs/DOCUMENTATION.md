@@ -13,17 +13,22 @@ For installation and a first example, see the [README](../README.md) and
 
 ```
 diffractom/
-├── crystallography/   Material, reflections, lattices, point groups, space groups
-├── operators/         Forward and adjoint operators (GPU)
-├── optimization/      FISTA solvers, proximal operators, TV prox
-└── utils/             Orientation grid, support masks, reinterpolation, GPU memory logger
+├── crystallography/      Material, reflections, ring intensities, lattices, point groups, space groups
+├── operators/            Forward and adjoint operators (GPU), local support, quadrature
+├── optimization/         Poisson solvers (FISTA, PDHG, SPDHG, OSEM), FISTA least squares / Huber, prox, TV, EM scales
+├── differentiable/       Gradients with respect to orientations, widths, geometry, lattice and absorption
+├── utils/                Orientation grids, support masks, gains, coverage, reinterpolation, GPU memory logger
+├── evaluation.py         Held-out splits and Poisson deviance
+├── odf_basis.py          Bulk ODF to orientation basis
+└── orientation_search.py Residual orientation search
 ```
 
-The top-level package exports `Material`, `Grid`, `fov_support_mask`,
-`SinglePhaseForwardOperator`, `MultiPhaseForwardOperator`,
-`BulkTextureForwardOperator`, `MatrixTomographicOperator`,
-`BraggEdgeTomographicOperator`, `FISTAHuber`, `FISTAL2`,
-`estimate_L_power_streamed` and the reinterpolation functions (`build_interpolation_kernelSO3`, `interpolateSO3`,
+The top-level package exports (`diffractom.__all__`) `Material`, `IntensityModel`, `Grid`, `MatrixGrid`,
+`fov_support_mask`, `pyfai_gain`, `gain_from_pairs`, `SinglePhaseForwardOperator`,
+`LocalSinglePhaseForwardOperator`, `LocalSupport`, `QuadratureRule`, `estimate_L_power`, `MultiPhaseForwardOperator`,
+`BulkTextureForwardOperator`, `MatrixTomographicOperator`, `BraggEdgeTomographicOperator`, `bragg_edge_matrix`,
+the solvers `SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`, `OSEMPoisson`, `FISTAHuber`, `FISTAL2`, `FISTASum`,
+`em_scales`, `OrientationTree`, `estimate_L_sum`, `estimate_L_power_streamed` and the reinterpolation functions (`build_interpolation_kernelSO3`, `interpolateSO3`,
 `build_interpolation_kernelS2`, `interpolateS2`, `project_rotations_to_s2`).
 
 ## Array conventions
@@ -33,7 +38,6 @@ The top-level package exports `Material`, `Grid`, `fov_support_mask`,
 | Coefficients `x` | `(K, Ny, Nx)`: `x[k]` is the image of orientation k (rows y, columns x) | C |
 | Data `b` (single-phase operator) | `(N_Omega, My, N_eta * N_rings)`, i.e. `(N_Omega, My, N_eta, N_rings)` flattened with rings fastest | C |
 | Data `b` (multi-phase operator) | `(N_Omega, My, N_eta * N_theta)` with `N_theta` detector 2θ bins | C |
-
 | Weights (FISTAHuber) | `N_eta * N_rings` elements, e.g. `(N_eta, N_rings)` | C |
 | Support mask | `(Ny, Nx)`, boolean | C |
 
@@ -151,7 +155,7 @@ passed; select the device with the `PYOPENCL_CTX` environment variable.
 
 | Module | Contents |
 |--------|----------|
-| `single_phase_forward_operator.py` | `SinglePhaseForwardOperator`, `estimate_L_power`, `group_reflections_into_rings`. |
+| `single_phase_forward_operator.py` | `SinglePhaseForwardOperator`, `estimate_L_power` (rings from `crystallography.intensity.group_reflections_into_rings`). |
 | `multi_phase_forward_operator.py` | `MultiPhaseForwardOperator`. |
 | `bulk_texture_forward_operator.py` | `BulkTextureForwardOperator`. |
 | `matrix_tomographic_operator.py` | `MatrixTomographicOperator`. |
@@ -169,16 +173,26 @@ and azimuthal bin. Arguments:
   processed together.
 - `normalized`: if True, the pole-figure matrix is not scaled by the
   reflection intensities.
-- `pf_mode`: `"auto"` (default), `"sparse"` or `"dense"`.
+- `pf_mode`: `"auto"` (default), `"sparse"`, `"generated"` or `"dense"`.
   - The sparse mode evaluates the pole-figure matrix once and stores it in CSR
     format.
   - The dense mode applies it with batched GEMMs, re-evaluating it batch by
     batch when all orientations do not fit in one batch.
+  - The generated mode is the same sparse matrix, not stored but generated
+    batch by batch in every call (little memory).
   - `"auto"` chooses sparse unless the fill fraction exceeds `sparse_max_fill`
-    (default 0.1) or the matrix exceeds `sparse_max_gb`.
-- `projector`: `"native"` (default, `ParallelRadon`) or `"gratopy"`. They
-  agree to float32 rounding, and the native projector is faster for many
-  orientations.
+    (default 0.3), or exceeds `sparse_max_fill_partial` (default 0.1) when the
+    matrix does not fit in `sparse_max_gb`; a matrix that does not fit is
+    stored in part and generated in part.
+- `projector`: `"auto"` (default: `"fft"` above 400 x 400 pixels when pyvkfft is
+  installed, else `"native"`), `"native"` (`ParallelRadon`), `"fft"` (Fourier
+  slice, `FourierRadon`) or `"gratopy"`. Native and gratopy agree to float32
+  rounding with `radon_kernel="hat"`; the native default is `"trapezoid"` (the
+  pixel footprint).
+- Defaults that changed results, and the arguments that reproduce earlier ones:
+  `quadrature="auto"` (Gauss, since 0.3.0; `"midpoint"` before),
+  `radon_kernel="trapezoid"` (`"hat"` before), `pf_cutoff_sigma=4` (`None` =
+  the old 3.46-sigma threshold).
 - `verbose`: prints a summary of the GPU buffers.
 
 `support_mask()` returns the `(Ny, Nx)` field-of-view mask used by the solvers.
@@ -191,8 +205,8 @@ operator raises an error that asks for a lower `max_gb` otherwise.
 
 Several materials, each with its own orientation grid. The pole-figure values
 of every reflection are convolved with a Gaussian of width `cfg["peak_width"]`
-(degrees; change it with `set_peak_width`) onto the detector 2θ bins
-`two_thetas` (degrees). The coefficient array has shape `(K_sum, Ny, Nx)`,
+(radians, as `Material.two_theta()`; change it with `set_peak_width`) onto the
+detector 2θ bins `two_thetas` (radians, uniformly spaced). The coefficient array has shape `(K_sum, Ny, Nx)`,
 with the coefficients of the materials one after the other.
 
 ### `BulkTextureForwardOperator(cfg, material, grid, max_gb, ...)`
@@ -222,6 +236,12 @@ need an upper bound, so pass a margin, e.g. `L=1.1 * estimate_L_power(op)`.
 
 | Module | Contents |
 |--------|----------|
+| `spdhg_poisson.py` | `SPDHGPoisson`: stochastic PDHG over omega subsets, Poisson deviance (recommended; README "Data terms and solvers"). |
+| `pdhg_poisson.py` | `PDHGPoisson`: PDHG, Poisson deviance. |
+| `fista_poisson.py` | `FISTAPoisson`: FISTA with backtracking, Poisson deviance. |
+| `osem_poisson.py` | `OSEMPoisson`: ordered-subsets EM (dense, overlapping problems). |
+| `em_scales.py` | `em_scales`: EM updates of per-segment or per-ring scale factors. |
+| `fista_sum.py` | `FISTASum`, `estimate_L_sum`: data that are the sum of several operators' predictions, one coefficient set per operator (e.g. one `SinglePhaseForwardOperator` per phase). |
 | `fista_huber.py` | `FISTAHuber`: FISTA with a Huber data term. |
 | `fista_l2.py` | `FISTAL2`: FISTA with a least-squares data term. |
 | `prox.py` | Non-negativity and L1 proximal operators, support projection. |

@@ -151,11 +151,11 @@ def build_fista_program(ctx: cl.Context) -> cl.Program:
 
 class FISTAHuber:
     """
-    Solve: min_x 0.5||A x - b||^2 + g(x)
-    with FISTA on GPU.
+    Solve min_x sum_i w_i H_delta((A x - b)_i) + g(x) with FISTA on the GPU, H_delta the Huber
+    loss with threshold huber_delta (quadratic below it, linear above).
 
     x layout: (K, Ny, Nx) C order (the kernels treat it as flat)
-    Ax layout: (O, D, Nseg) C
+    A x layout: (N_Omega, My, N_seg) C order
     """
 
     def __init__(self, operator, prox_kind="nonneg", lam=0.0, L=None, tau=None, tv_niter=50, huber_delta=1e-2,

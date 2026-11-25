@@ -27,11 +27,11 @@ class MultiPhaseForwardOperator:
 
     def __init__(
         self,
-        cfg: None,
-        materials: None,
-        grids: None,
-        two_thetas: None,
-        max_gb: None,
+        cfg: dict,
+        materials: list,
+        grids: list,
+        two_thetas,
+        max_gb: float,
         verbose: bool = False,
         ctx=None,
         queue=None,
@@ -51,7 +51,7 @@ class MultiPhaseForwardOperator:
         grids : list[Grid]
             Per-material orientation discretisation trees.
         two_thetas : array-like
-            Detector 2-theta bin centres (degrees).
+            Detector 2-theta bin centers in RADIANS (as Material.two_theta()), uniformly spaced.
         max_gb : float
             GPU memory budget (GB) for K-batching.
         verbose : bool
@@ -85,6 +85,9 @@ class MultiPhaseForwardOperator:
         self.grids = grids
         self.two_thetas = np.array(two_thetas).astype(np.float32)
         self.peak_width = self.cfg['peak_width']
+        if self.two_thetas.size < 2 or np.max(np.abs(self.two_thetas)) > np.pi:
+            raise ValueError("two_thetas: at least two uniformly spaced bin centers in radians "
+                             "(as Material.two_theta()), not degrees")
         self.verbose = verbose
 
         self.N_eta = self.cfg['N_eta']
@@ -636,7 +639,7 @@ class MultiPhaseForwardOperator:
 
 
     def set_peak_width(self, peak_width):
-        """Update Gaussian peak width (degrees) used in convolution."""
+        """Update the Gaussian peak width (radians, standard deviation in 2-theta) of the convolution."""
         self.peak_width = peak_width
 
 

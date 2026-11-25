@@ -1,4 +1,4 @@
-"""Crystallographic material definitions, lattice helpers and point groups."""
+"""Crystallographic materials (X-ray and neutron) and reflection intensities."""
 
 from .material import Material
 from .neutron_material import NeutronMaterial

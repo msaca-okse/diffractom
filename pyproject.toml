@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "diffractom"
-version = "0.3.0.dev0"
+dynamic = ["version"]
 description = "GPU-accelerated texture tomography of scanning diffraction (s3DXRD) data"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -34,6 +34,9 @@ odf = ["orix"]
 [project.urls]
 Repository = "https://github.com/msaca-okse/diffractom"
 Documentation = "https://github.com/msaca-okse/diffractom/blob/main/docs/DOCUMENTATION.md"
+
+[tool.setuptools.dynamic]
+version = {attr = "diffractom.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]

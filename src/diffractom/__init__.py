@@ -1,5 +1,7 @@
 """diffractom — GPU-accelerated texture tomography reconstruction for diffraction data."""
 
+__version__ = "0.3.0.dev0"  # the single source: pyproject.toml reads it (dynamic version)
+
 from .crystallography.material import Material
 from .crystallography.intensity import IntensityModel
 from .utils.grid import Grid, MatrixGrid
