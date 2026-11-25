@@ -6,6 +6,7 @@ from .local_forward_operator import LocalSinglePhaseForwardOperator
 from .local_support import LocalSupport
 from .quadrature import QuadratureRule
 from .matrix_tomographic_operator import MatrixTomographicOperator
+from .sum_operator import SumOperator
 from .bragg_edge_tomographic_operator import (
     BraggEdgeTomographicOperator,
     bragg_edge_matrix,
@@ -20,6 +21,7 @@ __all__ = [
     "estimate_L_power",
     "QuadratureRule",
     "MatrixTomographicOperator",
+    "SumOperator",
     "BraggEdgeTomographicOperator",
     "bragg_edge_matrix",
     "build_bragg_matrix_gpu",

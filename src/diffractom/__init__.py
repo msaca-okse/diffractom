@@ -13,6 +13,7 @@ from .operators.local_forward_operator import LocalSinglePhaseForwardOperator
 from .operators.quadrature import QuadratureRule
 from .operators.local_support import LocalSupport
 from .operators.matrix_tomographic_operator import MatrixTomographicOperator
+from .operators.sum_operator import SumOperator
 from .operators.bragg_edge_tomographic_operator import BraggEdgeTomographicOperator, bragg_edge_matrix
 from .optimization.fista_huber import FISTAHuber
 from .optimization.fista_l2 import FISTAL2
@@ -57,6 +58,7 @@ __all__ = [
     "estimate_L_sum",
     "estimate_L_power_streamed",
     "MatrixTomographicOperator",
+    "SumOperator",
     "BraggEdgeTomographicOperator",
     "bragg_edge_matrix",
     "build_so3_interpolation_kernel",
