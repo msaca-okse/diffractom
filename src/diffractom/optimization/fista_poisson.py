@@ -47,6 +47,7 @@ arrays (data, three predictions). Streamed (NumPy x0): the five coefficient arra
 data-sized arrays and batch-sized staging buffers; an iteration is one pass over the orientation batches (y and D
 up, the candidate and the gradient down), a rejected step one more (y, D and the gradient up, the candidate down).
 """
+import warnings
 import time
 
 import numpy as np
@@ -349,6 +350,9 @@ class FISTAPoisson:
         self.op = operator
         self.ctx, self.queue = operator.ctx, operator.queue
         self.prox_kind = prox_kind
+        if lam and prox_kind != "nonneg_l1":
+            warnings.warn(f"lam={lam} is ignored with prox_kind={prox_kind!r}; use prox_kind='nonneg_l1'",
+                          stacklevel=2)
         self.lam = float(lam) if prox_kind == "nonneg_l1" else 0.0
         self.eps_counts = float(eps_counts)
         self.floor_counts = float(floor_counts)

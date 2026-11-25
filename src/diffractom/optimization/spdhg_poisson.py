@@ -45,6 +45,7 @@ start a new run from the current x without a state (y = 0): in the sandstone ref
 the next run diverge (the spots had moved under it), a fresh one gave a steady descent. A dual start consistent
 with x (y = F'(Ax)) diverged as well: where photons fall on a near-zero prediction it is huge.
 """
+import warnings
 import time
 
 import numpy as np
@@ -330,6 +331,9 @@ class SPDHGPoisson:
         self.ctx, self.queue = operator.ctx, operator.queue
         self.subsets = operator.set_omega_subsets(subsets)
         self.M = len(self.subsets)
+        if lam and prox_kind != "nonneg_l1":
+            warnings.warn(f"lam={lam} is ignored with prox_kind={prox_kind!r}; use prox_kind='nonneg_l1'",
+                          stacklevel=2)
         self.lam = float(lam) if prox_kind == "nonneg_l1" else 0.0
         self.eps_counts = float(eps_counts)
         self.rho = rho if rho == "auto" else float(rho)

@@ -8,6 +8,7 @@ import pyopencl as cl
 import pyopencl.array as clarray
 import gratopy
 from pyclblast import gemmStridedBatched
+from ._cfg import merge_cfg
 from ..utils.grid import Grid
 from ..crystallography.material import Material
 from ..crystallography.intensity import (as_intensity_model, group_reflections_into_rings,  # noqa: F401
@@ -373,7 +374,7 @@ class SinglePhaseForwardOperator:
 
         
         # Keyword arguments override cfg values (e.g. N_Omega=50 overrides cfg['N_Omega'])
-        self.cfg = {**cfg, **kwargs}
+        self.cfg = merge_cfg(cfg, kwargs, type(self).__name__)
         self.normalized = normalized
         self.intensity_model = as_intensity_model(intensity_model)
         self.material = material

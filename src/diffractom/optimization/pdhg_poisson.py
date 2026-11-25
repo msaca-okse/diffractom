@@ -18,6 +18,7 @@ A^T y) and five data-sized ones (data, dual, Sigma, A x_bar, A x). Streamed (Num
 pass over the orientation batches per iteration (x and T up, x down; A^T y, the update and the forward of the new
 x_bar on the GPU, so x_bar is never stored), the data-sized arrays on the GPU.
 """
+import warnings
 import time
 
 import numpy as np
@@ -133,6 +134,9 @@ class PDHGPoisson:
             raise ValueError("PDHGPoisson supports prox_kind 'nonneg' and 'nonneg_l1'")
         self.op = operator
         self.ctx, self.queue = operator.ctx, operator.queue
+        if lam and prox_kind != "nonneg_l1":
+            warnings.warn(f"lam={lam} is ignored with prox_kind={prox_kind!r}; use prox_kind='nonneg_l1'",
+                          stacklevel=2)
         self.lam = float(lam) if prox_kind == "nonneg_l1" else 0.0
         self.eps_counts = float(eps_counts)
         self.rho = rho if rho == "auto" else float(rho)

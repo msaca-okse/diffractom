@@ -6,6 +6,7 @@ from typing import Any, Mapping
 import pyopencl as cl
 import pyopencl.array as clarray
 from pyclblast import gemmStridedBatched
+from ._cfg import merge_cfg
 from ..utils.grid import Grid
 from ..crystallography.material import Material
 from scipy.spatial.transform import Rotation as R
@@ -106,7 +107,7 @@ class BulkTextureForwardOperator:
             self.queue = cl.CommandQueue(self.ctx)
 
         # Keyword arguments override cfg values
-        self.cfg = {**cfg, **kwargs}
+        self.cfg = merge_cfg(cfg, kwargs, type(self).__name__)
         self.normalized = normalized
         self.material = material
         self.grid = grid

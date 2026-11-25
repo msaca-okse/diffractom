@@ -9,6 +9,7 @@ from pyclblast import gemmStridedBatched
 
 
 from scipy.spatial.transform import Rotation as R
+from ._cfg import merge_cfg
 from .create_pfo_matrix import build_pf_program
 from .quadrature import DEFAULT_TOL, grid_sigma_min, setup_quadrature
 from .pf_kernels import build_all_opencl
@@ -80,7 +81,7 @@ class MultiPhaseForwardOperator:
         
 
         # Keyword arguments override cfg values (e.g. N_Omega=50 overrides cfg['N_Omega'])
-        self.cfg = {**cfg, **kwargs}
+        self.cfg = merge_cfg(cfg, kwargs, type(self).__name__)
         self.materials = materials
         self.grids = grids
         self.two_thetas = np.array(two_thetas).astype(np.float32)
