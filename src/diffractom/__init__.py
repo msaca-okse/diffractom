@@ -11,8 +11,6 @@ from .operators.single_phase_forward_operator import SinglePhaseForwardOperator,
 from .operators.local_forward_operator import LocalSinglePhaseForwardOperator
 from .operators.quadrature import QuadratureRule
 from .operators.local_support import LocalSupport
-from .operators.multi_phase_forward_operator import MultiPhaseForwardOperator
-from .operators.bulk_texture_forward_operator import BulkTextureForwardOperator
 from .operators.matrix_tomographic_operator import MatrixTomographicOperator
 from .operators.bragg_edge_tomographic_operator import BraggEdgeTomographicOperator, bragg_edge_matrix
 from .optimization.fista_huber import FISTAHuber
@@ -50,7 +48,6 @@ __all__ = [
     "QuadratureRule",
     "LocalSupport",
     "estimate_L_power",
-    "MultiPhaseForwardOperator",
     "FISTAHuber",
     "FISTAL2",
     "FISTAPoisson",
@@ -62,7 +59,6 @@ __all__ = [
     "FISTASum",
     "estimate_L_sum",
     "estimate_L_power_streamed",
-    "BulkTextureForwardOperator",
     "MatrixTomographicOperator",
     "BraggEdgeTomographicOperator",
     "bragg_edge_matrix",

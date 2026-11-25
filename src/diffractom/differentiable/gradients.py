@@ -102,11 +102,8 @@ class PFGradient:
         if op.projector == "fft":
             op.fradon.forward(c, k0, Kb, op.coeffs_sino_C, Kmax)
             return op.coeffs_sino_C
-        elif op.projector == "native":
-            op.radon.gather(c, op._img_k, k0, Kb, Kmax)
-            op.radon.forward(op._img_k, op.coeffs_sino_C, Kmax)
-        else:
-            op._radon_gratopy_forward(c, k0, Kb)
+        op.radon.gather(c, op._img_k, k0, Kb, Kmax)
+        op.radon.forward(op._img_k, op.coeffs_sino_C, Kmax)
         return op.coeffs_sino_C
 
     def __call__(self, c, r, groups=PF_GROUPS, curv=None):

@@ -25,8 +25,7 @@ diffractom/
 
 The top-level package exports (`diffractom.__all__`) `Material`, `IntensityModel`, `Grid`, `MatrixGrid`,
 `fov_support_mask`, `pyfai_gain`, `gain_from_pairs`, `SinglePhaseForwardOperator`,
-`LocalSinglePhaseForwardOperator`, `LocalSupport`, `QuadratureRule`, `estimate_L_power`, `MultiPhaseForwardOperator`,
-`BulkTextureForwardOperator`, `MatrixTomographicOperator`, `BraggEdgeTomographicOperator`, `bragg_edge_matrix`,
+`LocalSinglePhaseForwardOperator`, `LocalSupport`, `QuadratureRule`, `estimate_L_power`, `MatrixTomographicOperator`, `BraggEdgeTomographicOperator`, `bragg_edge_matrix`,
 the solvers `SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`, `OSEMPoisson`, `FISTAHuber`, `FISTAL2`, `FISTASum`,
 `em_scales`, `OrientationTree`, `estimate_L_sum`, `estimate_L_power_streamed` and the reinterpolation functions (`build_interpolation_kernelSO3`, `interpolateSO3`,
 `build_interpolation_kernelS2`, `interpolateS2`, `project_rotations_to_s2`).
@@ -37,7 +36,6 @@ the solvers `SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`, `OSEMPoisson`, `FISTA
 |-------|-------|--------------|
 | Coefficients `x` | `(K, Ny, Nx)`: `x[k]` is the image of orientation k (rows y, columns x) | C |
 | Data `b` (single-phase operator) | `(N_Omega, My, N_eta * N_rings)`, i.e. `(N_Omega, My, N_eta, N_rings)` flattened with rings fastest | C |
-| Data `b` (multi-phase operator) | `(N_Omega, My, N_eta * N_theta)` with `N_theta` detector 2θ bins | C |
 | Weights (FISTAHuber) | `N_eta * N_rings` elements, e.g. `(N_eta, N_rings)` | C |
 | Support mask | `(Ny, Nx)`, boolean | C |
 
@@ -74,10 +72,6 @@ older `j_direction_0` entry, for instance, is ignored).
 | `detector_direction_origin` | [3] | Direction of η = 0 on the detector. |
 | `detector_direction_positive_90` | [3] | Direction of η = 90° on the detector. |
 | `cor_offset` | float | Centre-of-rotation offset in pixels. |
-| `peak_width` | float | Gaussian peak width in degrees 2θ (`MultiPhaseForwardOperator` only). |
-
-`BulkTextureForwardOperator` has no tomographic part and does not use `Nx`,
-`Ny`, `My` or `cor_offset`.
 
 ## `crystallography`
 
@@ -89,7 +83,6 @@ older `j_direction_0` entry, for instance, is ignored).
 | `space_group_centering.py` | Space-group number/symbol table (`resolve_space_group`) and the integral (centering) reflection conditions. |
 | `lattice.py` | Direct lattice matrices for the crystal systems (`cubic`, `tetragonal`, `orthorhombic`, `hexagonal`, `trigonal_rhombohedral`, `monoclinic`, `triclinic`) and `reciprocal_lattice(A)` = 2π (A⁻¹)ᵀ. |
 | `point_groups.py` | Proper point groups as tuples of `scipy.spatial.transform.Rotation`: `trivial`, `cyclic_2`, `cyclic_3`, `cyclic_4`, `cyclic_6`, `orthorhombic`, `trigonal`, `tetragonal`, `hexagonal`, `tetrahedral`, `cubic` (= `octahedral`). |
-| `neutron_material.py` | `NeutronMaterial`, a cubic material defined by neutron scattering parameters, for Bragg-edge modelling. |
 
 ### `Material`
 
@@ -156,8 +149,6 @@ passed; select the device with the `PYOPENCL_CTX` environment variable.
 | Module | Contents |
 |--------|----------|
 | `single_phase_forward_operator.py` | `SinglePhaseForwardOperator`, `estimate_L_power` (rings from `crystallography.intensity.group_reflections_into_rings`). |
-| `multi_phase_forward_operator.py` | `MultiPhaseForwardOperator`. |
-| `bulk_texture_forward_operator.py` | `BulkTextureForwardOperator`. |
 | `matrix_tomographic_operator.py` | `MatrixTomographicOperator`. |
 | `bragg_edge_tomographic_operator.py` | `BraggEdgeTomographicOperator`, `build_bragg_matrix_cpu`, `build_bragg_matrix_gpu`, `build_bragg_matrix_quadrature`. |
 | `parallel_radon.py` | `ParallelRadon`, the parallel-beam Radon transform vectorised over orientations. |
@@ -186,9 +177,9 @@ and azimuthal bin. Arguments:
     stored in part and generated in part.
 - `projector`: `"auto"` (default: `"fft"` above 400 x 400 pixels when pyvkfft is
   installed, else `"native"`), `"native"` (`ParallelRadon`), `"fft"` (Fourier
-  slice, `FourierRadon`) or `"gratopy"`. Native and gratopy agree to float32
-  rounding with `radon_kernel="hat"`; the native default is `"trapezoid"` (the
-  pixel footprint).
+  slice, `FourierRadon`). With `radon_kernel="hat"` the native projector agrees
+  with gratopy (the projector before 0.2.0) to float32 rounding; the default is
+  `"trapezoid"` (the pixel footprint).
 - Defaults that changed results, and the arguments that reproduce earlier ones:
   `quadrature="auto"` (Gauss, since 0.3.0; `"midpoint"` before),
   `radon_kernel="trapezoid"` (`"hat"` before), `pf_cutoff_sigma=4` (`None` =
@@ -200,19 +191,6 @@ and azimuthal bin. Arguments:
 Array indices are 64-bit, so the coefficient and data arrays may exceed 2³¹
 elements. A single orientation batch must stay below 2³¹ elements, and the
 operator raises an error that asks for a lower `max_gb` otherwise.
-
-### `MultiPhaseForwardOperator(cfg, materials, grids, two_thetas, max_gb, ...)`
-
-Several materials, each with its own orientation grid. The pole-figure values
-of every reflection are convolved with a Gaussian of width `cfg["peak_width"]`
-(radians, as `Material.two_theta()`; change it with `set_peak_width`) onto the
-detector 2θ bins `two_thetas` (radians, uniformly spaced). The coefficient array has shape `(K_sum, Ny, Nx)`,
-with the coefficients of the materials one after the other.
-
-### `BulkTextureForwardOperator(cfg, material, grid, max_gb, ...)`
-
-The pole-figure transform without the tomographic part, `b = PF @ x`, for
-bulk texture measurements.
 
 ### `MatrixTomographicOperator(B, angles, N_Omega, My, Nx, Ny, K, N_seg, ...)`
 
@@ -384,7 +362,6 @@ t, mem_mb = logger.as_arrays()
 - **numpy** and **scipy**: arrays, rotations and KD-trees.
 - **pyopencl**: GPU computation.
 - **pyclblast** (CLBlast): batched GEMM.
-- **gratopy**: the alternative Radon projector.
 - **pyvkfft** (optional, `pip install ".[fft]"`): the Fourier-slice projector.
 - **matplotlib** (optional): `Grid.plot_stereographic`.
 - **h5py**, **orix**, **notebook** (optional, `pip install ".[examples]"`): the example notebook.

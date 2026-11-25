@@ -4,8 +4,6 @@ from .single_phase_forward_operator import SinglePhaseForwardOperator, estimate_
 from .local_forward_operator import LocalSinglePhaseForwardOperator
 from .local_support import LocalSupport
 from .quadrature import QuadratureRule
-from .multi_phase_forward_operator import MultiPhaseForwardOperator
-from .bulk_texture_forward_operator import BulkTextureForwardOperator
 from .matrix_tomographic_operator import MatrixTomographicOperator
 from .bragg_edge_tomographic_operator import (
     BraggEdgeTomographicOperator,
@@ -20,8 +18,6 @@ __all__ = [
     "LocalSupport",
     "estimate_L_power",
     "QuadratureRule",
-    "MultiPhaseForwardOperator",
-    "BulkTextureForwardOperator",
     "MatrixTomographicOperator",
     "BraggEdgeTomographicOperator",
     "bragg_edge_matrix",

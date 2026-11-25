@@ -5,7 +5,7 @@
 CFG_KEYS = frozenset({
     "Nx", "Ny", "My", "N_Omega", "N_eta", "angle_range", "eta_angle_range", "energy", "cor_offset", "voxel_size",
     "k_direction_0", "p_direction_0", "detector_direction_origin", "detector_direction_positive_90",
-    "N_Omega_subdivisions", "N_eta_subdivisions", "peak_width",
+    "N_Omega_subdivisions", "N_eta_subdivisions",
 })
 
 

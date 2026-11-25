@@ -164,7 +164,7 @@ class FISTAHuber:
 
         Parameters
         ----------
-        operator : SinglePhaseForwardOperator or MultiPhaseForwardOperator
+        operator : SinglePhaseForwardOperator, LocalSinglePhaseForwardOperator or MatrixTomographicOperator
         prox_kind : str
             One of 'nonneg', 'l1', 'nonneg_l1', 'nonneg_tv'.
         lam : float

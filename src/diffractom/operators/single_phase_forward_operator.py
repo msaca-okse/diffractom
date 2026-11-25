@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any, Mapping
 import pyopencl as cl
 import pyopencl.array as clarray
-import gratopy
 from pyclblast import gemmStridedBatched
 from ._cfg import merge_cfg
 from ..utils.grid import Grid
@@ -16,7 +15,7 @@ from ..crystallography.intensity import (as_intensity_model, group_reflections_i
 from scipy.spatial.transform import Rotation as R
 from .create_pfo_matrix import build_pf_program
 from .quadrature import DEFAULT_TOL, QuadratureRule, grid_sigma_min, setup_quadrature  # noqa: F401
-from .pf_kernels import build_all_opencl
+from .pf_kernels import build_pf_kernels
 from ..utils.device_memory import free_device_bytes
 from .pf_generate import CAND_BYTES, NNZ_BYTES, SparsePFGenerator
 from .parallel_radon import ParallelRadon
@@ -182,7 +181,7 @@ class SinglePhaseForwardOperator:
         sparse_max_fill_partial: float = 0.1,
         sparse_max_gb: float | None = None,
         projector: str = "auto",
-        radon_kernel: str | None = None,
+        radon_kernel: str = "trapezoid",
         fft_max_gb: float = 1.5,
         reserve_coefficient_arrays: int = 3,
         pf_cutoff_sigma: float | None = 4.0,
@@ -302,21 +301,20 @@ class SinglePhaseForwardOperator:
             buffers and a 1 GB margin. The solver's arrays take priority: a large
             sparse matrix (e.g. a dense uniform grid) is not stored, but generated
             batch by batch in every call (``pf_mode="generated"``).
-        projector : {"auto", "native", "fft", "gratopy"}
+        projector : {"auto", "native", "fft"}
             Parallel-beam Radon transform used for the tomographic part.
-            ``"native"`` is diffractom's ParallelRadon, vectorised over the orientations;
-            ``"gratopy"`` uses gratopy (pixel samples spread onto the detector bins with a
-            hat weight; with ``radon_kernel="hat"`` the two agree to float32 rounding); the
-            native one is 2-8x faster for many orientations.
+            ``"native"`` is diffractom's ParallelRadon, vectorised over the orientations
+            (with ``radon_kernel="hat"`` it agrees with gratopy, the projector before 0.2.0, to
+            float32 rounding).
             ``"fft"`` (FourierRadon) computes the projections through the Fourier slice
             theorem (needs pyvkfft): the same geometry, a more accurate discretisation
             (against exact line integrals about 1e-5 instead of 0.5-1.5 %, so results
             differ from the native projector by about 1 %), and faster for large grids.
             ``"auto"`` (default): "fft" for grids of more than 400 x 400 pixels (if pyvkfft
             is installed), "native" otherwise.
-        radon_kernel : {None, "trapezoid", "hat"}
+        radon_kernel : {"trapezoid", "hat"}
             Only for the native projector: how a pixel is spread over the detector bins (see ParallelRadon).
-            Default (None): "trapezoid", the pixel's footprint on the detector (distance-driven).
+            Default: "trapezoid", the pixel's footprint on the detector (distance-driven).
             "hat": linear interpolation, the discretisation of gratopy and diffractom's default until 0.2.0; it
             modulates projections from bin to bin near 45 and 135 degrees (6.7 % at exactly 45 degrees), and
             results differ from the trapezoid's at that level. Pass "hat" to reproduce earlier results bitwise.
@@ -407,7 +405,7 @@ class SinglePhaseForwardOperator:
         self.image_width = float(self.Nx) if vs is None else float(vs) * max(self.Nx, self.Ny)
         self.angle_range = np.array(self.cfg['angle_range'])/180*np.pi
         delta = (self.angle_range[1] - self.angle_range[0]) / self.N_Omega
-        # Coarse angles centered in their intervals (for gratopy projection)
+        # projection angles: the centers of the N_Omega bins
         self.angles = np.linspace(self.angle_range[0], self.angle_range[1], self.N_Omega, endpoint=False) + delta / 2
         self.eta_angle_range = np.array(self.cfg.get('eta_angle_range', [0, 360])) / 180 * np.pi
         eta_delta = (self.eta_angle_range[1] - self.eta_angle_range[0]) / self.N_eta
@@ -423,11 +421,10 @@ class SinglePhaseForwardOperator:
 
 
         # --- build kernels ---
-        self.prg, self.k, self.pf_prg = build_all_opencl(self.ctx, ts=16)
+        self.k = build_pf_kernels(self.ctx, spmm_ty=SPMM_TY)
         if self.reflection_two_theta:
             self.pf_cut_options = self.pf_cut_options + ["-DAXIS_THETA"]
         self.pf_prg = build_pf_program(self.ctx, self.pf_cut_options + self.quad_options)
-        self.pfmatrix_eval_kernel = cl.Kernel(self.pf_prg, "pfmatrix_eval")
         self.pfpoles_kernel = cl.Kernel(self.pf_prg, "pfmatrix_eval_poles")
 
 
@@ -444,13 +441,13 @@ class SinglePhaseForwardOperator:
 
 
         # --- tomographic projector ---
-        if projector not in ("auto", "native", "fft", "gratopy"):
-            raise ValueError(f"projector must be 'auto', 'native', 'fft' or 'gratopy', not {projector!r}")
+        if projector not in ("auto", "native", "fft"):
+            raise ValueError(f"projector must be 'auto', 'native' or 'fft', not {projector!r}")
         if projector == "auto":
             projector = "fft" if self.Nx * self.Ny > AUTO_FFT_PIXELS and fourier_radon.available() else "native"
-        if radon_kernel is None:
-            radon_kernel = "trapezoid" if projector == "native" else "hat"
-        if radon_kernel != "hat" and projector != "native":
+        if radon_kernel not in ("trapezoid", "hat"):
+            raise ValueError(f"radon_kernel must be 'trapezoid' or 'hat', not {radon_kernel!r}")
+        if radon_kernel != "trapezoid" and projector != "native":
             raise ValueError(f"radon_kernel={radon_kernel!r} needs the native projector (projector is {projector!r})")
         self.radon_kernel = radon_kernel
         self.projector = projector
@@ -465,8 +462,6 @@ class SinglePhaseForwardOperator:
         # transpose (legacy grids without voxel_size are unchanged)
         self._bp_scale = 1.0 if self.voxel_size is None else self.voxel_size ** 2
         angle_weight = angle_weight * self._bp_scale
-        if projector == "gratopy" and self.voxel_size is not None:
-            raise NotImplementedError("voxel_size with the gratopy projector (use 'native' or 'fft')")
         if projector == "fft":
             self.fradon = fourier_radon.FourierRadon(
                 self.queue,
@@ -479,8 +474,7 @@ class SinglePhaseForwardOperator:
                 angle_weights=angle_weight,
                 max_gb=fft_max_gb,
             )
-            self.PS = None
-        elif projector == "native":
+        else:
             self.radon = ParallelRadon(
                 self.queue,
                 (self.Nx, self.Ny),
@@ -493,9 +487,6 @@ class SinglePhaseForwardOperator:
                 bins_per_item=3,
                 kernel=radon_kernel,
             )
-            self.PS = None
-        else:
-            self._make_gratopy_settings()
         assert self.queue.context.int_ptr == self.ctx.int_ptr
 
 
@@ -526,20 +517,6 @@ class SinglePhaseForwardOperator:
             else:
                 how = f"re-evaluated in {len(self.batches)} batches per call"
             print(f"PF matrix: {self.pf_mode}, {how}")
-
-
-    def _make_gratopy_settings(self):
-        self.PS = gratopy.ProjectionSettings(
-            self.queue,
-            gratopy.PARALLEL,
-            (self.Nx, self.Ny, self.K_batch_max),
-            self.angles,
-            n_detectors=self.My,
-            image_width=self.image_width,
-            detector_width=self.My,
-            detector_shift=self.cor_offset,
-            angle_weights=np.full(len(self.angles), np.pi / len(self.angles)),  # adjoint = transpose (see above)
-        )
 
 
     def support_mask(self):
@@ -869,29 +846,13 @@ class SinglePhaseForwardOperator:
             "C",
         )
 
-        if self.projector == "fft":
-            pass  # reads and writes the coefficients directly
-        elif self.projector == "native":
+        if self.projector == "native":
             # image batch, orientations fastest: (Nx*Ny, K_batch_max)
             self._img_k = _alloc(
                 "_img_k",
                 (self.Nx * self.Ny * self.K_batch_max,),
                 np.float32,
                 "C",
-            )
-        else:
-            self.coeffs_sino_F = _alloc(
-                "coeffs_sino_F",
-                (self.PS.n_detectors, self.PS.n_angles, self.K_batch_max),
-                np.float32,
-                "F",
-            )
-
-            self._coeffs_batch_F = _alloc(
-                "_coeffs_batch_F",
-                (self.Nx, self.Ny, self.K_batch_max),
-                np.float32,
-                "F",
             )
 
         if dense:
@@ -930,7 +891,7 @@ class SinglePhaseForwardOperator:
         """An estimate of the GPU memory held by the operator: batch buffers, the stored sparse PF
         matrix, the generator's and the FFT projector's scratch buffers, the geometry."""
         n = 0
-        for name in ("coeffs_sino_C", "_img_k", "coeffs_sino_F", "_coeffs_batch_F", "_basis_batch_kmax",
+        for name in ("coeffs_sino_C", "_img_k", "_basis_batch_kmax",
                      "coords_gpu", "poles_gpu"):
             a = getattr(self, name, None)
             if a is not None:
@@ -966,9 +927,7 @@ class SinglePhaseForwardOperator:
             self.fradon = None
         self.release_streamer()
         buffer_names = [
-            "coeffs_sino_F",
             "coeffs_sino_C",
-            "_coeffs_batch_F",
             "_img_k",
             "_basis_batch_kmax",
         ]
@@ -1401,15 +1360,12 @@ class SinglePhaseForwardOperator:
 
     def _rebatch(self, K_batch):
         """Batches of K_batch orientations (sparse modes: no dense PF batch buffer)."""
-        old = self.K_batch_max
-        for name in ("coeffs_sino_C", "_img_k", "coeffs_sino_F", "_coeffs_batch_F", "_basis_batch_kmax"):
+        for name in ("coeffs_sino_C", "_img_k", "_basis_batch_kmax"):
             arr = getattr(self, name, None)
             if arr is not None:
                 arr.base_data.release()
                 setattr(self, name, None)
         self.get_pf_batches_for_material(K_batch=K_batch)
-        if self.projector == "gratopy" and self.K_batch_max != old:
-            self._make_gratopy_settings()
         self.allocate_coefficient_buffer(dense=False)
 
 
@@ -1695,11 +1651,9 @@ class SinglePhaseForwardOperator:
         # 1) Radon transform of this batch -> coeffs_sino_C (R, My, Kmax)
         if self.projector == "fft":
             self.fradon.forward(src, k_src, Kb, self.coeffs_sino_C, Kmax)
-        elif self.projector == "native":
+        else:
             self.radon.gather(src, self._img_k, k_src, Kb, Kmax)
             self.radon.forward(self._img_k, self.coeffs_sino_C, Kmax)
-        else:
-            self._radon_gratopy_forward(src, k_src, Kb, K_src)
 
         # 2) PF matrix product, accumulated into data
         if self.pf_mode in ("sparse", "generated"):
@@ -1728,50 +1682,6 @@ class SinglePhaseForwardOperator:
             batched_gemm_clblast(self.queue, self.coeffs_sino_C, self._basis_batch_kmax.reshape((R, Kmax, CP)),
                                  data, R=R, M=My, K=Kmax, N=CP)
 
-
-
-    def _radon_gratopy_forward(self, coeffs, k0, Kb, Ktot=None):
-        """gratopy forward projection of orientations k0 .. k0+Kb-1 of coeffs, a (Ktot, Ny, Nx)
-        C-order array (Ktot: default K), into coeffs_sino_C."""
-        Nx, Ny, My, R, Kmax = self.Nx, self.Ny, self.My, self.N_Omega, self.K_batch_max
-        self._coeffs_batch_F.fill(0.0)
-        self.coeffs_sino_F.fill(0.0)
-        total = Nx * Ny * Kb
-        self.k.SLICE_COEFFS_K_BATCH_F(
-            self.queue, (total,), None,
-            coeffs.data, self._coeffs_batch_F.data,
-            np.int32(Nx), np.int32(Ny), np.int32(self.K if Ktot is None else Ktot), np.int32(Kb), np.int32(k0),
-        )
-        gratopy.forwardprojection(self._coeffs_batch_F, self.PS, sino=self.coeffs_sino_F)
-        total = R * My * Kmax
-        self.k.transpose_d_omega_k_f_to_c(
-            self.queue, (total,), None,
-            self.coeffs_sino_F.data, self.coeffs_sino_C.data,
-            np.int32(My), np.int32(R), np.int32(Kmax), np.int32(total),
-        )
-
-
-
-    def _radon_gratopy_backward(self, coeffs, k0, Kb, Ktot=None):
-        """gratopy backprojection of coeffs_sino_C into orientations k0 .. k0+Kb-1 of coeffs,
-        a (Ktot, Ny, Nx) C-order array (Ktot: default K)."""
-        Nx, Ny, My, R, Kmax = self.Nx, self.Ny, self.My, self.N_Omega, self.K_batch_max
-        self._coeffs_batch_F.fill(0.0)
-        self.coeffs_sino_F.fill(0.0)
-        total = R * My * Kmax
-        self.k.transpose_omega_d_k_c_to_d_omega_k_f(
-            self.queue, (total,), None,
-            self.coeffs_sino_C.data, self.coeffs_sino_F.data,
-            np.int32(R), np.int32(My), np.int32(Kmax), np.int32(total),
-        )
-        gratopy.backprojection(self.coeffs_sino_F, self.PS, img=self._coeffs_batch_F)
-        total = Nx * Ny * Kb
-        self.k.scatter_k_lastaxis_f(
-            self.queue, (total,), None,
-            coeffs.data, self._coeffs_batch_F.data,
-            np.int32(Nx), np.int32(Ny), np.int32(self.K if Ktot is None else Ktot), np.int32(k0), np.int32(Kb),
-            np.int32(total),
-        )
 
 
 
@@ -2026,11 +1936,9 @@ class SinglePhaseForwardOperator:
         # 2) backprojection into the target
         if self.projector == "fft":
             self.fradon.backward(self.coeffs_sino_C, Kmax, target, k_target, Kb)
-        elif self.projector == "native":
+        else:
             self.radon.backward(self.coeffs_sino_C, self._img_k, Kmax)
             self.radon.scatter(self._img_k, target, k_target, Kb, Kmax)
-        else:
-            self._radon_gratopy_backward(target, k_target, Kb, K_target)
 
 
 
