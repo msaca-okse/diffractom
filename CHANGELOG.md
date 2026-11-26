@@ -44,9 +44,10 @@ Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3
 
 ### Changed results
 - `em_scales`: the per-segment sums run over blocks of lines (float within a block, double across); scales agree
-  with 0.3 to about 1e-6 (relative), 5-20x faster on the GPU.
-- SO(3) / S² interpolation: the neighbors come from a KD-tree on the host, the CSR rows are sorted (the GPU build
-  filled rows in a random order, so repeated builds differed in rounding); weights computed in float64.
+  with 0.3 to about 1e-6 (relative); 13x faster (V100, 3 components, 180 x 121 x 864 data, 20 iterations: 0.55 s -> 0.04 s).
+- SO(3) / S² interpolation: the CSR rows are sorted (the GPU build filled them in a random order, so repeated builds
+  differed in rounding); building takes about 0.35 s longer for 2e4 x 2e4 (V100: 0.28 -> 0.63 s). Above 1e5 grid
+  orientations (`method="auto"`) the neighbors come from a KD-tree on the host (float64 weights).
 - `Material.filter_extinct` / `filter_by_two_theta` also update `h_vecs` and `point_group_matrices` (before, a
   `from_lattice_parameters(space_group_number=...)` material kept the vectors of the removed reflections).
 
