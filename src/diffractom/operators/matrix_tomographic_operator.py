@@ -3,20 +3,36 @@ import numpy as np
 import gc
 import pyopencl as cl
 import pyopencl.array as clarray
-import gratopy
 from pyclblast import gemmStridedBatched
-from .pf_kernels import build_pfo_program
 from .parallel_radon import ParallelRadon
+from .power import estimate_L_power
 from ..utils.arrays import as_host, check_device
 from ..utils.support import fov_support_mask
 
 
-def gratopy_angle_weights(queue, angles, Nx, Ny, My):
-    """The angle weights gratopy uses for these parallel-beam angles (half the angular gap to the
-    neighbours, modulo pi), so that the native projector's backward projection equals gratopy's."""
-    ps = gratopy.ProjectionSettings(queue, gratopy.PARALLEL, (Nx, Ny), np.asarray(angles, dtype=np.float64),
-                                    n_detectors=My)
-    return np.asarray(ps.angle_weights, dtype=np.float64)
+def gap_angle_weights(angles):
+    """Angle weights of parallel-beam projections at arbitrary angles: half the angular gap to the two
+    neighbors, modulo pi (angles equal modulo pi share their weights). The rule (and arithmetic) of gratopy's
+    automatic weights, which this operator used by default when it was built on gratopy."""
+    angles = np.asarray(angles, dtype=np.float64)
+    na = len(angles)
+    index = np.argsort(angles % np.pi)
+    srt = angles[index] % np.pi
+    ext = np.array(np.hstack([-np.pi + srt[-1], srt, srt[0] + np.pi]))
+    diff = 0.5 * (abs(ext[2:na + 2] - ext[0:na]))
+    i = 0
+    while i < na - 1:                      # repeated angles (modulo pi) share the mean weight
+        count, total = 1, diff[i]
+        while abs(srt[i] - srt[i + count]) < 1e-6:
+            total += diff[i + count]
+            count += 1
+            if i + count > na - 1:
+                break
+        diff[i:i + count] = total / count
+        i += count
+    out = np.zeros(diff.shape)
+    out[index] = diff
+    return out
 
 
 class MatrixTomographicOperator:
@@ -46,8 +62,7 @@ class MatrixTomographicOperator:
         verbose: bool = False,
         ctx: cl.Context | None = None,
         queue: cl.CommandQueue | None = None,
-        projector: str = "native",
-        radon_kernel: str | None = None,
+        radon_kernel: str = "trapezoid",
         angle_weights=None,
     ):
         """Initialise the matrix-tomographic operator.
@@ -74,23 +89,20 @@ class MatrixTomographicOperator:
         image_width_factor : float
             Voxel size in detector pixels (default 1). Larger voxels (e.g. Nx = My / 2 with image_width_factor = 2)
             keep the full detector resolution in the data while reducing the unknowns: an alternative to binning
-            the data. Needs the native projector with the trapezoid kernel when > 1.
+            the data. Needs the trapezoid kernel when > 1.
         verbose : bool
             Print the buffer allocation summary.
         ctx, queue : optional
             Existing OpenCL context/queue; created automatically if None.
-        projector : "native" (default) or "gratopy"
-            The tomographic projector: diffractom's ParallelRadon, or gratopy (pixel-driven with a hat kernel;
-            the default until 0.2.0). With radon_kernel="hat" the two agree to 2e-7.
-        radon_kernel : None (default), "trapezoid" or "hat"
-            With projector="native": how a pixel is spread over the detector bins (see ParallelRadon). Default:
+        radon_kernel : "trapezoid" (default) or "hat"
+            How a pixel is spread over the detector bins (see ParallelRadon). Default:
             "trapezoid", the pixel's footprint on the detector. "hat" is gratopy's kernel: when the voxels are as
             large as the detector bins it gives a bin-to-bin ripple of 6.7 % at 45 and 135 degrees, and it needs
             image_width_factor <= 1.
         angle_weights : None (default), "uniform" or an array of N_Omega weights
             Weights of the angles in the backward projection, i.e. in the adjoint (the solvers then
-            minimise the angle-weighted residual). None: gratopy's (half the angular gap to the
-            neighbouring angles), the same as with projector="gratopy". "uniform": pi / N_Omega each,
+            minimise the angle-weighted residual). None: half the angular gap to the
+            neighbouring angles (gap_angle_weights, as gratopy). "uniform": pi / N_Omega each,
             so that the backward projection is the adjoint up to one constant.
         """
         B = np.asarray(B)
@@ -99,12 +111,8 @@ class MatrixTomographicOperator:
         angles = np.asarray(angles, dtype=np.float64)
         if angles.shape != (N_Omega,):
             raise ValueError(f"angles must have shape ({N_Omega},), got {angles.shape}")
-        if projector not in ("native", "gratopy"):
-            raise ValueError(f"projector must be 'native' or 'gratopy', not {projector!r}")
-        if radon_kernel is None:
-            radon_kernel = "trapezoid" if projector == "native" else "hat"
-        if radon_kernel != "hat" and projector != "native":
-            raise ValueError("radon_kernel other than 'hat' needs projector='native'")
+        if radon_kernel not in ("trapezoid", "hat"):
+            raise ValueError(f"radon_kernel must be 'trapezoid' or 'hat', not {radon_kernel!r}")
         self.radon_kernel = radon_kernel
 
         self.N_Omega = N_Omega
@@ -116,7 +124,6 @@ class MatrixTomographicOperator:
         self.cor_offset = cor_offset
         self.verbose = verbose
         self.image_width_factor = image_width_factor
-        self.projector = projector
         self.angles = angles
 
         # --- context / queue ---
@@ -132,29 +139,17 @@ class MatrixTomographicOperator:
                 raise ValueError("angle_weights must be None, 'uniform' or an array")
             w = np.full(N_Omega, np.pi / N_Omega)
         elif angle_weights is None:
-            w = gratopy_angle_weights(self.queue, angles, Nx, Ny, My)
+            w = gap_angle_weights(angles)
         else:
             w = np.broadcast_to(np.asarray(angle_weights, dtype=np.float64), (N_Omega,)).copy()
         self.angle_weights = w
 
         image_width = self.Nx * self.image_width_factor
-        if projector == "native":
-            # channels fastest, padded to a multiple of 4 (zero rows of B for the padding)
-            self.Kstride = -(-K // 4) * 4
-            self.radon = ParallelRadon(self.queue, (Nx, Ny), angles, My, image_width=image_width,
-                                       detector_width=My, detector_shift=cor_offset, angle_weights=w,
-                                       kernel=radon_kernel)
-            self.PS = None
-        else:
-            self.Kstride = K
-            self.radon = None
-            self.PS = gratopy.ProjectionSettings(
-                self.queue, gratopy.PARALLEL, (self.Nx, self.Ny, self.K), angles, angle_weights=w,
-                n_detectors=self.My, image_width=image_width, detector_width=self.My,
-                detector_shift=self.cor_offset)
-            self.prg = build_pfo_program(self.ctx)
-            self.transpose_f_to_c = cl.Kernel(self.prg, "transpose_d_omega_k_f_to_c")
-            self.transpose_c_to_f = cl.Kernel(self.prg, "transpose_omega_d_k_c_to_d_omega_k_f")
+        # channels fastest, padded to a multiple of 4 (zero rows of B for the padding)
+        self.Kstride = -(-K // 4) * 4
+        self.radon = ParallelRadon(self.queue, (Nx, Ny), angles, My, image_width=image_width,
+                                   detector_width=My, detector_shift=cor_offset, angle_weights=w,
+                                   kernel=radon_kernel)
 
         # --- B and B^T on the GPU (rows K .. Kstride-1 zero) ---
         Bp = np.zeros((N_Omega, self.Kstride, N_seg), dtype=np.float32)
@@ -177,12 +172,8 @@ class MatrixTomographicOperator:
 
         # sinogram, channels fastest: (N_Omega, My, Kstride), C order
         _alloc("sino_C", (self.N_Omega, self.My, self.Kstride), np.float32)
-        if self.projector == "native":
-            # images, channels fastest: (Ny * Nx, Kstride)
-            _alloc("img_k", (self.Nx * self.Ny * self.Kstride,), np.float32)
-        else:
-            # gratopy's sinogram, F order: (My, N_Omega, K)
-            _alloc("sino_F", (self.My, self.N_Omega, self.K), np.float32, "F")
+        # images, channels fastest: (Ny * Nx, Kstride)
+        _alloc("img_k", (self.Nx * self.Ny * self.Kstride,), np.float32)
 
         total_bytes = sum(a.nbytes for _, a in buffers) + self.B_gpu.nbytes + self.BT_gpu.nbytes
         self.total_bytes = total_bytes
@@ -242,15 +233,8 @@ class MatrixTomographicOperator:
         check_device(data, self.data_shape, "data")
 
         # 1) tomographic projection -> sino_C (N_Omega, My, Kstride)
-        if self.projector == "native":
-            self.radon.gather(coeffs, self.img_k, 0, self.K, self.Kstride)
-            self.radon.forward(self.img_k, self.sino_C, self.Kstride)
-        else:
-            # (Nx, Ny, K) F (the same memory as (K, Ny, Nx) C) -> (My, N_Omega, K) F -> (N_Omega, My, K) C
-            gratopy.forwardprojection(coeffs.transpose((2, 1, 0)), self.PS, sino=self.sino_F)
-            total = self.N_Omega * self.My * self.K
-            self.transpose_f_to_c(self.queue, (total,), None, self.sino_F.data, self.sino_C.data,
-                                  np.int32(self.My), np.int32(self.N_Omega), np.int32(self.K), np.int32(total))
+        self.radon.gather(coeffs, self.img_k, 0, self.K, self.Kstride)
+        self.radon.forward(self.img_k, self.sino_C, self.Kstride)
 
         # 2) batched GEMM: data[o] = sino_C[o] @ B[o], (My, Kstride) @ (Kstride, N_seg)
         _batched_gemm(self.queue, self.sino_C, self.B_gpu, data, R=self.N_Omega, M=self.My,
@@ -289,84 +273,16 @@ class MatrixTomographicOperator:
                       K_inner=self.N_seg, N=self.Kstride, alpha=1.0, beta=0.0)
 
         # 2) backprojection
-        if self.projector == "native":
-            self.radon.backward(self.sino_C, self.img_k, self.Kstride)
-            self.radon.scatter(self.img_k, coeffs, 0, self.K, self.Kstride)
-        else:
-            total = self.N_Omega * self.My * self.K
-            self.transpose_c_to_f(self.queue, (total,), None, self.sino_C.data, self.sino_F.data,
-                                  np.int32(self.N_Omega), np.int32(self.My), np.int32(self.K), np.int32(total))
-            # (My, N_Omega, K) F -> (Nx, Ny, K) F, the same memory as (K, Ny, Nx) C
-            gratopy.backprojection(self.sino_F, self.PS, img=coeffs.transpose((2, 1, 0)))
+        self.radon.backward(self.sino_C, self.img_k, self.Kstride)
+        self.radon.scatter(self.img_k, coeffs, 0, self.K, self.Kstride)
 
-    def estimate_L_power(self, niter=20, seed=0, eps=1e-30, verbose=1):
-        """Estimate the Lipschitz constant L = ||A^T A|| via power iteration.
-
-        Parameters
-        ----------
-        niter : int
-            Number of power iterations.
-        seed : int
-            RNG seed for initial vector.
-        eps : float
-            Small constant to avoid division by zero.
-        verbose : int
-            Print per-iteration diagnostics.
-
-        Returns
-        -------
-        L_est : float
-        """
-        if niter < 1:
-            raise ValueError("niter must be >= 1")
-
-        q = self.queue
-        rng = np.random.default_rng(seed)
-
-        x = clarray.empty(q, self.coeff_shape, np.float32)
-        Ax = clarray.empty(q, (self.N_Omega, self.My, self.N_seg), np.float32, order="C")
-        z = clarray.empty(q, x.shape, np.float32)
-
-        # drawn as (Nx, Ny, K), pixel fastest: the same start as before the (K, Ny, Nx) layout
-        x_host = np.ascontiguousarray(rng.standard_normal((self.Nx, self.Ny, self.K)).astype(np.float32).transpose(2, 1, 0))
-        cl.enqueue_copy(q, x.data, x_host)
-        q.finish()
-
-        xnorm = float(np.sqrt(clarray.vdot(x, x).get()) + eps)
-        x *= np.float32(1.0 / xnorm)
-        q.finish()
-
-        L_est = 0.0
-        for it in range(niter):
-            self.direct_cl(x, Ax)
-            self.adjoint_cl(Ax, z)
-            q.finish()
-
-            num = float(clarray.vdot(x, z).get())
-            den = float(clarray.vdot(x, x).get()) + eps
-            L_est = num / den
-
-            znorm = float(np.sqrt(clarray.vdot(z, z).get()) + eps)
-            z *= np.float32(1.0 / znorm)  # in place: no third coefficient-sized array
-            x, z = z, x
-            q.finish()
-
-            if verbose:
-                print(f"[power {it + 1:02d}] L_est={L_est:.6e}  ||z||={znorm:.6e}")
-
-        # --- GPU cleanup ---
-        for arr in (x, Ax, z):
-            if arr.base_data is not None:
-                arr.base_data.release()
-        del x, Ax, z, x_host
-        gc.collect()
-        q.finish()
-
-        return float(L_est)
+    def estimate_L_power(self, niter=20, seed=0, eps=1e-30, verbose=0):
+        """L = ||A^T A|| by power iteration (operators.power.estimate_L_power)."""
+        return estimate_L_power(self, niter=niter, seed=seed, eps=eps, verbose=verbose)
 
     def free_memory(self):
         """Release OpenCL buffers and remove corresponding attributes."""
-        for name in ("sino_F", "sino_C", "img_k", "B_gpu", "BT_gpu"):
+        for name in ("sino_C", "img_k", "B_gpu", "BT_gpu"):
             arr = getattr(self, name, None)
             if arr is None:
                 continue

@@ -18,6 +18,7 @@ A^T y) and five data-sized ones (data, dual, Sigma, A x_bar, A x). Streamed (Num
 pass over the orientation batches per iteration (x and T up, x down; A^T y, the update and the forward of the new
 x_bar on the GPU, so x_bar is never stored), the data-sized arrays on the GPU.
 """
+import warnings
 import time
 
 import numpy as np
@@ -121,7 +122,7 @@ class PDHGPoisson:
     """Chambolle-Pock for the Poisson deviance (module docstring): an alternative to FISTAPoisson with the same model
     and arguments (run(x0, b, niter, weights, gain, background, ...)); coefficients on the GPU."""
 
-    def __init__(self, operator, prox_kind="nonneg", lam=0.0, support="fov", eps_counts=1e-3, rho="auto"):
+    def __init__(self, operator, *, prox_kind="nonneg", lam=0.0, support="fov", eps_counts=1e-3, rho="auto"):
         """rho = sigma0 / tau0 (tau0 sigma0 = 1): larger rho, larger dual steps and smaller primal steps. "auto"
         (default): rho = RHO_AUTO / mean(b)^2, the mean over the counted data points (the primal variable scales with
         the data, the dual one does not). RHO_AUTO = 3e4 is calibrated for SinglePhaseForwardOperator (normalized=True)
@@ -133,6 +134,9 @@ class PDHGPoisson:
             raise ValueError("PDHGPoisson supports prox_kind 'nonneg' and 'nonneg_l1'")
         self.op = operator
         self.ctx, self.queue = operator.ctx, operator.queue
+        if lam and prox_kind != "nonneg_l1":
+            warnings.warn(f"lam={lam} is ignored with prox_kind={prox_kind!r}; use prox_kind='nonneg_l1'",
+                          stacklevel=2)
         self.lam = float(lam) if prox_kind == "nonneg_l1" else 0.0
         self.eps_counts = float(eps_counts)
         self.rho = rho if rho == "auto" else float(rho)
@@ -156,7 +160,7 @@ class PDHGPoisson:
                                    self._part.data, cl.LocalMemory(8 * l[0]))
         return float(self._part[:ng].get().sum())
 
-    def run(self, x0, b, niter, weights=None, gain=None, background=None, verbose=0, diagnostics_interval=10,
+    def run(self, x0, b, niter, *, weights=None, gain=None, background=None, verbose=0, diagnostics_interval=10,
             callback=None, state=None):
         """As FISTAPoisson.run. A NumPy x0 is streamed (operators with orientation batches; x and the steps T in host
         memory, x updated in place and returned), a pyopencl x0 stays on the GPU. state: the solver.state of an

@@ -100,7 +100,7 @@ def test_families_and_laue_rotations(tmp_path, sg_name, cell):
     n_proper = len({tuple((W * (1 if round(np.linalg.det(W)) > 0 else -1)).ravel()) for W in rots})
     assert len(R) == n_proper
     np.testing.assert_allclose(np.einsum("gij,gkj->gik", R, R), np.broadcast_to(np.eye(3), R.shape), atol=1e-5)
-    B = mat._compute_reciprocal_lattice_matrix()
+    B = mat.reciprocal_lattice
     for r in mat.reflections[:10]:
         h = np.array(r["hkl"], dtype=float)
         images = np.einsum("gij,j->gi", R, B @ h)
@@ -112,9 +112,9 @@ def test_form_factors_match_gemmi_it92():
     """Every element of the Cromer-Mann table against gemmi's IT92 coefficients, f0(sin(theta)/lambda) for
     s = 0 ... 2 / Å. (xfab's table is not a usable reference: its constant term is off by -1 for many elements,
     e.g. f0_Al(0) = 12, and has the wrong sign for B, N, Cl.)"""
-    from diffractom.crystallography.form_factors import _FORM_FACTOR_DATA, form_factor_array
+    from diffractom.crystallography.form_factors import FORM_FACTOR_DATA, form_factor_array
     s_vals = np.linspace(0, 2.0, 41)
-    for el in _FORM_FACTOR_DATA:
+    for el in FORM_FACTOR_DATA:
         it92 = gemmi.Element(el).it92
         ref = np.array([it92.calculate_sf(float(s) ** 2) for s in s_vals])
         np.testing.assert_allclose(form_factor_array(el, 4 * np.pi * s_vals), ref, rtol=2e-3, atol=2e-3, err_msg=el)
@@ -145,7 +145,7 @@ def test_cif_without_operations_uses_space_group(tmp_path):
         "_atom_site_label", "_atom_site_type_symbol", "_atom_site_fract_x", "_atom_site_fract_y",
         "_atom_site_fract_z", "_atom_site_U_iso_or_equiv", "Al1 Al3+ 0 0 0 0.0108"]) + "\n")
     mat = Material.from_cif(cif, wavelength_A=WAVELENGTH, min_two_theta=0.02, max_two_theta=0.6)
-    assert len(mat._basis_frac) == 4                                  # fcc: 4 atoms in the cell
+    assert len(mat.basis_frac) == 4                                  # fcc: 4 atoms in the cell
     hkl = mat.reflections["hkl"]
     assert np.all((hkl % 2 == 0).all(axis=1) | (hkl % 2 != 0).all(axis=1))   # only unmixed hkl remain
     s = 1 / (2 * mat.reflections["d_spacing"])
@@ -191,7 +191,7 @@ def test_ring_intensities_and_scale_factors():
     np.testing.assert_allclose(f * s, (f * s)[0])
     np.testing.assert_allclose(np.exp(np.mean(np.log(f))), 1.0)
     bare = Material.from_lattice_parameters(a=4.0495, b=4.0495, c=4.0495, alpha=90, beta=90, gamma=90,
-                                            symmetry_group="cubic", wavelength_A=WAVELENGTH,
+                                            crystal_system="cubic", wavelength_A=WAVELENGTH,
                                             min_two_theta=0.02, max_two_theta=0.6)
     with pytest.raises(ValueError):
         ring_scale_factors(bare, WAVELENGTH, model)

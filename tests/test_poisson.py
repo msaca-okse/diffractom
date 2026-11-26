@@ -62,14 +62,11 @@ class _HostOperator:
 
 
 def _context():
-    cl = pytest.importorskip("pyopencl")
-    try:
-        ctx = cl.create_some_context(interactive=False)
-    except Exception:  # no OpenCL device
-        pytest.skip("no OpenCL device")
+    from conftest import cl_context
+    ctx, queue = cl_context()
     if "cl_khr_fp64" not in ctx.devices[0].extensions:
         pytest.skip("the device has no double precision")
-    return ctx, cl.CommandQueue(ctx)
+    return ctx, queue
 
 
 def _problem(seed=0):
@@ -152,17 +149,17 @@ def test_poisson_solvers_streamed_equal_gpu():
     """With the coefficients in host memory (NumPy x0, several orientation batches) the iterates of FISTAPoisson and
     PDHGPoisson are those of the GPU-resident solvers (pyopencl x0), up to the order of the sums."""
     import pyopencl.array as clarray
-    from diffractom import Grid, Material, SinglePhaseForwardOperator
+    from diffractom import OrientationSet, Material, SinglePhaseForwardOperator
     from diffractom.optimization.fista_poisson import FISTAPoisson
     ctx, queue = _context()
-    mat = Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, symmetry_group="cubic",
+    mat = Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, crystal_system="cubic",
                                            wavelength_A=0.35, hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))
     cfg = {"Nx": 16, "Ny": 16, "My": 17, "N_Omega": 30, "angle_range": [0, 360], "cor_offset": 0.5,
            "N_eta": 36, "eta_angle_range": [0, 360], "energy": 12.398 / 0.35, "k_direction_0": [0, 0, 1],
            "p_direction_0": [1, 0, 0], "detector_direction_origin": [0, -1, 0],
            "detector_direction_positive_90": [0, 0, -1]}
     np.random.seed(3)
-    grid = Grid.from_random_fundamental_zone(40, "cubic", np.deg2rad(4.0))
+    grid = OrientationSet.random_fundamental_zone(40, "cubic", np.deg2rad(4.0))
     # dense PF batches of a few orientations, so that the streamed solver goes through several batches
     op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=5e-5, normalized=True, pf_mode="dense",
                                     ctx=ctx, queue=queue)

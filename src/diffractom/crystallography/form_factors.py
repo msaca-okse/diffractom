@@ -11,7 +11,7 @@ Ported from input/form-factors.js.
 # ---------------------------------------------------------------------------
 # Cromer-Mann coefficient table  {symbol: (a[4], b[4], c)}
 # ---------------------------------------------------------------------------
-_FORM_FACTOR_DATA: dict[str, tuple] = {
+FORM_FACTOR_DATA: dict[str, tuple] = {
     "H":  ([0.493002, 0.322912, 0.140191, 0.04081],
            [10.5109, 26.1257, 3.14236, 57.7997], 0.003038),
     "He": ([0.8734, 0.6309, 0.3112, 0.178],
@@ -218,7 +218,7 @@ def element_symbol(symbol: str) -> str:
     key = symbol.strip().capitalize()
     if key == "D":
         key = "H"
-    if key not in _FORM_FACTOR_DATA:
+    if key not in FORM_FACTOR_DATA:
         raise ValueError(f"No X-ray form factor for element {symbol!r} (Cromer-Mann table, neutral atoms).")
     return key
 
@@ -244,7 +244,7 @@ def form_factor(symbol: str, q: float) -> float:
 
 def form_factor_array(symbol: str, q_arr: np.ndarray) -> np.ndarray:
     """Vectorised form factor evaluation for a single element over many q values (raises for unknown elements)."""
-    a_coefs, b_coefs, c = _FORM_FACTOR_DATA[element_symbol(symbol)]
+    a_coefs, b_coefs, c = FORM_FACTOR_DATA[element_symbol(symbol)]
     q_arr = np.asarray(q_arr, dtype=float)
     s2 = (q_arr / (4.0 * np.pi)) ** 2
     f = np.full_like(q_arr, c)

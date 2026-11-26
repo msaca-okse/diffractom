@@ -13,18 +13,22 @@ For installation and a first example, see the [README](../README.md) and
 
 ```
 diffractom/
-├── crystallography/   Material, reflections, lattices, point groups, space groups
-├── operators/         Forward and adjoint operators (GPU)
-├── optimization/      FISTA solvers, proximal operators, TV prox
-└── utils/             Orientation grid, support masks, reinterpolation, GPU memory logger
+├── crystallography/      Material, reflections, ring intensities, lattices, point groups, space groups
+├── operators/            Forward and adjoint operators (GPU), local support, quadrature
+├── optimization/         Poisson solvers (FISTA, PDHG, SPDHG, OSEM), FISTA least squares / Huber, prox, TV, EM scales
+├── differentiable/       Gradients with respect to orientations, widths, geometry, lattice and absorption
+├── utils/                Orientation grids, support masks, gains, coverage, reinterpolation, GPU memory logger
+├── evaluation.py         Held-out splits and Poisson deviance
+├── odf_basis.py          Bulk ODF to orientation basis
+└── orientation_search.py Residual orientation search
 ```
 
-The top-level package exports `Material`, `Grid`, `fov_support_mask`,
-`SinglePhaseForwardOperator`, `MultiPhaseForwardOperator`,
-`BulkTextureForwardOperator`, `MatrixTomographicOperator`,
-`BraggEdgeTomographicOperator`, `FISTAHuber`, `FISTAL2`,
-`estimate_L_power_streamed` and the reinterpolation functions (`build_interpolation_kernelSO3`, `interpolateSO3`,
-`build_interpolation_kernelS2`, `interpolateS2`, `project_rotations_to_s2`).
+The top-level package exports (`diffractom.__all__`) `Material`, `IntensityModel`, `OrientationSet`,
+`fov_support_mask`, `pyfai_gain`, `gain_from_pairs`, `SinglePhaseForwardOperator`,
+`LocalSinglePhaseForwardOperator`, `LocalSupport`, `QuadratureRule`, `estimate_L_power`, `MatrixTomographicOperator`, `BraggEdgeTomographicOperator`, `bragg_edge_matrix`,
+the solvers `SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`, `OSEMPoisson`, `FISTAHuber`, `FISTASum`,
+`em_scales`, `OrientationTree`, `estimate_L_sum`, `estimate_L_power_streamed` and the reinterpolation functions (`build_so3_interpolation_kernel`, `interpolate_so3`,
+`build_s2_interpolation_kernel`, `interpolate_s2`, `project_rotations_to_s2`).
 
 ## Array conventions
 
@@ -32,8 +36,6 @@ The top-level package exports `Material`, `Grid`, `fov_support_mask`,
 |-------|-------|--------------|
 | Coefficients `x` | `(K, Ny, Nx)`: `x[k]` is the image of orientation k (rows y, columns x) | C |
 | Data `b` (single-phase operator) | `(N_Omega, My, N_eta * N_rings)`, i.e. `(N_Omega, My, N_eta, N_rings)` flattened with rings fastest | C |
-| Data `b` (multi-phase operator) | `(N_Omega, My, N_eta * N_theta)` with `N_theta` detector 2θ bins | C |
-
 | Weights (FISTAHuber) | `N_eta * N_rings` elements, e.g. `(N_eta, N_rings)` | C |
 | Support mask | `(Ny, Nx)`, boolean | C |
 
@@ -70,22 +72,20 @@ older `j_direction_0` entry, for instance, is ignored).
 | `detector_direction_origin` | [3] | Direction of η = 0 on the detector. |
 | `detector_direction_positive_90` | [3] | Direction of η = 90° on the detector. |
 | `cor_offset` | float | Centre-of-rotation offset in pixels. |
-| `peak_width` | float | Gaussian peak width in degrees 2θ (`MultiPhaseForwardOperator` only). |
-
-`BulkTextureForwardOperator` has no tomographic part and does not use `Nx`,
-`Ny`, `My` or `cor_offset`.
 
 ## `crystallography`
 
 | Module | Contents |
 |--------|----------|
-| `material.py` | `Material`: lattice, space group, reflections, reciprocal-lattice vectors and point-group operators. |
+| `material.py` | `Material`: a phase (cell, symmetry, atoms or neutron sites) and its reflection families. |
 | `cif_parser.py` | `parse_cif(path)`, a pure-Python CIF parser used by `Material.from_cif`. |
 | `form_factors.py` | X-ray atomic form factors (Cromer-Mann): `form_factor`, `form_factor_array`. |
 | `space_group_centering.py` | Space-group number/symbol table (`resolve_space_group`) and the integral (centering) reflection conditions. |
-| `lattice.py` | Direct lattice matrices for the crystal systems (`cubic`, `tetragonal`, `orthorhombic`, `hexagonal`, `trigonal_rhombohedral`, `monoclinic`, `triclinic`) and `reciprocal_lattice(A)` = 2π (A⁻¹)ᵀ. |
-| `point_groups.py` | Proper point groups as tuples of `scipy.spatial.transform.Rotation`: `trivial`, `cyclic_2`, `cyclic_3`, `cyclic_4`, `cyclic_6`, `orthorhombic`, `trigonal`, `tetragonal`, `hexagonal`, `tetrahedral`, `cubic` (= `octahedral`). |
-| `neutron_material.py` | `NeutronMaterial`, a cubic material defined by neutron scattering parameters, for Bragg-edge modelling. |
+| `cell.py` | `lattice_matrix(a, b, c, alpha, beta, gamma)` (columns = lattice vectors, ImageD11's frame), `reciprocal_lattice(A)` = 2π (A⁻¹)ᵀ, crystal systems from space groups or the metric. |
+| `symmetry.py` | Space-group operations on Miller indices (`hkl_operations`, `equivalent_hkls`) and as Cartesian Laue rotations (`laue_rotations_cartesian`). |
+| `scattering.py` | `xray_structure_factor` (form factors, Debye-Waller, anomalous dispersion) and `neutron_sf_squared`. |
+| `intensity.py` | `IntensityModel`, `reflection_intensities`, `ring_intensities`, `ring_scale_factors`, `group_reflections_into_rings`. |
+| `point_groups.py` | Proper point groups as tuples of `scipy.spatial.transform.Rotation`: `trivial`, `cyclic_2`, `cyclic_3`, `cyclic_4`, `cyclic_6`, `orthorhombic`, `trigonal`, `tetragonal`, `hexagonal`, `tetrahedral`, `cubic` (= `octahedral`); `for_crystal_system(name)` and `matrices(name)`. |
 
 ### `Material`
 
@@ -96,38 +96,46 @@ Factory methods (all keyword arguments after the first):
 mat = Material.from_cif("Al.cif", wavelength_A=0.35,
                         min_two_theta=np.deg2rad(2), max_two_theta=np.deg2rad(15))
 
-# From lattice parameters: no atomic basis, intensities 1 scaled by multiplicity
+# From lattice parameters: no atomic basis (no structure factors)
 mat = Material.from_lattice_parameters(a=4.05, space_group_number=225, wavelength_A=0.35,
                                        hkl_list=[(1, 1, 1), (2, 0, 0), (2, 2, 0)])
 
 # From a lattice matrix and a crystal system
 mat = Material.from_lattice_parameters(lattice_matrix=A, lattice_matrix_kind="direct",
-                                       symmetry_group="cubic", wavelength_A=0.35, hkl_list=hkls)
+                                       crystal_system="cubic", wavelength_A=0.35, hkl_list=hkls)
 
 # From neutron scattering sites (for Bragg-edge imaging)
 mat = Material.from_neutron_sites(sites, a=3.596, space_group_number=225)
 ```
 
-- **Radiation:** give either `wavelength_A` (Å) or `energy_kev` (keV).
+- **Radiation:** give either `wavelength_A` (Å) or `energy_keV` (keV).
 - **Reflections:** select them with `hkl_list`, a 2θ range
   (`min_two_theta` and `max_two_theta`, in radians) or a q range (`q_min`, `q_max`,
   in Å⁻¹, q = 2π/d).
-- **Space group:** `space_group_number` or `symbol` sets it. Reflections
+- **Space group:** `space_group_number` or `space_group_symbol` sets it. Reflections
   forbidden by the lattice centering are then removed (`filter_extinct`).
   Glide and screw extinctions are not applied, and R-centred groups assume
   hexagonal axes.
 
-Reflections are stored in the structured array `mat.reflections` with fields
-`hkl`, `multiplicity`, `d_spacing`, `two_theta` (radians) and `intensity`.
-Accessors: `hkls()`, `multiplicities()`, `two_theta()`, `d_spacings()`,
-`intensities()`, `reflection(i)` and `summary()`. `filter_by_intensity` and
-`filter_by_two_theta` remove reflections in place.
+Reflections are stored in the structured array `mat.reflections`, one row per
+family, with fields `hkl`, `multiplicity`, `d_spacing`, `two_theta` (radians)
+and `sf_squared` (|F|² of one reflection, NaN without atoms). Accessors:
+`hkls()`, `multiplicities()`, `two_theta()`, `d_spacings()`; `filter_extinct`
+and `filter_by_two_theta` remove reflections in place. Ring intensities
+(m |F|² with the Lorentz factor) are in `crystallography.intensity`.
 
-`compute_reflections` also computes the reciprocal-lattice vectors
-(`compute_h_vectors`) and the point-group operators (`attach_point_group`),
-which the operators read. The point group follows the crystal system:
+The cell is in `mat.direct_lattice` (columns = lattice vectors, ImageD11's
+crystal frame) and `mat.reciprocal_lattice` (with 2π); the atoms in
+`basis_frac`, `elements`, `occupancies`, `uiso`; the space-group operations in
+`sym_ops` and their Laue rotations in `laue_rotations`. `structure_factors(hkl)`
+gives X-ray F, `neutron_sf_squared(hkl)` neutron |F|² and
+`neutron_bragg_table(lam_min, lam_max)` the input of the Bragg-edge operator.
+
+`compute_reflections` also sets the arrays the operators read: `h_vecs`
+(B h), `h_vecs_normed` and `point_group_matrices` (the Laue rotations of the
+space group if known, otherwise the point group of the crystal system:
 triclinic → `trivial`, monoclinic → `cyclic_2`, orthorhombic, trigonal,
-tetragonal, hexagonal and cubic → the group of the same name. Note that
+tetragonal, hexagonal and cubic → the group of the same name). Note that
 `cyclic_2` rotates about z, while the conventional monoclinic unique axis is b.
 
 ## `operators`
@@ -151,13 +159,14 @@ passed; select the device with the `PYOPENCL_CTX` environment variable.
 
 | Module | Contents |
 |--------|----------|
-| `single_phase_forward_operator.py` | `SinglePhaseForwardOperator`, `estimate_L_power`, `group_reflections_into_rings`. |
-| `multi_phase_forward_operator.py` | `MultiPhaseForwardOperator`. |
-| `bulk_texture_forward_operator.py` | `BulkTextureForwardOperator`. |
+| `single_phase_forward_operator.py`, `single_phase/` | `SinglePhaseForwardOperator`: the class and its parts (geometry, PF matrix, omega subsets, products). |
+| `local_forward_operator.py`, `local_support.py` | `LocalSinglePhaseForwardOperator` and `LocalSupport` (the local basis). |
+| `sum_operator.py` | `SumOperator`: several phases predicting the same data. |
+| `power.py` | `estimate_L_power`. |
 | `matrix_tomographic_operator.py` | `MatrixTomographicOperator`. |
 | `bragg_edge_tomographic_operator.py` | `BraggEdgeTomographicOperator`, `build_bragg_matrix_cpu`, `build_bragg_matrix_gpu`, `build_bragg_matrix_quadrature`. |
 | `parallel_radon.py` | `ParallelRadon`, the parallel-beam Radon transform vectorised over orientations. |
-| `create_pfo_matrix.py`, `pf_kernels.py`, `*.cl` | OpenCL programs for pole-figure matrix evaluation, batched GEMM and sparse products. |
+| `pf_eval.py`, `pf_kernels.py`, `pf_generate.py`, `*.cl` | OpenCL programs for pole-figure matrix evaluation, batched GEMM and sparse products. |
 
 ### `SinglePhaseForwardOperator(cfg, material, grid, max_gb, ...)`
 
@@ -169,16 +178,26 @@ and azimuthal bin. Arguments:
   processed together.
 - `normalized`: if True, the pole-figure matrix is not scaled by the
   reflection intensities.
-- `pf_mode`: `"auto"` (default), `"sparse"` or `"dense"`.
+- `pf_mode`: `"auto"` (default), `"sparse"`, `"generated"` or `"dense"`.
   - The sparse mode evaluates the pole-figure matrix once and stores it in CSR
     format.
   - The dense mode applies it with batched GEMMs, re-evaluating it batch by
     batch when all orientations do not fit in one batch.
+  - The generated mode is the same sparse matrix, not stored but generated
+    batch by batch in every call (little memory).
   - `"auto"` chooses sparse unless the fill fraction exceeds `sparse_max_fill`
-    (default 0.1) or the matrix exceeds `sparse_max_gb`.
-- `projector`: `"native"` (default, `ParallelRadon`) or `"gratopy"`. They
-  agree to float32 rounding, and the native projector is faster for many
-  orientations.
+    (default 0.3), or exceeds `sparse_max_fill_partial` (default 0.1) when the
+    matrix does not fit in `sparse_max_gb`; a matrix that does not fit is
+    stored in part and generated in part.
+- `projector`: `"auto"` (default: `"fft"` above 400 x 400 pixels when pyvkfft is
+  installed, else `"native"`), `"native"` (`ParallelRadon`), `"fft"` (Fourier
+  slice, `FourierRadon`). With `radon_kernel="hat"` the native projector agrees
+  with gratopy (the projector before 0.2.0) to float32 rounding; the default is
+  `"trapezoid"` (the pixel footprint).
+- Defaults that changed results, and the arguments that reproduce earlier ones:
+  `quadrature="auto"` (Gauss, since 0.3.0; `"midpoint"` before),
+  `radon_kernel="trapezoid"` (`"hat"` before), `pf_cutoff_sigma=4` (`None` =
+  the old 3.46-sigma threshold).
 - `verbose`: prints a summary of the GPU buffers.
 
 `support_mask()` returns the `(Ny, Nx)` field-of-view mask used by the solvers.
@@ -187,48 +206,54 @@ Array indices are 64-bit, so the coefficient and data arrays may exceed 2³¹
 elements. A single orientation batch must stay below 2³¹ elements, and the
 operator raises an error that asks for a lower `max_gb` otherwise.
 
-### `MultiPhaseForwardOperator(cfg, materials, grids, two_thetas, max_gb, ...)`
-
-Several materials, each with its own orientation grid. The pole-figure values
-of every reflection are convolved with a Gaussian of width `cfg["peak_width"]`
-(degrees; change it with `set_peak_width`) onto the detector 2θ bins
-`two_thetas` (degrees). The coefficient array has shape `(K_sum, Ny, Nx)`,
-with the coefficients of the materials one after the other.
-
-### `BulkTextureForwardOperator(cfg, material, grid, max_gb, ...)`
-
-The pole-figure transform without the tomographic part, `b = PF @ x`, for
-bulk texture measurements.
-
 ### `MatrixTomographicOperator(B, angles, N_Omega, My, Nx, Ny, K, N_seg, ...)`
 
-Computes `b = B @ P(x)`, where P is the parallel-beam projection and `B` is a
-user-supplied matrix of shape `(N_Omega, K, N_seg)`. It also has an
-`estimate_L_power` method.
+Computes `b = B @ P(x)`, where P is the parallel-beam projection (diffractom's
+`ParallelRadon`, `radon_kernel` `"trapezoid"` or `"hat"`) and `B` is a
+user-supplied matrix of shape `(N_Omega, K, N_seg)`. `angles` are in radians;
+the default angle weights are half the gap to the neighboring angles (gratopy's
+rule, `gap_angle_weights`).
 
-### `BraggEdgeTomographicOperator(material, grid, beam_angles, lam, ...)`
+### `BraggEdgeTomographicOperator(material, grid, beam_angles_deg, wavelengths_A, ...)`
 
 A `MatrixTomographicOperator` for time-of-flight neutron Bragg-edge imaging.
-It builds `B` from a material with neutron sites, the orientation grid, the
-beam angles (degrees) and the wavelength grid `lam` (Å). The instrument pulse
-shape is set by `pulse_tail_fn`, e.g. `diffractom.utils.instrument.raden_pulse_tail`.
+It builds `B` (`bragg_edge_matrix`) from a material with neutron sites, an
+`OrientationSet`, the beam angles (degrees) and the wavelength grid (Å). The
+instrument pulse shape is set by `pulse_tail_fn`, e.g.
+`diffractom.utils.instrument.raden_pulse_tail`, the peak shape by `profile`
+(`"legacy"` or `"emg"`).
 
-### `estimate_L_power(op, niter=20, seed=0, eps=1e-30, verbose=1)`
+### `SumOperator(operators)`
 
-Estimates the Lipschitz constant ‖AᵀA‖ with a power iteration. The solvers
-need an upper bound, so pass a margin, e.g. `L=1.1 * estimate_L_power(op)`.
+The multi-phase model: `A x = sum_i A_i x_i` for operators with the same data
+shape (one `SinglePhaseForwardOperator` or `LocalSinglePhaseForwardOperator`
+per phase, with `rings` for windows the phases share). The coefficients are
+flat, the phases one after the other (`split` and `join` convert); the Poisson
+solvers and `FISTAHuber` run on it with all arrays on the GPU, including omega
+subsets (SPDHG, OSEM) and, for local-basis phases, TV.
+
+### `estimate_L_power(op, niter=20, seed=0, eps=1e-30, verbose=0)`
+
+Estimates the Lipschitz constant ‖AᵀA‖ with a power iteration, for any
+operator (`operators/power.py`). The solvers need an upper bound, so pass a
+margin, e.g. `L=1.1 * estimate_L_power(op)`.
 
 ## `optimization`
 
 | Module | Contents |
 |--------|----------|
-| `fista_huber.py` | `FISTAHuber`: FISTA with a Huber data term. |
-| `fista_l2.py` | `FISTAL2`: FISTA with a least-squares data term. |
+| `spdhg_poisson.py` | `SPDHGPoisson`: stochastic PDHG over omega subsets, Poisson deviance (recommended; README "Data terms and solvers"). |
+| `pdhg_poisson.py` | `PDHGPoisson`: PDHG, Poisson deviance. |
+| `fista_poisson.py` | `FISTAPoisson`: FISTA with backtracking, Poisson deviance. |
+| `osem_poisson.py` | `OSEMPoisson`: ordered-subsets EM (dense, overlapping problems). |
+| `em_scales.py` | `em_scales`: EM updates of per-segment or per-ring scale factors. |
+| `fista_sum.py` | `FISTASum`, `estimate_L_sum`: data that are the sum of several operators' predictions, one coefficient set per operator (e.g. one `SinglePhaseForwardOperator` per phase). |
+| `fista_huber.py` | `FISTAHuber`: FISTA with a Huber data term (`huber_delta=np.inf`: least squares). |
 | `prox.py` | Non-negativity and L1 proximal operators, support projection. |
 | `prox_tv.py` | Non-negative total-variation prox (Chambolle), applied per orientation channel. |
 | `launch.py` | Launch sizes for the 64-bit-indexed element-wise kernels. |
 
-### `FISTAHuber` and `FISTAL2`
+### `FISTAHuber`
 
 ```python
 solver = FISTAHuber(op, prox_kind="nonneg", lam=0.0, L=1.1 * L_est, huber_delta=30)
@@ -242,7 +267,7 @@ The constructor arguments are:
 - `L` or `tau`: give `L` (the step is 1/L) or the step `tau` directly.
 - `tv_niter`: the number of inner iterations of the TV prox.
 - `huber_delta`: the threshold between the quadratic and linear parts of the
-  Huber loss. It applies to `FISTAHuber` only and is in the units of the data.
+  Huber loss, in the units of the data; `np.inf` gives (weighted) least squares.
 - `support`: the support constraint.
   - `"fov"` (the default) restricts the reconstruction to the operator's
     field-of-view disk, i.e. it assumes that the sample stays in the beam
@@ -265,7 +290,7 @@ copy is updated and returned); a pyopencl `x` keeps everything on the GPU and
 is updated in place. `b` may be a NumPy array (uploaded for the run) or a
 pyopencl array.
 
-- `weights` (`FISTAHuber` only) holds one weight per segment, i.e. per
+- `weights` holds one weight per segment, i.e. per
   (eta bin, ring): `N_eta * N_rings` elements, e.g. shaped `(N_eta, N_rings)`,
   a NumPy or a C-contiguous float32 pyopencl array. The same weights apply to every
   rotation and translation, so the array is small. Zero weights exclude
@@ -304,48 +329,40 @@ x = FISTAHuber(op, prox_kind="nonneg", L=L, huber_delta=100).run(x, b, niter=200
 arrays the operator's default sparse-PF budget leaves room for on the GPU;
 pass 0 when streaming, so that the sparse PF matrix gets the memory.
 `estimate_L_power_streamed(op, niter, seed)` is `estimate_L_power` with its
-two coefficient-sized vectors in host memory. `FISTAL2` streams the same way.
+two coefficient-sized vectors in host memory.
 
 ## `utils`
 
 | Module | Contents |
 |--------|----------|
-| `grid.py` | `Grid`, a hierarchical orientation grid of Gaussian kernels. |
+| `orientations.py` | `OrientationSet`: the orientations and kernel widths of a basis. |
 | `support.py` | `fov_support_mask(Nx, Ny, n_detectors, angles, ...)`. |
 | `reinterpolation/` | Interpolation of coefficients between orientation grids (SO(3)) and of values on the sphere (S²). |
 | `gpu_live_tracker.py` | `GPUMemoryLogger`, which polls GPU memory through nvidia-smi. |
 | `instrument.py` | `raden_pulse_tail`, the pulse-tail model of the RADEN beamline (J-PARC). |
 
-### `Grid`
+### `OrientationSet`
 
-Every node holds a rotation and a kernel width sigma (radians). The active
-leaf nodes are the basis functions of the operators.
+K rotation matrices (crystal to sample frame, `matrices`, (K, 3, 3)) and the
+kernel width of every basis function (`sigmas`, radians). The operators take
+one as `grid`.
 
 ```python
-grid = Grid.from_random_fundamental_zone(50000, "cubic", sigma=np.deg2rad(2.0))
-grid.prune_close_orientations(theta_deg=3.0, target=15000)   # thin out to about 15000 nodes
-
-grid = Grid.from_rotation_matrices(R_mats, sigma=np.deg2rad(0.5))  # (N, 3, 3) matrices
+grid = OrientationSet.random_fundamental_zone(50000, "cubic", np.deg2rad(2.0), seed=0)
+grid = grid.prune(3.0, target=15000)     # greedy: orientations at least 3 deg apart (misorientation)
+grid = OrientationSet.from_matrices(R_mats, np.deg2rad(0.5))   # (N, 3, 3), orthonormalized
+grid = OrientationSet(R_mats, sigmas)    # matrices as given, one sigma or one per orientation
 ```
 
-- **Refinement:** `generate_children(parents, radius, stencil=6)` adds child
-  nodes around the chosen parents. `set_sigma_for_level(level, sigma)` changes
-  the kernel width of a level.
-- **Queries:**
-  - `active_leaf_nodes()`, `nodes_at_level(level)` and `active_nodes()` return
-    node indices.
-  - `rotations_at_level(level)` and `scores_at_level(level)` return the
-    rotations and scores of a level.
-  - `summary()`, `print_summary()` and `inspect_node(i)` describe the tree.
-- **Plotting:** `plot_stereographic(level, direction, symmetry)` needs
-  matplotlib.
+`rotations` (a scipy Rotation), `subset(index)`, `with_sigma(sigma)` and
+`plot_stereographic(direction, symmetry)` (needs matplotlib).
 
 ### Reinterpolation
 
-`build_interpolation_kernelSO3(queue, grid_mats, eval_mats, symmetry_ops, sigma_interp)`
+`build_so3_interpolation_kernel(queue, grid_mats, eval_mats, symmetry_ops, sigma_interp)`
 builds a sparse GPU kernel that evaluates coefficients given on `grid_mats` at
-the orientations `eval_mats`. `interpolateSO3(out, coeffs, kernel, queue)`
-applies it. `build_interpolation_kernelS2` and `interpolateS2` do the same for
+the orientations `eval_mats`. `interpolate_so3(out, coeffs, kernel, queue)`
+applies it. `build_s2_interpolation_kernel` and `interpolate_s2` do the same for
 values on the sphere, and `project_rotations_to_s2(rotations, direction)` maps
 orientations to poles.
 
@@ -364,9 +381,8 @@ t, mem_mb = logger.as_arrays()
 - **numpy** and **scipy**: arrays, rotations and KD-trees.
 - **pyopencl**: GPU computation.
 - **pyclblast** (CLBlast): batched GEMM.
-- **gratopy**: the alternative Radon projector.
 - **pyvkfft** (optional, `pip install ".[fft]"`): the Fourier-slice projector.
-- **matplotlib** (optional): `Grid.plot_stereographic`.
+- **matplotlib** (optional): `OrientationSet.plot_stereographic`.
 - **h5py**, **orix**, **notebook** (optional, `pip install ".[examples]"`): the example notebook.
 
 CIF files are read by the package's own parser (`cif_parser.py`); no crystallography

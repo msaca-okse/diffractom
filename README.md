@@ -55,7 +55,7 @@ cd diffractom
 ```
 
 Create and activate the conda environment. It installs numpy, scipy, pyopencl,
-pyvkfft, gratopy, CLBlast and pyclblast, at the versions diffractom was tested
+pyvkfft, CLBlast and pyclblast, at the versions diffractom was tested
 with:
 
 ```bash
@@ -75,13 +75,13 @@ installed; `.[fft]` adds pyvkfft for the Fourier-slice projector if it is not
 in the environment already.
 
 Conda and pip are mixed on purpose: CLBlast comes from conda-forge, while
-pyopencl, pyclblast and gratopy are installed with pip. If pyopencl finds no
+pyopencl and pyclblast are installed with pip. If pyopencl finds no
 platform, or CLBlast fails to load, check the system's OpenCL drivers first.
 When several OpenCL devices are available, set `PYOPENCL_CTX` (for example
 `PYOPENCL_CTX=0:1`) to choose one.
 
 Tested with Python 3.11, numpy 2.3.5, scipy 1.17.1, pyopencl 2026.1.2,
-pyclblast 1.4.0 with CLBlast 1.5.2, gratopy 0.1.0 and pyvkfft 2025.1.1, on
+pyclblast 1.4.0 with CLBlast 1.5.2 and pyvkfft 2025.1.1, on
 Linux with NVIDIA GPUs (V100, A40, L40S, A100).
 
 ## Example
@@ -112,7 +112,7 @@ The following runs on the example data from the repository root:
 ```python
 import h5py
 import numpy as np
-from diffractom import Material, Grid, SinglePhaseForwardOperator, SPDHGPoisson
+from diffractom import Material, OrientationSet, SinglePhaseForwardOperator, SPDHGPoisson
 
 with h5py.File("examples/example_data.h5", "r") as f:
     data = f["data_array"][...].squeeze()     # (N_Omega, My, N_eta, N_rings)
@@ -139,14 +139,14 @@ cfg = {
 
 # Material: lattice, wavelength and the diffraction rings in the data
 mat = Material.from_lattice_parameters(
-    lattice_matrix=lattice, symmetry_group="cubic",
+    lattice_matrix=lattice, crystal_system="cubic",
     wavelength_A=wavelength, hkl_list=hkl_list,
 )
 
-# Orientation grid: Gaussian kernels of width sigma (radians) at random
-# orientations in the fundamental zone, pruned to orientations 3 deg apart
-grid = Grid.from_random_fundamental_zone(50000, "cubic", np.deg2rad(2.0))
-grid.prune_close_orientations(theta_deg=3.0, target=15000)
+# Orientations: Gaussian kernels of width sigma (radians) at random orientations
+# in the fundamental zone, pruned to orientations at least 3 deg apart
+grid = OrientationSet.random_fundamental_zone(50000, "cubic", np.deg2rad(2.0), seed=0)
+grid = grid.prune(3.0, target=15000)
 
 # Forward operator; reserve_coefficient_arrays=0: the coefficients stay in host memory
 op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=0.5, normalized=True,
@@ -181,7 +181,7 @@ support.
 Photon-counting data are Poisson distributed, so diffractom minimises the Poisson
 deviance by default: every data point is weighted by its own counting
 statistics, which matters most for the many low-count and empty bins of a scan.
-Three solvers minimise it, all for non-negative coefficients (`prox_kind`
+Four solvers minimize it, all for non-negative coefficients (`prox_kind`
 `"nonneg"` or `"nonneg_l1"` with weight `lam`):
 
 - `SPDHGPoisson(op, subsets=M)` (recommended): stochastic primal-dual hybrid
@@ -233,10 +233,10 @@ should be modelled (or removed in the reduction) rather than left to the
 orientations. The primal-dual step balance `rho` (`"auto"` by default) is
 discussed in the solvers' docstrings.
 
-`FISTAL2` and `FISTAHuber` minimise a least-squares or Huber misfit instead
-(step `L` from `estimate_L_power` or `estimate_L_power_streamed`), with
-`prox_kind` `"nonneg"`, `"l1"`, `"nonneg_l1"` and `"nonneg_tv"` (weight `lam`). Their `weights` are one per
-segment (eta bin, ring), zero excluding the segment. See
+`FISTAHuber` minimizes a Huber misfit instead (`huber_delta=np.inf`: weighted
+least squares; step `L` from `estimate_L_power` or `estimate_L_power_streamed`), with
+`prox_kind` `"nonneg"`, `"l1"`, `"nonneg_l1"` and `"nonneg_tv"` (weight `lam`). Its
+`weights` are one per segment (eta bin, ring) or one per data point, zero excluding it. See
 [docs/DOCUMENTATION.md](docs/DOCUMENTATION.md) for the full API.
 
 ### Subsets of the rotation angles
@@ -381,6 +381,24 @@ as large as with the global basis. All solvers run on it except the TV prox;
 `FISTASum` combines it with global operators (e.g. a coarse basis for a fine-grained
 phase). Not supported: streaming (not needed), projectors other than the native one.
 
+### Several phases
+
+Each phase gets its own operator (its material, orientations and, where the
+phases' rings overlap, `rings`: the reflections and window fractions of every
+integration window shared by all phases). `SumOperator` adds their predictions;
+the solvers then fit all phases at once on the joint coefficient vector:
+
+```python
+from diffractom import SumOperator, SPDHGPoisson
+
+op = SumOperator([op_quartz, op_feldspar])        # same data shape, same OpenCL context
+x = SPDHGPoisson(op, subsets=8).run(np.zeros(op.coeff_shape, np.float32), b, n_epochs=30, gain=gain)
+x_quartz, x_feldspar = op.split(x)                # each phase's coefficients
+```
+
+`em_scales` fits one scale per phase (and per window) to fixed predictions, e.g. the
+phases' intensity shares.
+
 ### Searching the residual for missing orientations
 
 A basis built from indexing or from a bulk texture misses crystals. `diffractom.orientation_search`
@@ -398,7 +416,7 @@ from diffractom.orientation_search import (poisson_score_inputs, scramble_eta, s
 
 e, d = poisson_score_inputs(b, mu, gain, weights)
 e0, d0 = scramble_eta(e, N_eta, N_rings), scramble_eta(d, N_eta, N_rings)
-make_op = lambda R: SinglePhaseForwardOperator(cfg_coarse, material, MatrixGrid(R, np.full(len(R), sigma)),
+make_op = lambda R: SinglePhaseForwardOperator(cfg_coarse, material, OrientationSet(R, sigma),
                                                max_gb, pf_mode="generated", ctx=ctx, queue=queue)
 dev = [cl_array.to_device(queue, a) for a in (e, d, e0, d0)]
 fitted = (np.arange(N_Omega) // 5) % 5 != 2

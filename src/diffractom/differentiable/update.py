@@ -4,7 +4,7 @@ import numpy as np
 import pyopencl.array as clarray
 from scipy.spatial.transform import Rotation
 
-from .reference import _perp_basis
+from .reference import perp_basis
 
 
 def rotate_orientations(rotations, increments):
@@ -45,7 +45,7 @@ def set_pf_parameters(op, rotations=None, sigma=None, two_theta=None, eta_offset
         geo_changed = True
     if axis_tilt is not None and np.any(np.asarray(axis_tilt) != 0):
         k0 = np.asarray(op.cfg["k_direction_0"], np.float64)
-        e1, e2 = _perp_basis(k0)
+        e1, e2 = perp_basis(k0)
         q = Rotation.from_rotvec(axis_tilt[0] * e1 + axis_tilt[1] * e2).as_matrix()
         op.cfg = dict(op.cfg)                      # do not change the caller's dict
         op.cfg["k_direction_0"] = list(q @ k0)
@@ -81,7 +81,7 @@ def set_geometry(op, eta_offset=None, axis_tilt=None, two_theta=None, cor=None, 
         op.eta_angle_range, op.eta_angles, op.eta_angles_subdivided = (a + d for a in g0["eta"])
         geo_changed = True
     if axis_tilt is not None:
-        e1, e2 = _perp_basis(g0["k0"])
+        e1, e2 = perp_basis(g0["k0"])
         q = Rotation.from_rotvec(axis_tilt[0] * e1 + axis_tilt[1] * e2).as_matrix()
         op.cfg = dict(op.cfg)
         op.cfg["k_direction_0"] = list(q @ g0["k0"])

@@ -1,0 +1,58 @@
+# Changelog
+
+## Unreleased (0.4.0): production cleanup
+
+Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3.0.dev0 d4f7ffe) except where noted.
+
+### Removed
+- `MultiPhaseForwardOperator`: use one operator per phase and `SumOperator` (below). The 2θ-bin model it implemented
+  is a `rings` model with one window per 2θ bin.
+- `BulkTextureForwardOperator` (use `odf_basis.bulk_operator`), `NeutronMaterial` (use `Material.from_neutron_sites`),
+  `FISTAL2` (use `FISTAHuber(..., huber_delta=np.inf)`: the same iterates), `Grid` and `MatrixGrid` (use
+  `OrientationSet`), the `lattice.py` presets.
+- The gratopy projector (`projector="gratopy"`) and the gratopy dependency. The native projector with
+  `radon_kernel="hat"` is gratopy's discretization (agreement to float32 rounding). `MatrixTomographicOperator`'s
+  default angle weights are gratopy's rule, now computed by `gap_angle_weights`.
+- `Material`: the 0..100 `intensity` column, `intensities()`, `filter_by_intensity`, `reflection()`, `summary()`,
+  `global_intensity_norm`, the aliases `symmetry_group=` and `energy_kev=`.
+
+### Added
+- `OrientationSet`: orientations as arrays (`matrices` (K, 3, 3), `sigmas` (K,)); `random_fundamental_zone(n,
+  symmetry, sigma, seed=)`, `from_matrices`, `from_rotations`, `prune(theta_deg, target=, symmetry=)` (returns a new
+  set; misorientation under the set's symmetry by default, `symmetry=None` for plain rotation distances as
+  `Grid.prune_close_orientations` did), `subset`, `with_sigma`, `rotations`, `plot_stereographic`.
+- `SumOperator(operators)`: several phases predicting the same data, flat joint coefficients (`split`, `join`), for
+  the Poisson solvers and `FISTAHuber` (omega subsets, TV on local-basis phases).
+- `diffractom.__version__`; `crystallography.cell`, `.symmetry`, `.scattering` (the pieces of `Material`);
+  `point_groups.for_crystal_system`, `point_groups.matrices`.
+- Operators raise `TypeError` for unknown keyword arguments (they used to be kept, unused, in `cfg`).
+
+### Renamed
+- `Material`: `direct_lattice`, `reciprocal_lattice`, `basis_frac`, `elements`, `occupancies`, `uiso`, `sym_ops`,
+  `hkl_operations`, `laue_rotations`, `neutron_sites` (were private), `set_symmetry_operations`,
+  `neutron_sf_squared` (was `compute_neutron_sf_sq`); `from_lattice_parameters(space_group_symbol=)` (was `symbol=`).
+- `FISTAHuber.run(x0, b, niter, *, weights=, ...)` (was `x0_gpu`, `out_gpu`). Solver options are keyword-only in
+  every constructor and `run()`. `em_scales(niter=)` (was `iters`), `FISTASum(lam=)` (was `l1`).
+- `BraggEdgeTomographicOperator(material, grid, beam_angles_deg, wavelengths_A, sigma=)` (was `beam_angles`, `lam`,
+  `sigma_grid`); `bragg_edge_matrix(..., wavelengths_A, sigma)`.
+- Reinterpolation: `build_so3_interpolation_kernel`, `interpolate_so3`, `build_s2_interpolation_kernel`,
+  `interpolate_s2`, `SO3InterpolationKernel`, `S2InterpolationKernel` (modules `so3.py`, `s2.py`).
+- Public helpers: `spdhg_poisson.patch_neighbours`, `fista_sum.data_term`, `differentiable.reference.perp_basis`,
+  `form_factors.FORM_FACTOR_DATA`; `operators.power.estimate_L_power` (one function for every operator).
+- `single_phase_forward_operator.py` is split into `operators/single_phase/` (geometry, pf_matrix, subsets, apply);
+  `create_pfo_matrix.py` is `pf_eval.py`.
+
+### Changed results
+- `em_scales`: the per-segment sums run over blocks of lines (float within a block, double across); scales agree
+  with 0.3 to about 1e-6 (relative); 13x faster (V100, 3 components, 180 x 121 x 864 data, 20 iterations: 0.55 s -> 0.04 s).
+- SO(3) / S² interpolation: the CSR rows are sorted (the GPU build filled them in a random order, so repeated builds
+  differed in rounding); building takes about 0.35 s longer for 2e4 x 2e4 (V100: 0.28 -> 0.63 s). Above 1e5 grid
+  orientations (`method="auto"`) the neighbors come from a KD-tree on the host (float64 weights).
+- `Material.filter_extinct` / `filter_by_two_theta` also update `h_vecs` and `point_group_matrices` (before, a
+  `from_lattice_parameters(space_group_number=...)` material kept the vectors of the removed reflections).
+
+### Faster (results unchanged)
+- Sparse PF modes: the native projector skips the padding channels of the last, partial orientation batch.
+- `FISTAHuber`: the objective and ||x|| (with TV three passes over the coefficients) only every
+  `diagnostics_interval` iterations. `FISTAPoisson`: extrapolation and copy in one pass.
+- Dense PF evaluation with an explicit work-group size.

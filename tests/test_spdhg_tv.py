@@ -7,12 +7,8 @@ import pytest
 
 
 def _context():
-    cl = pytest.importorskip("pyopencl")
-    try:
-        ctx = cl.create_some_context(interactive=False)
-    except Exception:
-        pytest.skip("no OpenCL device")
-    return ctx, cl.CommandQueue(ctx)
+    from conftest import cl_context
+    return cl_context()
 
 
 def _cfg(n=8, n_omega=8, n_eta=12):
@@ -24,14 +20,14 @@ def _cfg(n=8, n_omega=8, n_eta=12):
 
 def _material():
     from diffractom import Material
-    return Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, symmetry_group="cubic",
+    return Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, crystal_system="cubic",
                                             wavelength_A=0.35, hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))
 
 
 def _grid(K):
-    from diffractom import Grid
+    from diffractom import OrientationSet
     np.random.seed(5)
-    return Grid.from_random_fundamental_zone(K, "cubic", np.deg2rad(6.0))
+    return OrientationSet.random_fundamental_zone(K, "cubic", np.deg2rad(6.0))
 
 
 def _problem(ctx, queue, K=4, n=8, max_gb=0.2, **kw):

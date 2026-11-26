@@ -267,3 +267,27 @@ cubic_permutation = (
 
 
 octahedral_permutation = cubic_permutation
+
+# The proper point group (Laue class rotations) of every crystal system, as the package uses them.
+CRYSTAL_SYSTEMS = {
+    "triclinic": trivial,
+    "monoclinic": cyclic_2,
+    "orthorhombic": orthorhombic,
+    "tetragonal": tetragonal,
+    "trigonal": trigonal,
+    "hexagonal": hexagonal,
+    "cubic": cubic,
+}
+
+
+def for_crystal_system(system: str):
+    """The proper point-group rotations (a tuple of scipy Rotations) of a crystal system."""
+    try:
+        return CRYSTAL_SYSTEMS[system]
+    except KeyError:
+        raise ValueError(f"Unknown crystal system {system!r}; one of {list(CRYSTAL_SYSTEMS)}") from None
+
+
+def matrices(system: str) -> np.ndarray:
+    """(G, 3, 3) rotation matrices of the proper point group of a crystal system."""
+    return np.stack([g.as_matrix() for g in for_crystal_system(system)])

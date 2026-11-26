@@ -151,20 +151,20 @@ def build_fista_program(ctx: cl.Context) -> cl.Program:
 
 class FISTAHuber:
     """
-    Solve: min_x 0.5||A x - b||^2 + g(x)
-    with FISTA on GPU.
+    Solve min_x sum_i w_i H_delta((A x - b)_i) + g(x) with FISTA on the GPU, H_delta the Huber
+    loss with threshold huber_delta (quadratic below it, linear above).
 
     x layout: (K, Ny, Nx) C order (the kernels treat it as flat)
-    Ax layout: (O, D, Nseg) C
+    A x layout: (N_Omega, My, N_seg) C order
     """
 
-    def __init__(self, operator, prox_kind="nonneg", lam=0.0, L=None, tau=None, tv_niter=50, huber_delta=1e-2,
+    def __init__(self, operator, *, prox_kind="nonneg", lam=0.0, L=None, tau=None, tv_niter=50, huber_delta=1e-2,
                  support="fov", fused=True, stream_threads=None, fuse_next_forward=True):
         """Set up FISTA-Huber solver.
 
         Parameters
         ----------
-        operator : SinglePhaseForwardOperator or MultiPhaseForwardOperator
+        operator : SinglePhaseForwardOperator, LocalSinglePhaseForwardOperator or MatrixTomographicOperator
         prox_kind : str
             One of 'nonneg', 'l1', 'nonneg_l1', 'nonneg_tv'.
         lam : float
@@ -295,36 +295,40 @@ class FISTAHuber:
 
     def run(
         self,
-        x0_gpu: clarray.Array,
-        out_gpu: clarray.Array,
+        x0,
+        b,
         niter: int,
+        *,
         weights: clarray.Array | None = None,
         verbose: int = 0,
         diagnostics_interval: int = 1,
     ):
         """
-        x0_gpu:   the starting point, (K, Ny, Nx) float32 (coeffs[k] is the image of orientation k):
+        x0:       the starting point, (K, Ny, Nx) float32 (coeffs[k] is the image of orientation k):
                 a NumPy array: x and y stay in host memory and are streamed through the GPU batch by
                 batch (streaming.py), so the GPU holds no coefficient-sized array (needs the fused
-                update). The iterate is updated in place if x0_gpu is C-contiguous float32,
+                update). The iterate is updated in place if x0 is C-contiguous float32,
                 otherwise in a converted copy; either way run() returns it.
                 Or a pyopencl array, C-contiguous float32: everything stays on the GPU.
-        out_gpu:  the data b, (N_Omega, My, N_seg) float32: a NumPy array (converted to C-contiguous
+        b:        the data, (N_Omega, My, N_seg) float32: a NumPy array (converted to C-contiguous
                 float32 and uploaded) or a C-contiguous pyopencl array.
         weights:  OPTIONAL, N_seg = N_eta * N_rings elements, e.g. shaped (N_eta, N_rings): one weight
                 per segment (eta bin, ring), shared by all rotations and translations; the residual
                 of a data point in segment j is multiplied by weights[j], zero weight excludes the
                 segment. Or the data shape (N_Omega, My, N_seg): one weight per data point.
                 A NumPy array or a C-contiguous float32 pyopencl array.
+        diagnostics_interval: the objective (with the regularizer value) and ||x|| are computed (iter_stats "g",
+                "obj", "xnorm"; None in between) and printed every diagnostics_interval iterations and in the first
+                and last: the TV value costs three passes over the coefficients, so pass e.g. 10 for speed.
         returns the solution: the NumPy array (streamed, or copied back from the GPU for operators
-                that cannot stream, e.g. MatrixTomographicOperator) or x0_gpu (on the GPU)
+                that cannot stream, e.g. MatrixTomographicOperator) or x0 (on the GPU)
         """
         t_start = time.perf_counter()  # iteration times in iter_stats count from here (setup in the first)
         q = self.queue
 
         # ---- inputs: shapes, dtype, layout; NumPy data and weights are uploaded ----
-        streamed, x0_gpu, out_gpu, weights, uploaded, host_x0, w_period = prepare_inputs(
-            self.op, q, x0_gpu, out_gpu, weights)
+        streamed, x0, b, weights, uploaded, host_x0, w_period = prepare_inputs(
+            self.op, q, x0, b, weights)
         if streamed and not self.fused:
             raise ValueError("streaming the coefficients (x0 as a NumPy array) needs the fused update: an "
                              "element-wise prox ('nonneg', 'l1', 'nonneg_l1') and fused=True")
@@ -336,7 +340,7 @@ class FISTAHuber:
         streamer = None
         if streamed:
             streamer = streamer_for(self.op, self.fused_update, self.stream_threads)
-            x_host = streamer.flat(x0_gpu)  # the iterate, updated in place
+            x_host = streamer.flat(x0)  # the iterate, updated in place
             y_host = np.empty_like(x_host)
             outside = None if self.support_gpu is None else ~self.support_gpu.get().astype(bool)
 
@@ -348,12 +352,12 @@ class FISTAHuber:
             x = y = x_old = grad = None
             g_batch = self.fused_update.batch_buffer(self.op)
         elif self.fused:
-            x = x0_gpu
+            x = x0
             y = clarray.empty(q, x.shape, dtype=np.float32)
             x_old = grad = None
             g_batch = self.fused_update.batch_buffer(self.op)
         else:
-            x = x0_gpu
+            x = x0
             y = clarray.empty(q, x.shape, dtype=np.float32)
             x_old = clarray.empty(q, x.shape, dtype=np.float32)
             grad = clarray.empty(q, x.shape, dtype=np.float32)
@@ -378,8 +382,8 @@ class FISTAHuber:
             self.k_copy_buf(q, gws_x, None, x.data, y.data, n_x)
             if x_old is not None:
                 self.k_copy_buf(q, gws_x, None, x.data, x_old.data, n_x)
-        gws_Ax, n_Ax = elementwise(out_gpu.size)
-        red_g, red_l, red_n, n_partial = reduction(out_gpu.size)
+        gws_Ax, n_Ax = elementwise(b.size)
+        red_g, red_l, red_n, n_partial = reduction(b.size)
         partial = clarray.empty(q, (n_partial,), np.float32)
 
         Ax = None
@@ -387,11 +391,11 @@ class FISTAHuber:
         # buffer, if it fits (saves uploading y once per iteration; the same result)
         Ax_next = None
         if self.fused and self.fuse_next_forward and niter > 1:
-            solver_bytes = 2 * out_gpu.nbytes + g_batch.nbytes + (weights.nbytes if weights is not None else 0)
+            solver_bytes = 2 * b.nbytes + g_batch.nbytes + (weights.nbytes if weights is not None else 0)
             if not streamed:
                 solver_bytes += x.nbytes + y.nbytes  # (x0 is on the GPU)
             if fits_next_forward(self.op, streamer, solver_bytes):
-                Ax_next = clarray.empty(q, out_gpu.shape, dtype=np.float32, order="C")  # the prediction A(y), overwritten in place by the (weighted, clipped) residual
+                Ax_next = clarray.empty(q, b.shape, dtype=np.float32, order="C")  # the prediction A(y), overwritten in place by the (weighted, clipped) residual
         t = 1.0
 
         # ---- diagnostics storage (always collected) ----
@@ -401,7 +405,7 @@ class FISTAHuber:
         for it in range(niter):
             # ---- Ax = A(y) ----
             if Ax is None:
-                Ax = clarray.empty(q, out_gpu.shape, dtype=np.float32, order="C")
+                Ax = clarray.empty(q, b.shape, dtype=np.float32, order="C")
 
             if streamed:
                 if Ax_next is not None and it > 0:  # A(y) of this iteration, projected in the last adjoint pass
@@ -417,8 +421,8 @@ class FISTAHuber:
             #      one pass over the data, in place in Ax
             # NOTE: with weights, the gradient is A*( clip( w*(Ax-b) ) )
             r = Ax
-            self.k_residual_sumsq(q, red_g, red_l, Ax.data, out_gpu.data,
-                                  (weights if use_weights else out_gpu).data, np.uint64(w_period),
+            self.k_residual_sumsq(q, red_g, red_l, Ax.data, b.data,
+                                  (weights if use_weights else b).data, np.uint64(w_period),
                                   np.int32(use_weights), np.int32(1), np.float32(self.huber_delta), red_n,
                                   partial.data, cl.LocalMemory(4 * red_l[0]))
             r2 = float(partial.get().astype(np.float64).sum())
@@ -470,9 +474,12 @@ class FISTAHuber:
 
             t = t_new
 
-            # ---- regularizer diagnostics ----
+            # ---- regularizer diagnostics (the objective and ||x||: only every diagnostics_interval iterations) ----
+            diag = (it + 1) % diagnostics_interval == 0 or it == 0 or it == niter - 1
             gval = 0.0
-            if self.prox_kind in ("l1", "nonneg_l1") and self.lam != 0.0:
+            if not diag:
+                gval = None
+            elif self.prox_kind in ("l1", "nonneg_l1") and self.lam != 0.0:
                 if streamed:
                     gval = self.lam * xabs
                 elif self.fused:
@@ -481,14 +488,14 @@ class FISTAHuber:
                     gval = self.lam * float(clarray.sum(clmath.fabs(x)).get())
 
             elif self.prox_kind == "nonneg_tv" and self.lam != 0.0:
-                b = self._tv_buffers
+                tvb = self._tv_buffers
                 K, Ny, Nx = map(int, x.shape)
 
                 self.tv_kernels.k_grad(
                     q, pixel_orientation(Nx * Ny, K), None,
                     x.data,
-                    b["gx"].data,
-                    b["gy"].data,
+                    tvb["gx"].data,
+                    tvb["gy"].data,
                     np.int32(Nx),
                     np.int32(Ny),
                     np.int32(K),
@@ -496,16 +503,16 @@ class FISTAHuber:
 
                 self.tv_kernels.k_norm(
                     q, gws_x, None,
-                    b["gx"].data,
-                    b["gy"].data,
-                    b["div"].data,
+                    tvb["gx"].data,
+                    tvb["gy"].data,
+                    tvb["div"].data,
                     n_x,
                 )
 
-                gval = self.lam * float(clarray.sum(b["div"]).get())
+                gval = self.lam * float(clarray.sum(tvb["div"]).get())
 
-            obj = fval + gval
-            xnorm = float(np.sqrt(xsq if streamed else clarray.vdot(x, x).get()))
+            obj = fval + gval if diag else None
+            xnorm = float(np.sqrt(xsq if streamed else clarray.vdot(x, x).get())) if diag else None
 
             tv_res = None
             if self.prox_kind == "nonneg_tv":
@@ -527,7 +534,7 @@ class FISTAHuber:
             })
 
             # ---- conditional printing only ----
-            if verbose and ((it + 1) % diagnostics_interval == 0 or it == 0 or it == niter - 1):
+            if verbose and diag:
                 extra = ""
                 if tv_res is not None:
                     extra += f"  tv_res={tv_res:.3e}"
@@ -558,7 +565,7 @@ class FISTAHuber:
         if streamed:
             streamer.use_fused_update(None)  # (the Streamer stays with the operator)
             del y_host
-            x = x0_gpu
+            x = x0
 
         for arr in (y, x_old, grad, g_batch):
             if arr is not None:

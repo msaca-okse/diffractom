@@ -395,7 +395,7 @@ def _random_start(x3, rng, pool, seed, parallel):
         pending.result()
 
 
-def estimate_L_power_streamed(op, niter=20, seed=0, eps=1e-30, verbose=1, parallel_start=True):
+def estimate_L_power_streamed(op, niter=20, seed=0, eps=1e-30, verbose=0, parallel_start=True):
     """estimate_L_power with the two coefficient-sized vectors in host memory, streamed batch by
     batch (for problems whose coefficient arrays do not fit on the GPU).
 
@@ -407,7 +407,7 @@ def estimate_L_power_streamed(op, niter=20, seed=0, eps=1e-30, verbose=1, parall
     The two starts give slightly different estimates (and so slightly different FISTA steps).
     Operators whose coefficients are not streamed (e.g. LocalSinglePhaseForwardOperator): estimate_L_power."""
     if getattr(op, "coefficient_layout", "dense") != "dense":
-        from ..operators.single_phase_forward_operator import estimate_L_power
+        from ..operators.power import estimate_L_power
         return estimate_L_power(op, niter=niter, seed=seed, eps=eps, verbose=verbose)
     st = streamer_for(op)
     pool = st.pool

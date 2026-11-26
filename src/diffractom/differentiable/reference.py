@@ -30,7 +30,7 @@ from scipy.spatial.transform import Rotation
 GROUPS = ("c", "rot", "sigma", "two_theta", "eta_offset", "axis_tilt", "cor", "shift")
 
 
-def _perp_basis(k):
+def perp_basis(k):
     k = k / np.linalg.norm(k)
     a = np.array([1.0, 0.0, 0.0]) if abs(k[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
     e1 = np.cross(k, a)
@@ -61,7 +61,7 @@ class ReferenceModel:
         vec = lambda k: np.asarray(cfg[k], np.float64)
         self.k0, self.p0 = vec("k_direction_0"), vec("p_direction_0")
         self.d0, self.d90 = vec("detector_direction_origin"), vec("detector_direction_positive_90")
-        self.e_tilt = _perp_basis(self.k0)
+        self.e_tilt = perp_basis(self.k0)
         self.U0 = np.asarray(op.grid_rot_cpu, np.float64)
         self.sigma0 = np.asarray(op.sigma_cpu, np.float64)
         self.axes = np.asarray(op.pole_axes_cpu, np.float64)
