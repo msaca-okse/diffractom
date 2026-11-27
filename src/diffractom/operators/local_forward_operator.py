@@ -215,6 +215,9 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
 
     # ------------------------------------------------------------------ base-class hooks
 
+    _has_batch_image_buffers = False   # no image or sinogram batch buffers: their 2^31 check does not apply
+
+
     def allocate_coefficient_buffer(self, dense=True):
         """No image or sinogram batch buffers (the strips are allocated in _setup_local); the dense PF batch only
         while the sparse matrix is built from it."""
