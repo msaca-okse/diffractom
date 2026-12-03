@@ -17,6 +17,13 @@ Frames, directions, angles and array layouts.
 Every key of `cfg` and the main options of the forward operator.
 :::
 
+:::{grid-item-card} Preparing your data
+:link: preparing-data
+:link-type: doc
+
+From detector frames to ring intensities: integration, sorting, missing segments, the counting gain.
+:::
+
 :::{grid-item-card} Orientation bases
 :link: orientation-bases
 :link-type: doc
@@ -93,6 +100,7 @@ Gradients with respect to orientations, widths and geometry, for refinement.
 
 conventions
 configuration
+preparing-data
 orientation-bases
 data-terms
 subsets

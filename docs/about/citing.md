@@ -17,12 +17,12 @@ diffractom is released under the Apache License 2.0
 ([LICENSE](https://github.com/msaca-okse/diffractom/blob/main/LICENSE)). The documentation uses the Fira Sans and
 Fira Code typefaces (SIL Open Font License 1.1).
 
-:::{placeholder} Changes between versions
-:kind: text
+## Changes between versions
 
-What changed in each release (defaults that changed results, new operators and solvers), written from the
-history of `main`.
-:::
+```{include} ../../CHANGELOG.md
+:start-after: "# Changelog"
+:heading-offset: 1
+```
 
 :::{placeholder} Publications
 :kind: text

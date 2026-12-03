@@ -46,13 +46,8 @@ A detector frame of the scan unrolled into azimuth η and scattering angle 2θ; 
 of intensities along η.
 :::
 
-:::{placeholder} Preparing your own data
-:kind: text
-
-Integration with pyFAI, sorting by translation and rotation, missing segments (detector gaps, beamstop, segments
-partly off the detector), ring normalisation and the counting gain. Will live in the user guide, with the
-integration notebook of the Al1050 data as the worked example.
-:::
+How to get from detector frames to this array for your own scan (integration, sorting, missing segments, the
+counting gain): {doc}`../user-guide/preparing-data`.
 
 ## <span class="dt-step-number">3</span>Choose an orientation basis
 

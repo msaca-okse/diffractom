@@ -24,7 +24,6 @@ matrix is applied, which projector computes the parallel-beam projections, and w
   (`radon_kernel="trapezoid"`) by default.
 - `"fft"`: projections through the Fourier slice theorem (needs pyvkfft): the same geometry, a more accurate
   discretisation, and faster for large grids. `projector="auto"` uses it above 400 × 400 pixels.
-- `"gratopy"`: gratopy's projector, mainly for comparison.
 
 ## Coefficients in host memory (streaming)
 

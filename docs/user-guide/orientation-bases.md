@@ -41,11 +41,30 @@ keeps 34 845 of them (`basis_from_odf`: above 3 % of the maximum, thinned to 0.4
 visible. How it Works, step 3, shows the same in 3D.
 :::
 
-:::{placeholder} The bulk-ODF basis step by step
-:kind: tutorial
+## The bulk-ODF basis step by step
 
-A notebook with `reconstruct_odf` on summed data, `basis_from_odf` with its support threshold and thinning, and the tomographic fit on the result.
-:::
+Summed over the translations, the data no longer depend on where in the slice an orientation is: they are a bulk
+(powder-like) measurement of the orientation distribution of the whole slice. `reconstruct_odf` fits it on a
+single voxel, level by level: a uniform grid of the fundamental zone first, then every level halves the spacing
+around the strongest orientations that hold `keep_mass` of the weight. `basis_from_odf` keeps the orientations of
+the finest level above `rel` times the maximum, thinned to `min_distance_deg`, and they become the basis of the
+tomography:
+
+```python
+from diffractom import OrientationSet, Poisson, SinglePhaseForwardOperator, SPDHG
+from diffractom.odf_basis import basis_from_odf, reconstruct_odf
+
+odf_levels = reconstruct_odf(cfg, mat, b, weights=weights, spacing_deg=4.0, levels=3, sigma_factor=0.6,
+                             niter_first=50, niter_between=50, niter=60, keep_mass=0.99)
+basis = basis_from_odf(odf_levels[-1], mat, rel=0.03, min_distance_deg=0.4)     # rotation matrices (K, 3, 3)
+grid = OrientationSet.from_matrices(basis, np.deg2rad(0.6))
+op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=4.0, normalized=True,
+                                reserve_coefficient_arrays=0)
+x = SPDHG(op, Poisson(b, gain=gain, weights=weights), subsets=8).run(30)
+```
+
+The {doc}`Al1050 tutorial <../tutorials/examples/al1050_odf_basis/al1050_odf_basis>` runs these steps on
+measured data, with the timings and the maps.
 
 :::{media}
 :light: bases_light.webp

@@ -16,6 +16,14 @@ Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3
 - `odf_basis.refine_orientations` (the refinement step of `reconstruct_odf`, public); `reconstruct_odf(fit=)` takes
   another fit of a level.
 
+### Documentation
+- Documentation site on GitHub Pages (https://msaca-okse.github.io/diffractom/), built from `docs/` at every push to
+  `main`; the API reference is generated from `diffractom.__all__` and the tutorials from the notebooks in
+  `examples/`. `docs/DOCUMENTATION.md` now points there.
+- New tutorials on the simulated data: `examples/poisson_gain`, `examples/local_basis`,
+  `examples/orientation_refinement`.
+- README: how it works in four steps with animations of the Al1050 pipeline.
+
 ### Examples
 - One folder per example: the simulated example moved to `examples/simulated/`.
 - New `examples/al1050_odf_basis/`: measured DanMAX Al1050 data, orientation basis from the bulk ODF (coarse to
