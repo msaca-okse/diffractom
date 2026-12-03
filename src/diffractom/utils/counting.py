@@ -1,5 +1,5 @@
 """Counting statistics of integrated diffraction data: the gain of a data point (variance / mean, in data units
-per detected photon), as FISTAPoisson needs it.
+per detected photon), as the Poisson loss needs it (gain=).
 
 A photon-counting detector gives Poisson counts c_p per pixel. pyFAI's integrate2d returns per (azimuthal, radial)
 bin I = sum_p c_p / sum_p n_p, with n_p the pixel's normalisation (solid angle x polarization x flat field ...).

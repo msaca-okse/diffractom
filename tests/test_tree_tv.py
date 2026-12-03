@@ -35,12 +35,12 @@ def test_orientation_tree_cells():
 
 
 def test_single_radius_is_the_plain_tv():
-    from diffractom import OrientationTree, SPDHGPoisson
+    from diffractom import OrientationTree, SPDHG, Poisson, TV, TreeTV
     ctx, queue = _context()
     lop, b, gain = _local_problem(ctx, queue)
     tree = OrientationTree(_rot(lop), None, (4.0,))
-    a = SPDHGPoisson(lop, subsets=3, tv=3.0, seed=2).run(np.zeros(lop.coeff_shape, np.float32), b, 15, gain=gain, diagnostics_interval=15)
-    c = SPDHGPoisson(lop, subsets=3, tv=1.5, tv_tree=tree, seed=2).run(np.zeros(lop.coeff_shape, np.float32), b, 15, gain=gain, diagnostics_interval=15)
+    a = SPDHG(lop, Poisson(b, gain=gain), TV(3.0), subsets=3, seed=2).run(15, diagnostics_interval=15)
+    c = SPDHG(lop, Poisson(b, gain=gain), TreeTV(tree, 1.5), subsets=3, seed=2).run(15, diagnostics_interval=15)
     np.testing.assert_allclose(c, a, rtol=1e-5, atol=1e-6 * np.abs(a).max())
 
 
@@ -73,7 +73,7 @@ def _tree_ops(lop, tree, free):
 
 
 def test_tree_tv_matches_reference():
-    from diffractom import OrientationTree, SPDHGPoisson
+    from diffractom import OrientationTree, SPDHG, Poisson, TreeTV
     ctx, queue = _context()
     lop, b, gain = _local_problem(ctx, queue)
     tree = OrientationTree(_rot(lop), None, (120.0, 60.0))
@@ -91,8 +91,8 @@ def test_tree_tv_matches_reference():
     tv = 0.06
     x_ref = _reference(A, D, bb, gain, tv, free, n_iter=30000)
     f_ref = _objective(A, D, x_ref, bb, gain, tv)
-    sp = SPDHGPoisson(lop, subsets=4, tv=tv, tv_tree=tree, seed=1)
-    x = sp.run(np.zeros(lop.coeff_shape, np.float32), b, 3000, gain=gain, diagnostics_interval=3000)
+    sp = SPDHG(lop, Poisson(b, gain=gain), TreeTV(tree, tv), subsets=4, seed=1)
+    x = sp.run(3000, diagnostics_interval=3000)
     f = _objective(A, D, x.astype(np.float64), bb, gain, tv)
     assert f <= f_ref * (1 + 1e-3), (f, f_ref)
     assert abs(sp.final_stats["final_f"] - f) <= 1e-4 * f, (sp.final_stats["final_f"], f)   # the solver's objective agrees with NumPy's

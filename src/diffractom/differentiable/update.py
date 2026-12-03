@@ -4,7 +4,7 @@ import numpy as np
 import pyopencl.array as clarray
 from scipy.spatial.transform import Rotation
 
-from .reference import _perp_basis
+from .reference import perp_basis
 
 
 def rotate_orientations(rotations, increments):
@@ -17,7 +17,8 @@ def set_pf_parameters(op, rotations=None, sigma=None, two_theta=None, eta_offset
     directions, the sparse PF matrix as it was set up: stored or generated, same budget).
 
     rotations: (K, 3, 3) orientations (crystal to sample) of the basis; sigma: (K,) widths (radians); two_theta: (P,)
-    Bragg angles of the rings (radians); eta_offset: added to the azimuths (radians); axis_tilt: (2,) rotation of the
+    Bragg angles of the rings (radians; with reflection_two_theta the channel's mean: every reflection of the channel
+    moves by the channel's change); eta_offset: added to the azimuths (radians); axis_tilt: (2,) rotation of the
     rotation axis about the two directions perpendicular to it (ReferenceModel.e_tilt), applied to the current axis.
     The quadrature rule is kept (it was chosen for the widths at construction). Coefficient batches may change
     (the sparse batch size depends on the fill): coefficient arrays keep their (K, Ny, Nx) shape.
@@ -44,7 +45,7 @@ def set_pf_parameters(op, rotations=None, sigma=None, two_theta=None, eta_offset
         geo_changed = True
     if axis_tilt is not None and np.any(np.asarray(axis_tilt) != 0):
         k0 = np.asarray(op.cfg["k_direction_0"], np.float64)
-        e1, e2 = _perp_basis(k0)
+        e1, e2 = perp_basis(k0)
         q = Rotation.from_rotvec(axis_tilt[0] * e1 + axis_tilt[1] * e2).as_matrix()
         op.cfg = dict(op.cfg)                      # do not change the caller's dict
         op.cfg["k_direction_0"] = list(q @ k0)
@@ -80,7 +81,7 @@ def set_geometry(op, eta_offset=None, axis_tilt=None, two_theta=None, cor=None, 
         op.eta_angle_range, op.eta_angles, op.eta_angles_subdivided = (a + d for a in g0["eta"])
         geo_changed = True
     if axis_tilt is not None:
-        e1, e2 = _perp_basis(g0["k0"])
+        e1, e2 = perp_basis(g0["k0"])
         q = Rotation.from_rotvec(axis_tilt[0] * e1 + axis_tilt[1] * e2).as_matrix()
         op.cfg = dict(op.cfg)
         op.cfg["k_direction_0"] = list(q @ g0["k0"])
@@ -102,7 +103,11 @@ def _rebuild(op, pf_changed, geo_changed):
     if geo_changed:
         if getattr(op, "coords_gpu", None) is not None:
             op.coords_gpu.base_data.release()
+        if getattr(op, "reflection_two_theta", False):
+            op.w_gpu.base_data.release()
         op.detector_coordinates()
+        if getattr(op, "reflection_two_theta", False):
+            op._transfer_axis_theta()               # the rotated p0 and the Bragg angles of the axes
     # everything built from the PF parameters
     op.release_streamer()
     op.release_omega_subsets()

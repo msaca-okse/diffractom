@@ -7,12 +7,8 @@ import pytest
 
 
 def _context():
-    cl = pytest.importorskip("pyopencl")
-    try:
-        ctx = cl.create_some_context(interactive=False)
-    except Exception:
-        pytest.skip("no OpenCL device")
-    return ctx, cl.CommandQueue(ctx)
+    from conftest import cl_context
+    return cl_context()
 
 
 def _cfg(n=8, n_omega=8, n_eta=12):
@@ -24,14 +20,14 @@ def _cfg(n=8, n_omega=8, n_eta=12):
 
 def _material():
     from diffractom import Material
-    return Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, symmetry_group="cubic",
+    return Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, crystal_system="cubic",
                                             wavelength_A=0.35, hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))
 
 
 def _grid(K):
-    from diffractom import Grid
+    from diffractom import OrientationSet
     np.random.seed(5)
-    return Grid.from_random_fundamental_zone(K, "cubic", np.deg2rad(6.0))
+    return OrientationSet.random_fundamental_zone(K, "cubic", np.deg2rad(6.0))
 
 
 def _problem(ctx, queue, K=4, n=8, max_gb=0.2, **kw):
@@ -120,7 +116,7 @@ def _reference(A, D, b, gain, tv, free, eps=1e-3, n_iter=20000):
 
 
 def test_spdhg_tv_matches_reference():
-    from diffractom import SPDHGPoisson
+    from diffractom import SPDHG, Poisson, TV
     ctx, queue = _context()
     op, b, gain = _problem(ctx, queue)
     A = _dense_matrix(op)
@@ -131,8 +127,8 @@ def test_spdhg_tv_matches_reference():
     for tv in (0.0, 2.0):
         x_ref = _reference(A, D, bb, gain, max(tv, 1e-30), free)
         f_ref = _objective(A, D, x_ref, bb, gain, tv)
-        sp = SPDHGPoisson(op, subsets=4, tv=tv, seed=1)
-        x = sp.run(np.zeros(op.coeff_shape, np.float32), b, 2000, gain=gain, diagnostics_interval=2000)
+        sp = SPDHG(op, Poisson(b, gain=gain), TV(tv), subsets=4, seed=1)
+        x = sp.run(2000, diagnostics_interval=2000)
         f = _objective(A, D, x.ravel().astype(np.float64), bb, gain, tv)
         assert f <= f_ref * (1 + 1e-3), (tv, f, f_ref)
         # the solver's own objective (deviance + tv x TV) agrees with NumPy's at the returned x
@@ -143,7 +139,7 @@ def test_spdhg_tv_matches_reference():
 
 def test_spdhg_tv_streamed_resident_and_resume():
     import pyopencl.array as clarray
-    from diffractom import SPDHGPoisson
+    from diffractom import SPDHG, Poisson, TV
     ctx, queue = _context()
     from test_subsets import _operator           # several orientation batches
     op = _operator(ctx, queue, "sparse", max_gb=1e-4)
@@ -152,25 +148,25 @@ def test_spdhg_tv_streamed_resident_and_resume():
     x_true = (rng.random(op.coeff_shape) * (rng.random(op.coeff_shape) < 0.2) * op.support_mask()[None]).astype(np.float32)
     gain = 0.02
     b = (rng.poisson(op.direct(x_true) / gain) * gain).astype(np.float32)
-    ref = SPDHGPoisson(op, subsets=3, tv=1.0, seed=2)
-    x_ref = ref.run(clarray.zeros(queue, op.coeff_shape, np.float32), b, 6, gain=gain, diagnostics_interval=3).get()
+    ref = SPDHG(op, Poisson(b, gain=gain), TV(1.0), subsets=3, seed=2)
+    x_ref = ref.run(6, x0=clarray.zeros(queue, op.coeff_shape, np.float32), diagnostics_interval=3).get()
     f_ref = [s["f"] for s in ref.iter_stats]
     for resident in ("none", ["x", "qx"], "all"):
-        sp = SPDHGPoisson(op, subsets=3, tv=1.0, seed=2, resident=resident)
-        x = sp.run(np.zeros(op.coeff_shape, np.float32), b, 6, gain=gain, diagnostics_interval=3)
+        sp = SPDHG(op, Poisson(b, gain=gain), TV(1.0), subsets=3, seed=2, resident=resident)
+        x = sp.run(6, diagnostics_interval=3)
         np.testing.assert_allclose(x, x_ref, rtol=1e-6, atol=1e-7 * np.abs(x_ref).max())
         np.testing.assert_allclose([s["f"] for s in sp.iter_stats if s["f"] is not None],
                                    [v for v in f_ref if v is not None], rtol=1e-6)
-    two = SPDHGPoisson(op, subsets=3, tv=1.0, seed=2)
-    x = two.run(np.zeros(op.coeff_shape, np.float32), b, 4, gain=gain, diagnostics_interval=4)
-    x = two.run(x, b, 2, gain=gain, diagnostics_interval=2, state=two.state)
+    two = SPDHG(op, Poisson(b, gain=gain), TV(1.0), subsets=3, seed=2)
+    x = two.run(4, diagnostics_interval=4)
+    x = two.run(2, x0=x, diagnostics_interval=2, state=two.state)
     np.testing.assert_allclose(x, x_ref, rtol=1e-5, atol=1e-6 * np.abs(x_ref).max())
     with pytest.raises(ValueError):
-        SPDHGPoisson(op, subsets=3, tv=1.0).run(x, b, 1, gain=gain, state={"y": two.state["y"], "epoch": 6})
+        SPDHG(op, Poisson(b, gain=gain), TV(1.0), subsets=3).run(1, x0=x, state={"y": two.state["y"], "epoch": 6})
 
 
 def test_spdhg_tv_local_full_support_equals_dense():
-    from diffractom import LocalSinglePhaseForwardOperator, LocalSupport, SPDHGPoisson
+    from diffractom import LocalSinglePhaseForwardOperator, LocalSupport, SPDHG, Poisson, TV
     ctx, queue = _context()
     op, b, gain = _problem(ctx, queue, K=6)
     K, n = op.K, op.Nx
@@ -179,7 +175,7 @@ def test_spdhg_tv_local_full_support_equals_dense():
                                           normalized=True, pf_mode="sparse", split_patches=False, ctx=ctx, queue=queue)
     xs = {}
     for name, o in (("dense", op), ("local", lop)):
-        sp = SPDHGPoisson(o, subsets=3, tv=1.5, seed=4)
-        x = sp.run(np.zeros(o.coeff_shape, np.float32), b, 20, gain=gain, diagnostics_interval=20)
+        sp = SPDHG(o, Poisson(b, gain=gain), TV(1.5), subsets=3, seed=4)
+        x = sp.run(20, diagnostics_interval=20)
         xs[name] = x if name == "dense" else lop.to_dense(x)
     np.testing.assert_allclose(xs["local"], xs["dense"], rtol=1e-4, atol=1e-5 * np.abs(xs["dense"]).max())

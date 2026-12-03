@@ -14,5 +14,4 @@ dependencies:
   - pip:
       - pyopencl==2026.1.2
       - pyclblast==1.4.0
-      - gratopy==0.1.0
       - pyvkfft==2025.1.1

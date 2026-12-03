@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "diffractom"
-version = "0.3.0.dev0"
+dynamic = ["version"]
 description = "GPU-accelerated texture tomography of scanning diffraction (s3DXRD) data"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -19,14 +19,13 @@ dependencies = [
   "numpy",
   "scipy",
   "pyopencl",
-  "gratopy",
   "pyclblast"
 ]
 
 [project.optional-dependencies]
 # the Fourier-slice projector (projector="fft", the default for grids of more than 400 x 400 pixels)
 fft = ["pyvkfft"]
-# the example notebook (examples/example_diffractom_pipeline.ipynb)
+# the example notebooks (examples/*/)
 examples = ["h5py", "matplotlib", "orix", "notebook"]
 # the cubochoric orientation grid of odf_basis.uniform_fundamental_zone (method="random" needs nothing)
 odf = ["orix"]
@@ -34,6 +33,9 @@ odf = ["orix"]
 [project.urls]
 Repository = "https://github.com/msaca-okse/diffractom"
 Documentation = "https://github.com/msaca-okse/diffractom/blob/main/docs/DOCUMENTATION.md"
+
+[tool.setuptools.dynamic]
+version = {attr = "diffractom.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]

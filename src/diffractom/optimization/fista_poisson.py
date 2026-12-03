@@ -47,6 +47,7 @@ arrays (data, three predictions). Streamed (NumPy x0): the five coefficient arra
 data-sized arrays and batch-sized staging buffers; an iteration is one pass over the orientation batches (y and D
 up, the candidate and the gradient down), a rejected step one more (y, D and the gradient up, the candidate down).
 """
+import warnings
 import time
 
 import numpy as np
@@ -269,6 +270,17 @@ __kernel void extrapolate(__global float *out, __global const float *a, __global
     }
 }
 
+// y = xn + beta (xn - x), then x = xn: extrapolate + copy_buf in one pass (the same arithmetic)
+__kernel void extrapolate_copy(__global float *y, __global const float *xn, __global float *x, const float beta,
+                               const ulong n)
+{
+    for (size_t i = get_global_id(0); i < n; i += get_global_size(0)) {
+        const float ai = xn[i];
+        y[i] = ai + beta * (ai - x[i]);
+        x[i] = ai;
+    }
+}
+
 __kernel void copy_buf(__global const float *src, __global float *dst, const ulong n)
 {
     for (size_t i = get_global_id(0); i < n; i += get_global_size(0)) dst[i] = src[i];
@@ -317,7 +329,7 @@ class FISTAPoisson:
     data layout: (N_Omega, My, N_seg) C order
     """
 
-    def __init__(self, operator, prox_kind="nonneg", lam=0.0, support="fov", eps_counts=1e-3, floor_counts=1.0,
+    def __init__(self, operator, *, prox_kind="nonneg", lam=0.0, support="fov", eps_counts=1e-3, floor_counts=1.0,
                  refresh=DEFAULT_REFRESH, refresh_on_failure=True, max_backtracks=60, start="wls", n_start=20):
         """
         Parameters
@@ -349,6 +361,9 @@ class FISTAPoisson:
         self.op = operator
         self.ctx, self.queue = operator.ctx, operator.queue
         self.prox_kind = prox_kind
+        if lam and prox_kind != "nonneg_l1":
+            warnings.warn(f"lam={lam} is ignored with prox_kind={prox_kind!r}; use prox_kind='nonneg_l1'",
+                          stacklevel=2)
         self.lam = float(lam) if prox_kind == "nonneg_l1" else 0.0
         self.eps_counts = float(eps_counts)
         self.floor_counts = float(floor_counts)
@@ -365,7 +380,7 @@ class FISTAPoisson:
         self.prg = cl.Program(self.ctx, KERNELS).build()
         self.k = {name: cl.Kernel(self.prg, name) for name in (
             "poisson_value_grad", "times_curvature", "invert_metric", "support_ones", "metric_step", "step_sums",
-            "extrapolate", "copy_buf", "project_support", "weighted_sums", "scale_buf", "support_sum", "accumulate")}
+            "extrapolate", "extrapolate_copy", "copy_buf", "project_support", "weighted_sums", "scale_buf", "support_sum", "accumulate")}
         self.state = None
 
     # ---- small helpers ----
@@ -411,7 +426,7 @@ class FISTAPoisson:
             self.adjoint_scale = at_u / u_r  # the operator's adjoint is adjoint_scale x A^T
         self.k["invert_metric"](q, gx, None, D.data, x_tmp.data, supp, npix, nx)
 
-    def run(self, x0, b, niter, weights=None, gain=None, background=None, verbose=0, diagnostics_interval=10,
+    def run(self, x0, b, niter, *, weights=None, gain=None, background=None, verbose=0, diagnostics_interval=10,
             state=None, callback=None):
         """
         x0 : starting point (NumPy or pyopencl, the operator's coeff_shape, float32; zeros are fine). A NumPy array is
@@ -569,9 +584,8 @@ class FISTAPoisson:
             beta = np.float32((t_mom - 1.0) / t_new)
             t_mom = t_new
             # y = xn + beta (xn - x), A y likewise; then x <- xn
-            self.k["extrapolate"](q, gx, None, y.data, xn.data, x.data, beta, nx)
+            self.k["extrapolate_copy"](q, gx, None, y.data, xn.data, x.data, beta, nx)
             self.k["extrapolate"](q, gd, None, Ay.data, Axn.data, Ax.data, beta, nd)
-            self.k["copy_buf"](q, gx, None, xn.data, x.data, nx)
             Ax, Axn = Axn, Ax
             f_x, F_x = f_n, F_n
             switch = self._mode == 1 and it >= wls_until

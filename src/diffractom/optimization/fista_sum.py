@@ -32,7 +32,7 @@ def _huber_value(r, delta, w):
     return float(np.sum(w * np.where(a <= delta, 0.5 * r * r, delta * (a - 0.5 * delta)), dtype=np.float64))
 
 
-def _data_term(u, b, w, delta, c=None, gb=None, over_weight=1.0):
+def data_term(u, b, w, delta, c=None, gb=None, over_weight=1.0):
     """Weighted gradient of the data term with respect to the prediction u, and a function giving its value."""
     if c is None:
         r = u - b
@@ -67,9 +67,9 @@ def estimate_L_sum(operators, niter=8, seed=0, verbose=0, weights=None):
 class FISTASum:
     """Non-negative FISTA with a Huber (or least-squares) data term for a sum of operators."""
 
-    def __init__(self, operators, L, huber_delta=np.inf, support="fov", l1=0.0, volume_fractions=None,
+    def __init__(self, operators, L, *, huber_delta=np.inf, support="fov", lam=0.0, volume_fractions=None,
                  volume_weight=1.0, log_scale=None, log_step=2.0, over_weight=1.0):
-        """l1: weight of a sparsity penalty l1 * sum(x) (x >= 0), a scalar or one value per operator.
+        """lam: weight of a sparsity penalty lam * sum(x) (x >= 0), a scalar or one value per operator.
         volume_fractions: target share of every operator's summed coefficients in the total of the operators that have
         a target (one value per operator, None or nan = free), held softly by the penalty
         lam / 2 * sum_p (S_p - f_p T)^2 with S_p = sum(x_p), T = the sum of S_p over the targeted operators and
@@ -85,7 +85,7 @@ class FISTASum:
         self.log_step = float(log_step)
         self.over_weight = float(over_weight)
         self.L = float(L)
-        self.l1 = np.broadcast_to(np.asarray(l1, dtype=np.float64), (len(self.operators),)).copy()
+        self.lam = np.broadcast_to(np.asarray(lam, dtype=np.float64), (len(self.operators),)).copy()
         self.huber_delta = float(huber_delta)
         if isinstance(support, str) and support != "fov":
             raise ValueError("support: 'fov', None or a mask (Ny, Nx)")
@@ -124,7 +124,7 @@ class FISTASum:
     def direct(self, xs):
         return sum(op.direct(x) for op, x in zip(self.operators, xs))
 
-    def run(self, xs, b, niter, weights=None, verbose=1, diagnostics_interval=10, offset=None):
+    def run(self, xs, b, niter, *, weights=None, verbose=0, diagnostics_interval=10, offset=None):
         """xs: list of starting coefficients (NumPy, (K_p, Ny, Nx), or the operator's coeff_shape); b: data (N_Omega, My, N_seg); weights:
         broadcastable to b (e.g. (N_seg,)); offset: a fixed prediction added to sum_p A_p x_p (e.g. of parts that are
         not fitted; with log_scale it matters whether it is added here or subtracted from b). Returns the list of
@@ -141,11 +141,11 @@ class FISTASum:
             u = self.direct(ys)
             if offset is not None:
                 u += offset
-            g, value = _data_term(u, b, w, self.huber_delta, c, gb, self.over_weight)
+            g, value = data_term(u, b, w, self.huber_delta, c, gb, self.over_weight)
             del u
             report = verbose and (it == 1 or it % diagnostics_interval == 0 or it == niter)
             if report:
-                f = value() + sum(float(l * x.sum(dtype=np.float64)) for l, x in zip(self.l1, ys))
+                f = value() + sum(float(l * x.sum(dtype=np.float64)) for l, x in zip(self.lam, ys))
             del value
             t_new = 0.5 * (1.0 + np.sqrt(1.0 + 4.0 * t * t))
             beta = (t - 1.0) / t_new
@@ -158,8 +158,8 @@ class FISTASum:
                 x_new = ys[p] - tau * op.adjoint(g)
                 if vg is not None and vg[p] != 0.0:
                     x_new -= np.float32(tau * vg[p])
-                if self.l1[p] > 0:
-                    x_new -= np.float32(tau * self.l1[p])           # prox of l1 * sum(x) with x >= 0
+                if self.lam[p] > 0:
+                    x_new -= np.float32(tau * self.lam[p])           # prox of lam * sum(x) with x >= 0
                 np.maximum(x_new, 0, out=x_new)
                 if self.masks[p] is not None:
                     x_new *= self.masks[p]

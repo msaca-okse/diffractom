@@ -8,6 +8,22 @@ import subprocess
 
 import pytest
 
+_CL = {}
+
+
+def cl_context():
+    """One OpenCL context and queue per test process: the GPU queues run in exclusive_process mode, which allows a
+    single context per process, so a test creating its own context after another test's is still alive would fail
+    (and was skipped as "no OpenCL device")."""
+    cl = pytest.importorskip("pyopencl")
+    if "ctx" not in _CL:
+        try:
+            _CL["ctx"] = cl.create_some_context(interactive=False)
+        except Exception:
+            pytest.skip("no OpenCL device")
+        _CL["queue"] = cl.CommandQueue(_CL["ctx"])
+    return _CL["ctx"], _CL["queue"]
+
 
 @pytest.fixture(autouse=True)
 def _release_device_memory(request):

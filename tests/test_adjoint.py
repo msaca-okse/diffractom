@@ -5,32 +5,26 @@ import pytest
 
 
 def _context():
-    cl = pytest.importorskip("pyopencl")
-    try:
-        ctx = cl.create_some_context(interactive=False)
-    except Exception:
-        pytest.skip("no OpenCL device")
-    return ctx, cl.CommandQueue(ctx)
+    from conftest import cl_context
+    return cl_context()
 
 
-@pytest.mark.parametrize("projector", ["native", "fft", "gratopy"])
+@pytest.mark.parametrize("projector", ["native", "fft"])
 @pytest.mark.parametrize("angle_range", [(0, 180), (0, 360), (0, 90), (180, 0)])
 def test_adjoint_is_transpose(projector, angle_range):
     import pyopencl.array as clarray
-    from diffractom import Grid, Material, SinglePhaseForwardOperator
+    from diffractom import OrientationSet, Material, SinglePhaseForwardOperator
     if projector == "fft":
         pytest.importorskip("pyvkfft")
-    if projector == "gratopy":
-        pytest.importorskip("gratopy")
     ctx, queue = _context()
-    mat = Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, symmetry_group="cubic",
+    mat = Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, crystal_system="cubic",
                                            wavelength_A=0.35, hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))
     cfg = {"Nx": 16, "Ny": 16, "My": 17, "N_Omega": 30, "angle_range": list(angle_range), "cor_offset": 0.5,
            "N_eta": 36, "eta_angle_range": [0, 360], "energy": 12.398 / 0.35, "k_direction_0": [0, 0, 1],
            "p_direction_0": [1, 0, 0], "detector_direction_origin": [0, -1, 0],
            "detector_direction_positive_90": [0, 0, -1]}
     np.random.seed(0)
-    grid = Grid.from_random_fundamental_zone(12, "cubic", np.deg2rad(4.0))
+    grid = OrientationSet.random_fundamental_zone(12, "cubic", np.deg2rad(4.0))
     op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=0.2, normalized=True,
                                     projector=projector, ctx=ctx, queue=queue)
     rng = np.random.default_rng(1)
@@ -45,3 +39,15 @@ def test_adjoint_is_transpose(projector, angle_range):
     assert rhs > 0
     tol = 2e-3 if projector == "fft" else 1e-5  # the FFT projector's adjoint is exact to its interpolation
     assert abs(lhs / rhs - 1) < tol
+
+
+def test_gap_angle_weights_match_gratopy():
+    """MatrixTomographicOperator's default angle weights equal gratopy's automatic ones (its old projector)."""
+    gratopy = pytest.importorskip("gratopy")
+    from diffractom.operators.matrix_tomographic_operator import gap_angle_weights
+    ctx, queue = _context()
+    rng = np.random.default_rng(0)
+    for angles in (np.linspace(0, np.pi, 30, endpoint=False), np.deg2rad(np.r_[0:360:7.5]),
+                   np.sort(rng.uniform(0, 2 * np.pi, 41)), np.deg2rad([0, 10, 10, 50, 190, 300])):
+        ps = gratopy.ProjectionSettings(queue, gratopy.PARALLEL, (8, 8), angles, n_detectors=9)
+        assert np.array_equal(gap_angle_weights(angles), np.asarray(ps.angle_weights, np.float64))

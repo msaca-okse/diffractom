@@ -62,14 +62,11 @@ class _HostOperator:
 
 
 def _context():
-    cl = pytest.importorskip("pyopencl")
-    try:
-        ctx = cl.create_some_context(interactive=False)
-    except Exception:  # no OpenCL device
-        pytest.skip("no OpenCL device")
+    from conftest import cl_context
+    ctx, queue = cl_context()
     if "cl_khr_fp64" not in ctx.devices[0].extensions:
         pytest.skip("the device has no double precision")
-    return ctx, cl.CommandQueue(ctx)
+    return ctx, queue
 
 
 def _problem(seed=0):
@@ -98,12 +95,12 @@ def _reference(A, b, g, eps):
 
 
 def test_fista_poisson_reaches_the_minimiser():
-    from diffractom.optimization.fista_poisson import FISTAPoisson
+    from diffractom import FISTA, Poisson
     ctx, queue = _context()
     A, cs, ds, gain, g_all, b = _problem()
     op = _HostOperator(ctx, queue, A.astype(np.float32), cs, ds)
-    solver = FISTAPoisson(op, support=None)
-    x = solver.run(np.zeros(cs, np.float32), b.reshape(ds), niter=1500, gain=gain)
+    solver = FISTA(op, Poisson(b.reshape(ds), gain=gain), support=None)
+    x = solver.run(1500, x0=np.zeros(cs, np.float32))
     x_ref, f_ref = _reference(A, b, g_all, solver.eps_counts)
     f = solver.final_stats["final_f"]
     assert f <= f_ref * (1 + 1e-4) + 1e-6
@@ -113,33 +110,32 @@ def test_fista_poisson_reaches_the_minimiser():
 def test_fista_poisson_resume_and_scale():
     """Two runs of 300 iterations (resumed from solver.state) reach the objective of one run of 600; data and gain
     multiplied by s give s x."""
-    from diffractom.optimization.fista_poisson import FISTAPoisson
+    from diffractom import FISTA, Poisson
     ctx, queue = _context()
     A, cs, ds, gain, g_all, b = _problem(1)
     op = _HostOperator(ctx, queue, A.astype(np.float32), cs, ds)
-    one = FISTAPoisson(op, support=None)
-    x_one = one.run(np.zeros(cs, np.float32), b.reshape(ds), niter=600, gain=gain)
-    two = FISTAPoisson(op, support=None)
-    x_two = two.run(np.zeros(cs, np.float32), b.reshape(ds), niter=300, gain=gain)
-    x_two = two.run(x_two, b.reshape(ds), niter=300, gain=gain, state=two.state)
+    one = FISTA(op, Poisson(b.reshape(ds), gain=gain), support=None)
+    x_one = one.run(600, x0=np.zeros(cs, np.float32))
+    two = FISTA(op, Poisson(b.reshape(ds), gain=gain), support=None)
+    x_two = two.run(300, x0=np.zeros(cs, np.float32))
+    x_two = two.run(300, x0=x_two, state=two.state)
     assert two.state["it"] == 600
     assert abs(two.final_stats["final_f"] - one.final_stats["final_f"]) <= 1e-3 * one.final_stats["final_f"]
     s = 7.0
-    x_s = FISTAPoisson(op, support=None).run(np.zeros(cs, np.float32), (s * b).reshape(ds), niter=600,
-                                            gain=s * gain)
+    x_s = FISTA(op, Poisson((s * b).reshape(ds), gain=s * gain), support=None).run(600, x0=np.zeros(cs, np.float32))
     np.testing.assert_allclose(x_s, s * x_one, rtol=1e-3, atol=1e-3 * s * x_one.max())
 
 
 def test_fista_poisson_scaled_adjoint():
     """An adjoint that is a multiple of the transpose (the native projector's over a full turn: 2) changes nothing."""
-    from diffractom.optimization.fista_poisson import FISTAPoisson
+    from diffractom import FISTA, Poisson
     ctx, queue = _context()
     A, cs, ds, gain, g_all, b = _problem(2)
     xs, fs = [], []
     for scale in (1.0, 2.0):
         op = _HostOperator(ctx, queue, A.astype(np.float32), cs, ds, adjoint_scale=scale)
-        solver = FISTAPoisson(op, support=None)
-        xs.append(solver.run(np.zeros(cs, np.float32), b.reshape(ds), niter=800, gain=gain))
+        solver = FISTA(op, Poisson(b.reshape(ds), gain=gain), support=None)
+        xs.append(solver.run(800, x0=np.zeros(cs, np.float32)))
         fs.append(solver.final_stats["final_f"])
         assert solver.final_stats["backtracks"] < 40
         if solver.final_stats["adjoint_scale"] is not None:
@@ -152,17 +148,17 @@ def test_poisson_solvers_streamed_equal_gpu():
     """With the coefficients in host memory (NumPy x0, several orientation batches) the iterates of FISTAPoisson and
     PDHGPoisson are those of the GPU-resident solvers (pyopencl x0), up to the order of the sums."""
     import pyopencl.array as clarray
-    from diffractom import Grid, Material, SinglePhaseForwardOperator
+    from diffractom import OrientationSet, Material, SinglePhaseForwardOperator
     from diffractom.optimization.fista_poisson import FISTAPoisson
     ctx, queue = _context()
-    mat = Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, symmetry_group="cubic",
+    mat = Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, crystal_system="cubic",
                                            wavelength_A=0.35, hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))
     cfg = {"Nx": 16, "Ny": 16, "My": 17, "N_Omega": 30, "angle_range": [0, 360], "cor_offset": 0.5,
            "N_eta": 36, "eta_angle_range": [0, 360], "energy": 12.398 / 0.35, "k_direction_0": [0, 0, 1],
            "p_direction_0": [1, 0, 0], "detector_direction_origin": [0, -1, 0],
            "detector_direction_positive_90": [0, 0, -1]}
     np.random.seed(3)
-    grid = Grid.from_random_fundamental_zone(40, "cubic", np.deg2rad(4.0))
+    grid = OrientationSet.random_fundamental_zone(40, "cubic", np.deg2rad(4.0))
     # dense PF batches of a few orientations, so that the streamed solver goes through several batches
     op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=5e-5, normalized=True, pf_mode="dense",
                                     ctx=ctx, queue=queue)
@@ -189,15 +185,15 @@ def test_poisson_solvers_streamed_equal_gpu():
 def test_pdhg_poisson_reaches_the_minimiser():
     """Chambolle-Pock reaches the L-BFGS-B minimiser for a reasonable step balance (the best of three; the automatic
     balance is calibrated for the diffraction operators, not for this small dense matrix)."""
-    from diffractom.optimization.pdhg_poisson import PDHGPoisson
+    from diffractom import PDHG, Poisson
     ctx, queue = _context()
     A, cs, ds, gain, g_all, b = _problem()
     op = _HostOperator(ctx, queue, A.astype(np.float32), cs, ds)
     x_ref, f_ref = None, None
     best = None
     for rho in (1e-4, 1e-2, 1.0):
-        solver = PDHGPoisson(op, support=None, rho=rho)
-        x = solver.run(np.zeros(cs, np.float32), b.reshape(ds), niter=4000, gain=gain)
+        solver = PDHG(op, Poisson(b.reshape(ds), gain=gain), support=None, rho=rho)
+        x = solver.run(4000, x0=np.zeros(cs, np.float32))
         if best is None or solver.final_stats["final_f"] < best[0]:
             best = (solver.final_stats["final_f"], x)
     x_ref, f_ref = _reference(A, b, g_all, solver.eps_counts)

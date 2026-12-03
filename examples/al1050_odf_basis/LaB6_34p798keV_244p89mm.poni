@@ -1,0 +1,14 @@
+# Nota: C-Order, 1 refers to the Y axis, 2 to the X axis
+# Calibration done on Sat Nov  8 12:42:24 2025
+poni_version: 2.1
+Detector: PilatusCdTe2M
+Detector_config: {"orientation": 3}
+Distance: 0.2448925755721187
+Poni1: 0.15044219476863135
+Poni2: 0.1280762471337877
+Rot1: 0.0020848796460703864
+Rot2: -0.0025411427389760133
+Rot3: 0.0
+Wavelength: 3.562957161099648e-11
+# Calibrant: LaB6
+# Image: silx:///data/visitors/danmax/20251117/2025110808/process/average/LaB6/scan-0019_average.h5?path=/corrected

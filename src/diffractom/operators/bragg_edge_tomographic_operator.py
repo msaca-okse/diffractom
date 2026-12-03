@@ -38,22 +38,20 @@ Usage example
 ::
 
     import numpy as np
-    from diffractom import Material, Grid, BraggEdgeTomographicOperator, FISTAHuber
+    from diffractom import Material, OrientationSet, BraggEdgeTomographicOperator, FISTA, Huber
 
     atoms = np.loadtxt("atomos_316L_alloy.txt")[:, 1:]        # x, y, z, b (fm), u^2 (A^2)
     material = Material.from_neutron_sites(atoms, a=3.6105)
-    grid = Grid.from_random_fundamental_zone(40000, "cubic", np.deg2rad(1.0))
-    grid.prune_close_orientations(theta_deg=3.0)
+    grid = OrientationSet.random_fundamental_zone(40000, "cubic", np.deg2rad(1.0), seed=0).prune(3.0)
     lam = np.linspace(1.5, 4.6, 220)                     # wavelength grid in A
     beam_angles = np.array([0, 30, 45, 60, 90, 120, 135, 150, 180])  # degrees
 
     op = BraggEdgeTomographicOperator(
-        material=material, grid=grid, beam_angles=beam_angles, lam=lam, e0=2e-3,
+        material=material, grid=grid, beam_angles_deg=beam_angles, wavelengths_A=lam, e0=2e-3,
         My=128, Nx=128, Ny=128,                           # MatrixTomographicOperator arguments
     )
-    x = np.zeros(op.coeff_shape, np.float32)             # (K, Ny, Nx)
     data = ...                                           # (N_Omega, My, N_lam): attenuation -log(T)
-    x = FISTAHuber(op, prox_kind="nonneg", L=1.1 * op.estimate_L_power(6), huber_delta=1.0).run(x, data, 200)
+    x = FISTA(op, Huber(data, 1.0), L=1.1 * op.estimate_L_power(6)).run(200)   # (K, Ny, Nx)
 """
 
 from __future__ import annotations
@@ -68,7 +66,7 @@ from scipy.spatial.transform import Rotation
 
 from .matrix_tomographic_operator import MatrixTomographicOperator
 from ..crystallography.material import Material
-from ..utils.grid import Grid
+from ..utils.orientations import OrientationSet
 from ..utils.instrument import raden_pulse_tail
 
 from scipy.stats import qmc
@@ -121,8 +119,8 @@ def build_bragg_matrix_cpu(
     bragg_table: dict,
     rotations: Rotation,
     beam_angles_deg,
-    lam: np.ndarray,
-    sig: float,
+    wavelengths_A: np.ndarray,
+    sigma: float,
     e0: float,
     pulse_tail_fn=raden_pulse_tail,
     edge_blur_scale: float = 1.0,
@@ -150,9 +148,9 @@ def build_bragg_matrix_cpu(
     beam_angles_deg : sequence of float
         Tomographic beam angles in degrees.  Beam direction for angle φ:
         ``R_z(φ) @ [0,1,0]``.
-    lam : np.ndarray, shape (N_lam,)
+    wavelengths_A : np.ndarray, shape (N_lam,)
         Wavelength grid in Å.
-    sig : float
+    sigma : float
         Orientation spread in **radians** (``G_big`` in MATLAB).
     e0 : float
         rms relative spread of the lattice spacings, ε = ⟨(Δd/d)²⟩^½ (dimensionless;
@@ -179,6 +177,7 @@ def build_bragg_matrix_cpu(
         it is derived from the unit-cell volume in *bragg_table* (which in turn
         comes from :meth:`Material.neutron_bragg_table`).
     """
+    lam, sig = wavelengths_A, sigma
     from scipy.special import erfc as sp_erfc
 
     lam      = np.asarray(lam, dtype=np.float64)
@@ -297,8 +296,8 @@ def build_bragg_matrix_gpu(
     bragg_table: dict,
     rotations: Rotation,
     beam_angles_deg: np.ndarray,
-    lam: np.ndarray,
-    sig: float,
+    wavelengths_A: np.ndarray,
+    sigma: float,
     e0: float,
     pulse_tail_fn=raden_pulse_tail,
     edge_blur_scale: float = 1.0,
@@ -329,9 +328,9 @@ def build_bragg_matrix_gpu(
     rotations : scipy Rotation, shape (N_orient,)
     beam_angles_deg : np.ndarray, shape (N_Omega,)
         Tomographic angles in degrees.
-    lam : np.ndarray, shape (N_lam,)
+    wavelengths_A : np.ndarray, shape (N_lam,)
         Wavelength grid in Å.
-    sig : float
+    sigma : float
         Orientation spread in radians (G_big).
     e0 : float
         rms relative spread of the lattice spacings, ε = ⟨(Δd/d)²⟩^½ (dimensionless;
@@ -359,6 +358,7 @@ def build_bragg_matrix_gpu(
         Macroscopic attenuation coefficient μ_R (cm⁻¹).  See
         :func:`build_bragg_matrix_cpu` for details.
     """
+    lam, sig = wavelengths_A, sigma
     if pulse_tail_fn is not raden_pulse_tail:
         raise ValueError(
             "build_bragg_matrix_gpu only supports the RADEN pulse-tail "
@@ -477,8 +477,8 @@ def build_bragg_matrix_quadrature(
     weights: np.ndarray,
     K: int,
     beam_angles_deg: np.ndarray,
-    lam: np.ndarray,
-    sig: float,
+    wavelengths_A: np.ndarray,
+    sigma: float,
     e0: float,
     pulse_tail_fn=raden_pulse_tail,
     edge_blur_scale: float = 1.0,
@@ -525,10 +525,10 @@ def build_bragg_matrix_quadrature(
     beam_angles_deg
         Tomographic angles in degrees.
 
-    lam
+    wavelengths_A
         Wavelength grid in Å.
 
-    sig
+    sigma
         Orientation spread used by the Bragg-edge profile itself.
 
     e0
@@ -546,6 +546,7 @@ def build_bragg_matrix_quadrature(
     B_integrated
         Array with shape (N_Omega, K, N_lam).
     """
+    lam, sig = wavelengths_A, sigma
 
     quad_rots = np.asarray(
         quad_rots,
@@ -674,8 +675,8 @@ def build_bragg_matrix_quadrature(
                     quad_batch
                 ),
                 beam_angles_deg=beam_angles_deg,
-                lam=lam,
-                sig=sig,
+                wavelengths_A=lam,
+                sigma=sig,
                 e0=e0,
                 pulse_tail_fn=pulse_tail_fn,
                 edge_blur_scale=edge_blur_scale,
@@ -694,8 +695,8 @@ def build_bragg_matrix_quadrature(
                     quad_batch
                 ),
                 beam_angles_deg=beam_angles_deg,
-                lam=lam,
-                sig=sig,
+                wavelengths_A=lam,
+                sigma=sig,
                 e0=e0,
                 pulse_tail_fn=pulse_tail_fn,
                 edge_blur_scale=edge_blur_scale,
@@ -749,7 +750,7 @@ def bragg_edge_matrix(
     material: Material,
     rotations: Rotation,
     beam_angles_deg,
-    lam: np.ndarray,
+    wavelengths_A: np.ndarray,
     sigma: float,
     e0: float = 1e-4,
     pulse_tail_fn=raden_pulse_tail,
@@ -782,18 +783,18 @@ def bragg_edge_matrix(
     pulse_tail_scale multiplies the tail length tau(lambda) (1 = the instrument's; a diagnostic).
     """
     beam_angles_deg = np.asarray(beam_angles_deg, dtype=np.float64)
-    lam = np.asarray(lam, dtype=np.float64)
+    lam = np.asarray(wavelengths_A, dtype=np.float64)
     bragg_table = material.neutron_bragg_table(lam_min=float(lam.min()), lam_max=float(lam.max()), h_max=h_max,
                                                threshold=threshold)
     if N_quad is None:
         if use_gpu:
             return build_bragg_matrix_gpu(bragg_table=bragg_table, rotations=rotations,
-                                          beam_angles_deg=beam_angles_deg, lam=lam, sig=sigma, e0=e0,
+                                          beam_angles_deg=beam_angles_deg, wavelengths_A=lam, sigma=sigma, e0=e0,
                                           pulse_tail_fn=pulse_tail_fn, edge_blur_scale=edge_blur_scale,
                                           ctx=ctx, queue=queue, profile=profile,
                                           pulse_tail_scale=pulse_tail_scale)
         return build_bragg_matrix_cpu(bragg_table=bragg_table, rotations=rotations, beam_angles_deg=beam_angles_deg,
-                                      lam=lam, sig=sigma, e0=e0, pulse_tail_fn=pulse_tail_fn,
+                                      wavelengths_A=lam, sigma=sigma, e0=e0, pulse_tail_fn=pulse_tail_fn,
                                       edge_blur_scale=edge_blur_scale, profile=profile,
                                       pulse_tail_scale=pulse_tail_scale).astype(np.float32)
     if N_quad <= 0:
@@ -805,8 +806,8 @@ def bragg_edge_matrix(
     if sigma_quad is None:
         sigma_quad = 1.2 * sigma_distance / N_quad ** (1 / 3)
     return build_bragg_matrix_quadrature(bragg_table=bragg_table, quad_rots=quad_rots, weights=weights,
-                                         K=len(rotations), beam_angles_deg=beam_angles_deg, lam=lam,
-                                         sig=sigma_quad, e0=e0,
+                                         K=len(rotations), beam_angles_deg=beam_angles_deg, wavelengths_A=lam,
+                                         sigma=sigma_quad, e0=e0,
                                          pulse_tail_fn=pulse_tail_fn, edge_blur_scale=edge_blur_scale,
                                          use_gpu=use_gpu, ctx=ctx, queue=queue,
                                          quadrature_memory_gb=quadrature_memory_gb, profile=profile,
@@ -832,21 +833,18 @@ class BraggEdgeTomographicOperator(MatrixTomographicOperator):
         or built with :meth:`~diffractom.crystallography.material.Material.from_neutron_sites`.
         The class handles reflection enumeration and structure-factor computation;
         no material-specific logic remains in the operator itself.
-    grid : Grid
-        Orientation grid whose active leaf nodes define the K basis functions.
-        Sigma (angular half-width) is read from the first node (all nodes share it); pass
-        ``sigma_grid`` explicitly to override.  E.g. :meth:`Grid.from_random_fundamental_zone`
-        followed by :meth:`Grid.prune_close_orientations`, or :meth:`Grid.from_rotation_matrices`.
-    beam_angles : array_like, shape (N_Omega,) — degrees
+    grid : OrientationSet
+        The K orientations of the basis functions. Their sigma (angular half-width) must be equal;
+        pass ``sigma`` to override it.
+    beam_angles_deg : array_like, shape (N_Omega,) — degrees
         Tomographic sample angles.  The neutron beam direction for angle φ
         is :math:`R_z(\\phi) @ \\hat{y}` in the sample frame, for B and for the projection (see the
         module docstring); the projector gets ``angles = deg2rad(beam_angles) + pi/2``.
-    lam : np.ndarray, shape (N_lam,)
+    wavelengths_A : np.ndarray, shape (N_lam,)
         Wavelength grid in Å.
-    sigma_grid : float or None
-        Angular half-width of the orientation grid nodes in radians.
-        Corresponds to ``G_big`` (in rad) in the MATLAB code.  If *None*
-        (default), the value is taken from ``grid.nodes[leaf_0].sigma``.
+    sigma : float or None
+        Angular half-width of the orientations in radians (``G_big`` in the MATLAB code).
+        None (default): the grid's sigma.
     e0 : float
         rms relative spread of the lattice spacings, ε = ⟨(Δd/d)²⟩^½ (dimensionless;
         the strain ε of Malamud & Santisteban 2016, J. Appl. Cryst. 49, 348, eq. 19). A property of the
@@ -880,8 +878,10 @@ class BraggEdgeTomographicOperator(MatrixTomographicOperator):
     All remaining keyword arguments are forwarded verbatim to
     :class:`~diffractom.operators.MatrixTomographicOperator`.  In particular
     you must supply ``My``, ``Nx``, ``Ny``; optional ``cor_offset``, ``image_width_factor``,
-    ``projector``, ``angle_weights``, ``verbose``. ``angles``, ``N_Omega``, ``K`` and ``N_seg`` are
-    set from ``beam_angles``, the grid and ``lam``.
+    ``radon_kernel``, ``angle_weights``, ``verbose``. ``angles``, ``N_Omega``, ``K`` and ``N_seg`` are
+    set from ``beam_angles_deg``, the grid and ``wavelengths_A``.
+    N_quad, sigma_distance, quadrature_memory_gb, profile, sigma_quad, quad_seed, pulse_tail_scale
+        As in :func:`bragg_edge_matrix`.
 
     Notes
     -----
@@ -899,10 +899,10 @@ class BraggEdgeTomographicOperator(MatrixTomographicOperator):
     def __init__(
         self,
         material: Material,
-        grid: Grid,
-        beam_angles: np.ndarray,
-        lam: np.ndarray,
-        sigma_grid: float | None = None,
+        grid: OrientationSet,
+        beam_angles_deg: np.ndarray,
+        wavelengths_A: np.ndarray,
+        sigma: float | None = None,
         e0: float = 1e-4,
         pulse_tail_fn=raden_pulse_tail,
         edge_blur_scale: float = 1.0,
@@ -916,19 +916,21 @@ class BraggEdgeTomographicOperator(MatrixTomographicOperator):
         N_quad: int | None = None,
         sigma_distance: float | None = None,
         quadrature_memory_gb: float = 1.0,
+        profile: str = "legacy",
+        sigma_quad: float | None = None,
+        quad_seed: int | None = 0,
+        pulse_tail_scale: float = 1.0,
         **parent_kwargs,
     ):
-        # --- extract orientations and sigma from the grid ---
-        active_indices = grid.active_leaf_nodes()
-        if not active_indices:
-            raise ValueError("Grid has no active leaf nodes.")
-        nodes = [grid.nodes[i] for i in active_indices]
-        rotations = Rotation.concatenate([n.R for n in nodes])
-        if sigma_grid is None:
-            sigma_grid = nodes[0].sigma
-            sigmas = np.array([n.sigma for n in nodes], dtype=float)
-            if not np.allclose(sigmas, sigma_grid):
-                raise ValueError("the grid nodes have different sigma; B uses one value: pass sigma_grid")
+        # --- orientations and sigma from the grid ---
+        if len(grid) == 0:
+            raise ValueError("the orientation set is empty")
+        rotations = grid.rotations
+        if sigma is None:
+            sigma = float(grid.sigmas[0])
+            if not np.allclose(grid.sigmas, sigma):
+                raise ValueError("the orientations have different sigma; B uses one value: pass sigma")
+        beam_angles, lam = beam_angles_deg, wavelengths_A
         for key in ("angles", "N_Omega", "K", "N_seg"):
             if key in parent_kwargs:
                 raise TypeError(f"{key} is set by the operator (from beam_angles, the grid and lam); "
@@ -959,10 +961,12 @@ class BraggEdgeTomographicOperator(MatrixTomographicOperator):
         # --- build neutron Bragg table from material ---
         # Material handles reflection enumeration, d-spacings, and |F|²;
         # the operator is not aware of lattice parameters or atom positions.
-        B = bragg_edge_matrix(material, rotations, beam_angles, lam, sigma_grid, e0=e0,
+        B = bragg_edge_matrix(material, rotations, beam_angles, lam, sigma, e0=e0,
                               pulse_tail_fn=pulse_tail_fn, edge_blur_scale=edge_blur_scale, h_max=h_max,
                               threshold=threshold, use_gpu=use_gpu, ctx=ctx, queue=queue, N_quad=N_quad,
-                              sigma_distance=sigma_distance, quadrature_memory_gb=quadrature_memory_gb)
+                              sigma_distance=sigma_distance, quadrature_memory_gb=quadrature_memory_gb,
+                              profile=profile, sigma_quad=sigma_quad, quad_seed=quad_seed,
+                              pulse_tail_scale=pulse_tail_scale)
 
         # --- powder (texture-free) column ---
         K = N_orient
@@ -977,7 +981,7 @@ class BraggEdgeTomographicOperator(MatrixTomographicOperator):
         self.rotations = rotations
         self.beam_angles = beam_angles
         self.lam = lam
-        self.sigma_grid = sigma_grid
+        self.sigma = sigma
         self.e0 = e0
         self.pulse_tail_fn = pulse_tail_fn
         self.edge_blur_scale = edge_blur_scale

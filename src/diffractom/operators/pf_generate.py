@@ -59,7 +59,7 @@ class SparsePFGenerator:
             x, _ = nodes_weights(op.quadrature.p_eta, op.quadrature.k_eta)
             quad += [f"-DQX_LO={float(x.min())!r}f", f"-DQX_HI={float(x.max())!r}f"]
         prg = cl.Program(op.ctx, src).build(options=[f"-DMAXWC={maxwc}", f"-DPPW={self.ppw}", f"-DRPG={self.rpg}",
-                                                     *op.pf_cut_options, *quad])
+                                                     *op.pf_cut_options, *quad, *getattr(op, "wp_options", [])])
         self.k = {n: cl.Kernel(prg, n) for n in ("pf_gen_candidates", "pf_gen_evaluate", "pf_gen_compact",
                                                   "pf_gen_count_fwd", "pf_gen_fill_fwd", "pf_gen_rank_rows",
                                                   "pf_gen_row_of", "pf_gen_sub_counts", "pf_gen_sub_lengths",
@@ -74,7 +74,8 @@ class SparsePFGenerator:
                            ("detector_direction_origin", "detector_direction_positive_90", "p_direction_0", "k_direction_0"))
         Rm = Rotation.from_rotvec(op.angles_subdivided[:, None] * kd).as_matrix()
         frames = np.concatenate([np.einsum("oij,i->oj", Rm, v) for v in (d0, d90, p0)], axis=1)
-        theta = op.two_theta_peaks.astype(np.float64) / 2.0
+        # per ring, or per pole axis if the operator gives every reflection its own Bragg angle
+        theta = (op.axis_two_theta_cpu if op.reflection_two_theta else op.two_theta_peaks).astype(np.float64) / 2.0
         dev = lambda a: clarray.to_device(q, np.ascontiguousarray(a, dtype=np.float32))
         self.frames, self.sin_th, self.cos_th = dev(frames), dev(np.sin(theta)), dev(np.cos(theta))
         e0, e1 = (float(v) for v in op.eta_angle_range)
@@ -150,12 +151,20 @@ class SparsePFGenerator:
                 a.base_data.release()
         self.ptr_cache = {}
 
-    def count_candidates(self, batches, sub=None):
-        """Number of candidates of every batch (reads them back; for sizing); sub: of the rows of these angles."""
-        out = []
-        for b in batches:
+    def count_candidates(self, batches, sub=None, cache=False):
+        """Number of candidates of every batch (for sizing; read back once for all batches); sub: of the rows of these
+        angles. cache: also keep the candidate offsets of the batches (as cache_counts, from the same counting pass)."""
+        if not batches:
+            return []
+        totals = clarray.empty(self.q, (len(batches),), np.int32)
+        for ib, b in enumerate(batches):
             n_rows, ptr = self._sub_offsets(b["k_start"], b["K_batch"], sub)
-            out.append(int(ptr[n_rows:n_rows + 1].get()[0]))
+            cl.enqueue_copy(self.q, totals.data, ptr.data, byte_count=4, src_offset=4 * n_rows, dst_offset=4 * ib)
+            k0 = int(b["k_start"])
+            if cache and sub is None and k0 not in self.ptr_cache:
+                self.ptr_cache[k0] = (int(b["K_batch"]), ptr[:n_rows + 1].copy())
+        out = [int(v) for v in totals.get()]
+        totals.base_data.release()
         return out
 
     def _sub_offsets(self, k0, Kb, sub=None):
@@ -229,7 +238,8 @@ class SparsePFGenerator:
                              self.cand_val.data, self.flag.data,
                              *self._ints(n_rows, n_flags, Kb, k0, C, P, op.N_axes, op.N_Omega_subdivisions,
                                          op.N_eta_subdivisions, op.normalized),
-                             (sub if sub is not None else self.cnt).data, np.int32(sub is not None))
+                             (sub if sub is not None else self.cnt).data, np.int32(sub is not None),
+                             op.w_gpu_or_dummy.data, op.axis_sin_gpu.data, op.axis_cos_gpu.data, *op.wp_args())
         self.scan(self.flag[:n_flags], self.pos[:n_flags], allocator=self.pool)
         k["pf_gen_compact"](q, (_ceil(max(cap, n_rows + 1)),), (_LOCAL,),
                             self.cand_j.data, self.cand_row.data, self.cand_val.data, self.flag.data,

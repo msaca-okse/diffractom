@@ -37,7 +37,7 @@ import pyopencl as cl
 import pyopencl.array as clarray
 
 from ..utils.arrays import as_host, check_device
-from ..utils.grid import MatrixGrid
+from ..utils.orientations import OrientationSet
 from ..utils.support import fov_support_mask
 from .local_support import LocalSupport, build_patches
 from .pf_generate import CAND_BYTES, NNZ_BYTES
@@ -65,13 +65,23 @@ def _morton(y, x):
 
 def _grid_arrays(grid):
     """(K, 3, 3) rotation matrices and (K,) kernel widths of the grid's active leaves, in the operator's order."""
-    if hasattr(grid, "leaf_arrays"):
-        mats, sigmas = grid.leaf_arrays()
-        return np.asarray(mats, dtype=np.float64), np.asarray(sigmas, dtype=np.float64)
-    nodes = [grid.nodes[i] for i in grid.active_leaf_nodes()]
-    mats = np.stack([n.R.as_matrix() for n in nodes]).astype(np.float64)
-    sigmas = np.array([n.sigma for n in nodes], dtype=np.float64)
-    return mats, sigmas
+    return grid.matrices, grid.sigmas
+
+
+def spatial_moments(k, iy, ix, v, K):
+    """Per orientation (grid order, K of them) the mean (col, row) and the covariance (col-col, col-row, row-row) of its
+    voxels, weighted by v (default 1): positions for the ``window_parallax`` option, e.g. from a fit's coefficients
+    (``to_coo``). Orientations without weight get the image origin and no spread."""
+    k = np.asarray(k, np.int64); x = np.asarray(ix, np.float64); y = np.asarray(iy, np.float64)
+    w = np.ones(len(k)) if v is None else np.clip(np.asarray(v, np.float64), 0, None)
+    W = np.bincount(k, w, minlength=K); Wn = np.maximum(W, 1e-300)
+    mx, my = np.bincount(k, w * x, minlength=K) / Wn, np.bincount(k, w * y, minlength=K) / Wn
+    dx, dy = x - mx[k], y - my[k]
+    cov = np.stack([np.bincount(k, w * dx * dx, minlength=K), np.bincount(k, w * dx * dy, minlength=K),
+                    np.bincount(k, w * dy * dy, minlength=K)], 1) / Wn[:, None]
+    pos = np.stack([mx, my], 1)
+    pos[W <= 0] = 0.0; cov[W <= 0] = 0.0
+    return pos, cov
 
 
 class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
@@ -81,7 +91,7 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
     Coefficients: a flat float32 vector of length n_coef (coeff_shape = (n_coef,)); to_dense / from_dense convert
     from and to (K, Ny, Nx) arrays in the grid's orientation order, to_coo gives (k, iy, ix, value) per allowed pair.
     NumPy and pyopencl arrays as with SinglePhaseForwardOperator (NumPy coefficients are uploaded whole: they are
-    small). FISTAHuber and FISTAL2 run on it with the element-wise proxes (no TV, no streaming, no fused update: the
+    small). FISTA (LeastSquares, Huber) runs on it with the element-wise proxes (no TV, no streaming, no fused update: the
     four coefficient-sized arrays are small); the support constraint is part of the operator.
 
     Parameters (besides those of SinglePhaseForwardOperator)
@@ -99,7 +109,7 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
 
     Omega subsets (set_omega_subsets; direct_cl / adjoint_cl with subset=m) as SinglePhaseForwardOperator's: the strip
     kernels take the subset's angle list, so a subset costs its share of the angles; the subset rows and subset
-    adjoints equal those of the full operator bitwise. SPDHGPoisson runs on it (all arrays on the GPU).
+    adjoints equal those of the full operator bitwise. SPDHG runs on it (all arrays on the GPU).
 
     Only the native projector (radon_kernel "trapezoid" or "hat") and the sparse PF modes ("auto", "sparse",
     "generated"; auto never switches to the dense path here) are supported.
@@ -168,7 +178,14 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
         self._pf_chunk = pf_chunk
         t_patch = time.perf_counter() - t0
 
-        inner = MatrixGrid(mats[self.orientation_index], sigmas[self.orientation_index])
+        inner = OrientationSet(mats[self.orientation_index], sigmas[self.orientation_index])
+        if kwargs.get("window_parallax") is not None:            # positions in grid order -> operator order
+            wp = dict(kwargs["window_parallax"])
+            if wp.get("positions") is None:                      # default: the support's centroid and spread
+                wp["positions"], wp["covariances"] = spatial_moments(support.k, support.iy, support.ix, None, self.K_basis)
+            pos = np.asarray(wp["positions"], np.float64).reshape(self.K_basis, 2)[self.orientation_index]
+            cov = None if wp.get("covariances") is None else np.asarray(wp["covariances"], np.float64).reshape(self.K_basis, 3)[self.orientation_index]
+            kwargs["window_parallax"] = {**wp, "positions": pos, "covariances": cov}
         super().__init__(cfg, material, inner, max_gb, verbose=verbose, projector="native", **kwargs)
         if self.pf_mode == "dense":
             self.free_memory()

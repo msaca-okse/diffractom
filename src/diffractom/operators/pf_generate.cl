@@ -34,17 +34,57 @@
 
 #define MARK(c) { int _c = (c); _Pragma("unroll") for (int _w = 0; _w < MAXWC; ++_w) if (_w == (_c >> 5)) mask[_w] |= 1u << (_c & 31); }
 
+// AXIS_THETA: every pole axis has its own Bragg angle: coords = u (R, S, C, S_eta, 3), w = the rotated p0 (R * S, 3),
+// v = cos(theta_a) u - sin(theta_a) w
+#ifdef AXIS_THETA
+#define TH_IDX a
+#else
+#define TH_IDX p
+#endif
+
+// WINDOW_PARALLAX: the data channels are windows [lo, hi] in 2theta that cut the radial profile of a reflection; a
+// grain at depth x along the beam (downstream > 0) sees its ring shifted by -(x / D) sin(2theta) cos(2theta). The weight
+// of every pole axis is multiplied by the fraction of a Gaussian radial profile inside the window at the shifted angle,
+// for the orientation's mean depth at this angle; the spread of its depths (variance along the beam) widens the profile:
+// sd^2 = sigma_a^2 + (sin 2theta cos 2theta / D)^2 var(x). wp_pos (K): mean position, wp_cov (K): covariance (xx, xy, yy)
+// in the image plane (translation bins, relative to the rotation axis); wp_b (R): the beam direction in the image plane per
+// angle; wp_ax (A): (2theta, sin 2theta cos 2theta, sigma^2, gamma); wp_ch (P): (lo, hi); wp_invD = 1 / D; wp_eta: the
+// Lorentzian share of a pseudo-Voigt profile (half width gamma; 0: Gaussian).
+#ifdef WINDOW_PARALLAX
+#define WP_DECL , __global const float2 *wp_pos, __global const float4 *wp_cov, __global const float2 *wp_b, \
+                __global const float4 *wp_ax, __global const float2 *wp_ch, const float wp_invD, const float wp_eta
+#define WP_PASS , wp_pos, wp_cov, wp_b, wp_ax, wp_ch, wp_invD, wp_eta
+#else
+#define WP_DECL
+#define WP_PASS
+#endif
+
 inline float pf_entry(__global const float *coords, __global const float *poles, __global const int *axis_start,
                       __global const float *axis_count, __global const float *qw, float inv_sig2, float norm, int r,
-                      int kg, int c, int p, int S, int C, int S_eta, int P, int A)
+                      int kg, int c, int p, int S, int C, int S_eta, int P, int A,
+                      __global const float *w, __global const float *ax_st, __global const float *ax_ct WP_DECL)
 {
     // the loop body of pfmatrix_eval_poles
     int a0 = axis_start[p], a1 = axis_start[p + 1];
     int pole_base = kg * A * 3;
     float w_total = 0.0f;
+#ifdef WINDOW_PARALLAX
+    const float2 wb = wp_b[r], wq = wp_pos[kg];
+    const float4 wc = wp_cov[kg];
+    const float wx = wq.x * wb.x + wq.y * wb.y;
+    const float wvar = wc.x * wb.x * wb.x + 2.0f * wc.y * wb.x * wb.y + wc.z * wb.y * wb.y;
+    const float2 wlh = wp_ch[p];
+    int wp_last = -1;                       // the fraction depends on the axis only here: evaluated once per axis that contributes
+    float wp_fr = 1.0f;
+#endif
     for (int s = 0; s < S; ++s) {
         for (int se = 0; se < S_eta; ++se) {
+#ifdef AXIS_THETA
+            long coord_base = (((long)(r * S + s) * C + c) * S_eta + se) * 3;
+            __global const float *wv = w + (long)(r * S + s) * 3;
+#else
             long coord_base = ((((long)(r * S + s) * C + c) * S_eta + se) * P + p) * 3;  // 64 bit: many nodes
+#endif
             float vx = coords[coord_base + 0];
             float vy = coords[coord_base + 1];
             float vz = coords[coord_base + 2];
@@ -53,12 +93,34 @@ inline float pf_entry(__global const float *coords, __global const float *poles,
 #endif
             for (int a = a0; a < a1; ++a) {
                 int b = pole_base + a * 3;
+#ifdef AXIS_THETA
+                float d = fabs(ax_ct[a] * (poles[b + 0]*vx + poles[b + 1]*vy + poles[b + 2]*vz)
+                               - ax_st[a] * (poles[b + 0]*wv[0] + poles[b + 1]*wv[1] + poles[b + 2]*wv[2]));
+#else
                 float d = fabs(poles[b + 0]*vx + poles[b + 1]*vy + poles[b + 2]*vz);
+#endif
                 float t = 0.0f;
                 float e1 = (1.0f - d) * inv_sig2;
                 if (e1 < PF_CUT) t += exp(-e1);
                 float e2 = (1.0f + d) * inv_sig2;
                 if (e2 < PF_CUT) t += exp(-e2);
+#ifdef WINDOW_PARALLAX
+                if (t > 0.0f) {
+                    if (a != wp_last) {
+                        const float4 aw = wp_ax[a];
+                        const float sh = aw.x - wx * wp_invD * aw.y;
+                        const float g = aw.y * wp_invD;
+                        const float is = rsqrt(2.0f * (aw.z + g * g * wvar));
+                        const float zh = (wlh.y - sh) * is, zl = (wlh.x - sh) * is;      // fraction in [lo, hi]; erfc in the tails
+                        float fr = (zl > 0.0f) ? 0.5f * (erfc(zl) - erfc(zh)) : (zh < 0.0f) ? 0.5f * (erfc(-zh) - erfc(-zl))
+                                                                        : 0.5f * (erf(zh) - erf(zl));
+                        if (wp_eta > 0.0f)                               // pseudo-Voigt: a Lorentzian share (half width aw.w)
+                            fr = (1.0f - wp_eta) * fr + wp_eta * (atan((wlh.y - sh) / aw.w) - atan((wlh.x - sh) / aw.w)) * 0.31830988618f;
+                        wp_fr = fr; wp_last = a;
+                    }
+                    t *= wp_fr;
+                }
+#endif
 #ifdef QUAD_WEIGHTED
                 w_node += axis_count[a] * t;
 #else
@@ -86,7 +148,7 @@ __kernel void pf_gen_candidates(
     __global const int *axis_start,    // (P+1,)
     __global const float *inv_sigma2,  // (Ktot,)
     __global const float *frames,      // (R*S, 9): d0, d90, p0 rotated like the probed directions
-    __global const float *sin_th,      // (P,) sin and cos of the Bragg angle
+    __global const float *sin_th,      // (P,) sin and cos of the Bragg angle ((A,) per axis with AXIS_THETA)
     __global const float *cos_th,
     __global int *counts,              // mode 0: (n_rows + 1,)
     __global const int *cand_ptr,      // mode 1: (n_rows + 1,)
@@ -98,6 +160,7 @@ __kernel void pf_gen_candidates(
 {
     __local uint lmask[RPG][PPW][MAXWC];
     __local int lcount[RPG][PPW];
+    __local int lpref[RPG][MAXWC * 32 + 1];
     const int n_rows = R * Kb;
     int lid = get_local_id(0);
     int lr = lid / PPW, p = lid % PPW;
@@ -113,8 +176,8 @@ __kernel void pf_gen_candidates(
     if (active) {
         // relaxed threshold: candidates are a superset of the entries with (1 - |n.v|) * inv_sig2 < PF_CUT
         float tau = 1.0f - PF_CUT / inv_sigma2[kg] - 1e-4f;
-        float st = sin_th[p], ct = cos_th[p];
         for (int a = axis_start[p]; a < axis_start[p + 1]; ++a) {
+            float st = sin_th[TH_IDX], ct = cos_th[TH_IDX];
             int b = (kg * A + a) * 3;
             float nx = poles[b], ny = poles[b + 1], nz = poles[b + 2];
             for (int s = 0; s < S; ++s) {
@@ -184,27 +247,28 @@ __kernel void pf_gen_candidates(
         for (int w = 0; w < MAXWC; ++w) lmask[lr][p][w] = mask[w];
     }
     barrier(CLK_LOCAL_MEM_FENCE);
-    // re-partition: work-item (lr2, w2) writes the candidates in word w2 of row lr2, c then p ascending
-    if (lid >= RPG * MAXWC) return;
-    int lr2 = lid / MAXWC, w2 = lid % MAXWC;
-    int row2 = get_group_id(0) * RPG + lr2;
-    if (row2 >= n_rows) return;
-    int pos = cand_ptr[row2];
-    for (int w = 0; w < w2; ++w)
-        for (int q = 0; q < P; ++q) pos += popcount(lmask[lr2][q][w]);
-    uint lm[PPW];
-    uint uni = 0u;
-    #pragma unroll
-    for (int q = 0; q < PPW; ++q) { lm[q] = (q < P) ? lmask[lr2][q][w2] : 0u; uni |= lm[q]; }
-    while (uni) {
-        int bit = 31 - clz(uni & -uni);   // lowest set bit
-        uni &= uni - 1u;
-        int c = (w2 << 5) + bit;
-        #pragma unroll
-        for (int q = 0; q < PPW; ++q) {
-            if ((lm[q] >> bit) & 1u) {
+    // write the candidates of row lr, eta bin c ascending, then ring q ascending: every work-item of the row takes the eta
+    // bins c = p, p + PPW, ...; the candidates of bin c start at the row's offset plus the candidates of all bins below c
+    // (a prefix over the bins in local memory), so every candidate lands where a sequential pass would put it
+    for (int c = p; c < MAXWC * 32; c += PPW) {
+        int n = 0;
+        for (int q = 0; q < P; ++q) n += (lmask[lr][q][c >> 5] >> (c & 31)) & 1u;
+        lpref[lr][c + 1] = n;
+    }
+    if (p == 0) lpref[lr][0] = 0;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    if (p == 0)
+        for (int c = 1; c <= MAXWC * 32; ++c) lpref[lr][c] += lpref[lr][c - 1];
+    barrier(CLK_LOCAL_MEM_FENCE);
+    if (row >= n_rows) return;
+    const int base = cand_ptr[row];
+    for (int c = p; c < MAXWC * 32; c += PPW) {
+        int pos = base + lpref[lr][c];
+        const int w = c >> 5, b = c & 31;
+        for (int q = 0; q < P; ++q) {
+            if ((lmask[lr][q][w] >> b) & 1u) {
                 cand_j[pos] = (ushort)(c * P + q);
-                cand_row[pos] = row2;
+                cand_row[pos] = row;
                 pos++;
             }
         }
@@ -219,7 +283,8 @@ __kernel void pf_gen_evaluate(
     __global const float *axis_count, __global const float *inv_sigma2, __global const float *norm_factor,
     __global const float *qw, __global const float *intens, __global float *cand_val, __global int *flag,
     const int n_rows, const int n_flags, const int Kb, const int k0, const int C, const int P, const int A,
-    const int S, const int S_eta, const int normalized, __global const int *omegas, const int use_om)
+    const int S, const int S_eta, const int normalized, __global const int *omegas, const int use_om,
+    __global const float *w, __global const float *ax_st, __global const float *ax_ct WP_DECL)
 {
     int i = get_global_id(0);
     if (i >= n_flags) return;
@@ -228,7 +293,7 @@ __kernel void pf_gen_evaluate(
     int r = row / Kb, kg = k0 + row % Kb, c = j / P, p = j % P;
     if (use_om) r = omegas[r];
     float v = pf_entry(coords, poles, axis_start, axis_count, qw, inv_sigma2[kg], norm_factor[kg], r, kg, c, p,
-                       S, C, S_eta, P, A);
+                       S, C, S_eta, P, A, w, ax_st, ax_ct WP_PASS);
     if (!normalized) v *= intens[p];   // as SCALE_PF_BY_INTENSITY_INPLACE
     cand_val[i] = v;
     flag[i] = (v != 0.0f);

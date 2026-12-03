@@ -9,7 +9,7 @@ is reconstructed coarse to fine: a uniform grid of the fundamental zone at spaci
 refinements at half the spacing around the orientations with weight. A TT basis is then the
 support of the fine ODF (thinned to a minimum distance) or a sample drawn from it.
 
-Orientations are rotation matrices U (crystal -> sample frame) as Grid uses them, or their unit
+Orientations are rotation matrices U (crystal -> sample frame) as OrientationSet holds them, or their unit
 quaternions (x, y, z, w); the crystal symmetry acts from the right (U and U S are the same).
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ from .crystallography import point_groups
 from .operators.single_phase_forward_operator import SinglePhaseForwardOperator
 from .optimization.fista_huber import FISTAHuber
 from .optimization.streaming import estimate_L_power_streamed
-from .utils.grid import MatrixGrid
+from .utils.orientations import OrientationSet
 
 POINT_GROUPS = {
     "triclinic": point_groups.trivial,
@@ -177,7 +177,7 @@ def bulk_operator(cfg, material, orientations, sigma_deg, max_gb=4.0, sparse_bat
     orientations is tiny, so the sparse batches are made much larger than for TT (sparse_batch_max)."""
     o = np.asarray(orientations)
     mats = Rotation.from_quat(o).as_matrix() if o.shape[-1] == 4 else o
-    grid = MatrixGrid(mats, np.deg2rad(sigma_deg))
+    grid = OrientationSet(mats, np.deg2rad(sigma_deg))
     # one pixel on one detector bin: no centre-of-rotation offset (the sum over translations removes it)
     return SinglePhaseForwardOperator(cfg={**cfg, "Nx": 1, "Ny": 1, "My": 1, "cor_offset": 0}, material=material,
                                       grid=grid,
@@ -192,8 +192,8 @@ class ODFLevel:
     w: np.ndarray
     spacing_deg: float
     sigma_deg: float
-    residual: float  # || w (A x - b) || / || w b || of the bulk fit
-    seconds: float
+    residual: float = float("nan")  # || w (A x - b) || / || w b || of the bulk fit (reconstruct_odf)
+    seconds: float = float("nan")
     objective: list = field(default_factory=list)
 
     @property
@@ -218,10 +218,39 @@ def _children(q, spacing_deg, n_sub, sym):
     return to_fundamental_zone(kids, sym)
 
 
+def refine_orientations(q, w, spacing_deg, symmetry, keep_rel=1e-3, keep_mass=None, n_sub=4,
+                        exact_thinning_max=1_000_000, verbose=0):
+    """The orientations of the next level of a coarse-to-fine ODF, from the orientations q (quaternions (N, 4)) of a
+    level with grid spacing spacing_deg and their fitted weights w (N,).
+
+    Kept: the orientations with weight above keep_rel x max, and of those (by decreasing weight) the strongest that
+    hold the fraction keep_mass of the weight (None: all). Around every kept orientation: a local n_sub^3 lattice of
+    rotation-vector offsets (n_sub = 4: {-3/4, -1/4, 1/4, 3/4} x spacing / 2, the parent's cell and half of each
+    neighbour's), mapped into the fundamental zone and thinned greedily to 0.7 x the new spacing, children of the
+    strongest parents first (exactly, with symmetry, up to exact_thinning_max children; beyond that by cell
+    hashing, thin_cells with cells of 0.8 x the new spacing). Returns the quaternions of the next level (spacing
+    spacing_deg / 2)."""
+    sym = symmetry_rotations(symmetry)
+    w = np.asarray(w).ravel()
+    keep = np.flatnonzero(w > keep_rel * w.max())
+    keep = keep[np.argsort(-w[keep], kind="stable")]  # by decreasing weight
+    if keep_mass is not None:
+        cum = np.cumsum(w[keep], dtype=np.float64)
+        keep = keep[:int(np.searchsorted(cum, keep_mass * w.sum())) + 1]
+    h = float(spacing_deg)
+    kids = _children(np.asarray(q)[keep], h, n_sub, sym)
+    # rows are parent-major: strong parents' children first
+    sel = thin(kids, 0.7 * h / 2, sym) if len(kids) <= exact_thinning_max else thin_cells(kids, 0.8 * h / 2)
+    if verbose:
+        print(f"  {len(keep)} orientations above {keep_rel:g} x max ({w[keep].sum() / w.sum():.4f} "
+              f"of the weight) -> {len(keep) * n_sub ** 3} children -> {len(sel)} after thinning", flush=True)
+    return kids[sel]
+
+
 def reconstruct_odf(cfg, material, data, weights=None, spacing_deg=4.0, levels=5, sigma_factor=0.6,
                     niter=200, niter_first=50, keep_rel=1e-3, n_sub=4, grid_method="cubochoric",
                     huber_delta=1e30, max_gb=4.0, normalized=True, ctx=None, queue=None, verbose=1,
-                    niter_between=None, keep_mass=None, exact_thinning_max=1_000_000, callback=None):
+                    niter_between=None, keep_mass=None, exact_thinning_max=1_000_000, callback=None, fit=None):
     """
     Coarse-to-fine ODF from the data summed over translations.
 
@@ -235,10 +264,16 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing_deg=4.0, levels=5
     Broad ODFs (deformed samples): keep_mass (e.g. 0.99) refines only around the strongest
     orientations holding that fraction of the weight (and above keep_rel x max); children are thinned
     exactly (with symmetry) up to exact_thinning_max of them, beyond that by cell hashing (thin_cells,
-    cell 0.8 x the new spacing). callback(level_index, ODFLevel) is called after every level.
+    cell 0.8 x the new spacing): refine_orientations. callback(level_index, ODFLevel) is called after every level.
+
+    fit: another fit of a level instead of the nonnegative least squares: fit(op, b, weights, niter) -> the
+    weights w (NumPy, op.coeff_shape or flat), with op the level's bulk operator (bulk_operator), b the bulk data
+    (N_Omega, 1, N_seg) and weights as given; e.g. FISTA(op, Poisson(b, gain=gain, weights=weights),
+    support=None).run(niter). The same loop written out with these pieces
+    (uniform_fundamental_zone, bulk_operator, a solver, refine_orientations) is in examples/al1050_odf_basis.
 
     data: (N_Omega, My, N_seg) as for SinglePhaseForwardOperator (or already summed, My = 1);
-    weights: one per segment, as FISTAHuber.run. Returns a list of ODFLevel, coarse to fine.
+    weights: one per segment, as the losses' weights. Returns a list of ODFLevel, coarse to fine.
     """
     sym = symmetry_rotations(material)
     b = bulk_data(data)
@@ -253,20 +288,25 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing_deg=4.0, levels=5
         t0 = time.perf_counter()
         op = bulk_operator(cfg, material, q, sigma, max_gb=max_gb, normalized=normalized, ctx=ctx, queue=queue)
         ctx, queue = op.ctx, op.queue
-        L = 1.1 * estimate_L_power_streamed(op, niter=6, seed=0, verbose=0)
-        solver = FISTAHuber(op, prox_kind="nonneg", L=L, huber_delta=huber_delta)
-        # the coefficients (K floats) and the bulk data are small: both stay on the GPU
-        x = clarray.zeros(queue, op.coeff_shape, np.float32)
         n_it = niter_first if lev == 0 else niter if lev == levels - 1 or niter_between is None else niter_between
-        solver.run(x, clarray.to_device(queue, b), niter=n_it,
-                   weights=None if wseg is None else clarray.to_device(queue, wseg))
-        x = x.get()
+        if fit is None:
+            L = 1.1 * estimate_L_power_streamed(op, niter=6, seed=0, verbose=0)
+            solver = FISTAHuber(op, prox_kind="nonneg", L=L, huber_delta=huber_delta)
+            # the coefficients (K floats) and the bulk data are small: both stay on the GPU
+            x = clarray.zeros(queue, op.coeff_shape, np.float32)
+            solver.run(x, clarray.to_device(queue, b), niter=n_it,
+                       weights=None if wseg is None else clarray.to_device(queue, wseg))
+            x = x.get()
+            objective = [s["f"] for s in solver.iter_stats]
+        else:
+            x = np.asarray(fit(op, b, weights, n_it), dtype=np.float32).reshape(op.coeff_shape)
+            objective = []
         r = op.direct(x)[:, 0] - b[:, 0]
         if wseg is not None:
             r *= wseg
         level = ODFLevel(q=q, w=x.ravel().copy(), spacing_deg=h, sigma_deg=sigma,
                          residual=float(np.linalg.norm(r)) / bnorm, seconds=time.perf_counter() - t0,
-                         objective=[s["f"] for s in solver.iter_stats])
+                         objective=objective)
         op.free_memory()
         out.append(level)
         if callback is not None:
@@ -276,18 +316,8 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing_deg=4.0, levels=5
                   f"{level.seconds:.0f} s, relative residual {level.residual:.4f}", flush=True)
         if lev == levels - 1:
             break
-        keep = level.support(keep_rel)  # by decreasing weight
-        if keep_mass is not None:
-            cum = np.cumsum(level.w[keep], dtype=np.float64)
-            keep = keep[:int(np.searchsorted(cum, keep_mass * level.w.sum())) + 1]
-        n3 = n_sub ** 3
-        kids = _children(q[keep], h, n_sub, sym)
-        # rows are parent-major: strong parents' children first
-        sel = thin(kids, 0.7 * h / 2, sym) if len(kids) <= exact_thinning_max else thin_cells(kids, 0.8 * h / 2)
-        if verbose:
-            print(f"  {len(keep)} orientations above {keep_rel:g} x max ({level.w[keep].sum() / level.w.sum():.4f} "
-                  f"of the weight) -> {len(keep) * n3} children -> {len(sel)} after thinning", flush=True)
-        q = kids[sel]
+        q = refine_orientations(q, level.w, h, sym, keep_rel=keep_rel, keep_mass=keep_mass, n_sub=n_sub,
+                                exact_thinning_max=exact_thinning_max, verbose=verbose)
         h /= 2
     return out
 
