@@ -122,6 +122,22 @@ code.literal, .bd-article code { font-size: 0.86em; }
 .dt-actions a.primary:hover { background: var(--dt-brand); color: #ffffff; }
 html[data-theme="dark"] .dt-actions a.primary:hover { color: var(--dt-bg); }
 .bd-article .dt-hero + .dt-media { margin-top: 0.5rem; }
+.bd-article .dt-hero + .dt-carousel { margin-top: 0.3rem; }
+
+/* media switcher (docs/_static/js/carousel.js): one titled media block at a time, tabs above, arrows on the image */
+.dt-carousel { position: relative; }
+.dt-carousel > .dt-media[hidden] { display: none !important; }
+.bd-article .dt-carousel-on > div.dt-media { margin-top: 0.7rem; }
+.dt-carousel-tabs { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.4rem; }
+.dt-carousel-tab { font: 500 0.86rem var(--dt-font); padding: 0.28rem 0.9rem; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--pst-color-border); background: transparent; color: var(--pst-color-text-muted); }
+.dt-carousel-tab:hover { border-color: var(--dt-accent); color: var(--dt-accent); }
+.dt-carousel-tab[aria-selected="true"] { border-color: var(--dt-accent); color: var(--dt-accent); background: var(--dt-accent-soft); }
+.dt-carousel-arrow { position: absolute; top: 40%; left: 0; z-index: 2; width: 2.5rem; height: 2.5rem; padding: 0;
+  display: flex; align-items: center; justify-content: center; border-radius: 50%; cursor: pointer;
+  color: #ffffff; background: rgba(13, 17, 23, 0.55); border: 1px solid rgba(255, 255, 255, 0.35); }
+.dt-carousel-arrow:hover { background: rgba(13, 17, 23, 0.85); border-color: #ffffff; }
+.dt-carousel-tab:focus-visible, .dt-carousel-arrow:focus-visible { outline: 2px solid var(--dt-accent); outline-offset: 2px; }
 .dt-steps-title { text-align: center; }
 
 /* sphinx-design cards on our surfaces */

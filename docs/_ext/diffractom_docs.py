@@ -12,6 +12,17 @@
     Caption (Markdown).
     :::
 
+Several ``media`` with a ``:title:`` inside a ``dt-carousel`` container are shown one at a time with left/right
+buttons (``_static/js/carousel.js``); the first is shown first, and without JavaScript all are shown in turn::
+
+    ::::{container} dt-carousel
+    :::{media}
+    :src: first.webp
+    :title: First
+    ...
+    :::
+    ::::
+
 Large media are not in git (docs/media.json lists them, docs/fetch_media.py copies them). A file missing from
 docs/_static/media is shown as a placeholder naming it, so the pages build without the media.
 
@@ -50,6 +61,7 @@ class Media(SphinxDirective):
         "height": directives.nonnegative_int,
         "class": directives.class_option,
         "eager": directives.flag,
+        "title": directives.unchanged,
     }
 
     def run(self):
@@ -65,6 +77,10 @@ class Media(SphinxDirective):
         missing = [name for name, _ in variants if not (MEDIA_DIR / name).is_file()]
 
         box = nodes.container(classes=["dt-media"] + opts.get("class", []))
+        if "title" in opts:                  # a short name, shown by the switcher of a ``dt-carousel`` container
+            box["classes"].append("dt-titled")
+            box += nodes.raw("", f'<span class="dt-media-title" hidden>{html.escape(opts["title"])}</span>',
+                             format="html")
         if missing:
             logger.info(f"media not found locally (shown as a placeholder): {', '.join(missing)}",
                         location=self.get_location())

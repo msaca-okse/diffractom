@@ -25,8 +25,10 @@ myst:
 </div>
 ```
 
+::::{container} dt-carousel
 :::{media}
 :src: acquisition.webp
+:title: Scanning 3DXRD
 :alt: Animation: a small aluminium rod turns and steps across a pencil beam; the detector shows the measured diffraction pattern at every rotation angle and beam position.
 :width: 1280
 :height: 640
@@ -36,6 +38,24 @@ myst:
 A scanning diffraction measurement of an aluminium rod (Al1050, DanMAX at MAX IV), shown with its measured
 detector frames. diffractom turns thousands of such frames into an orientation map of the slice.
 :::
+
+:::{media}
+:src: acquisition_bragg_edge.webp
+:title: Bragg-edge imaging
+:alt: Animation: neutron pulses from a small source spread into a rainbow on their way, short wavelengths first, pass through a steel rod and stop at the detector; the detector image and the spectrum of a marked 8 × 8 pixel region grow with every pulse; the rod turns by 30 degrees after every three pulses and is then lowered for three open-beam pulses; finally the attenuation, −ln(projection / open beam), of the region shows the Bragg edges.
+:width: 1920
+:height: 960
+:class: narrow
+
+A time-of-flight neutron imaging measurement of a 304L steel rod (RADEN at J-PARC), shown with its measured counts at
+0°, 30° and 60°, three of its nine rotation angles (the multiples of 30° and 45° from 0° to 180°). Every pulse lights
+the whole field of view, and the detector sorts the neutrons by their arrival time, that is by wavelength; three
+pulses are shown per angle, where 70,000 to 93,000 were recorded. The graphs follow the marked 8 × 8 pixels. A
+measurement without the sample, the open beam, turns the counts into the attenuation, −ln(projection / open beam), in
+which the Bragg edges stand out. diffractom's Bragg-edge operators reconstruct the texture from the attenuation
+spectra of all detector pixels.
+:::
+::::
 
 ::::{grid} 1 2 3 3
 :gutter: 3
