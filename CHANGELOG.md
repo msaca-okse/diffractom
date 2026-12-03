@@ -4,6 +4,12 @@
 
 Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3.0.dev0 d4f7ffe) except where noted.
 
+### Examples
+- One folder per example: the simulated example moved to `examples/simulated/`.
+- New `examples/al1050_odf_basis/`: measured DanMAX Al1050 data, orientation basis from the bulk ODF (coarse to
+  fine, no indexing), Poisson texture tomography with SPDHG; with the integration script, detector calibration and
+  mask, and the material parameters.
+
 ### Removed
 - `MultiPhaseForwardOperator`: use one operator per phase and `SumOperator` (below). The 2θ-bin model it implemented
   is a `rings` model with one window per 2θ bin.

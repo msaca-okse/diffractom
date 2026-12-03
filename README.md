@@ -63,8 +63,8 @@ conda env create -f environment.yml
 conda activate diffractom
 ```
 
-Install the package in editable mode, with the packages the example notebook
-needs (h5py, matplotlib, orix, notebook):
+Install the package in editable mode, with the packages the example notebooks
+need (h5py, matplotlib, orix, notebook):
 
 ```bash
 pip install -e ".[examples]"
@@ -84,17 +84,24 @@ Tested with Python 3.11, numpy 2.3.5, scipy 1.17.1, pyopencl 2026.1.2,
 pyclblast 1.4.0 with CLBlast 1.5.2 and pyvkfft 2025.1.1, on
 Linux with NVIDIA GPUs (V100, A40, L40S, A100).
 
-## Example
+## Examples
 
-`examples/example_diffractom_pipeline.ipynb` reconstructs a small simulated
-s3DXRD data set of an aluminium sample (`examples/example_data.h5`: 180 rotation
-steps, 103 translations, 180 azimuthal bins and 5 rings, on a 99 × 99 grid). It
-does so twice: with an orientation grid tailored to the sample
-(`examples/apriori_grid.npy`) and with a uniform grid over the cubic
-fundamental zone. It then plots inverse pole figure maps of the dominant
-orientation in each pixel. All parameters are set in the notebook, which runs
-from the repository root or from the `examples` folder, in about a minute on a
-16 GB V100.
+Every example has its own folder in `examples/` (overview in
+[examples/README.md](examples/README.md)):
+
+- `examples/simulated/`: a small simulated s3DXRD data set of an aluminium
+  sample (`example_data.h5`: 180 rotation steps, 103 translations, 180
+  azimuthal bins and 5 rings, on a 99 × 99 grid), reconstructed with an
+  orientation grid tailored to the sample (`apriori_grid.npy`) and with a
+  uniform grid over the cubic fundamental zone, then shown as inverse pole
+  figure maps. It runs from the repository root or from its folder, in about a
+  minute on a 16 GB V100.
+- `examples/al1050_odf_basis/`: measured data, an Al1050 slice from the DanMAX
+  beamline (MAX IV). The orientation basis is found from the data alone: the
+  bulk ODF is reconstructed coarse to fine from the data summed over the
+  translations, and its support becomes the basis of a Poisson (SPDHG)
+  texture tomography. Includes the detector calibration, mask, material
+  parameters and the integration script.
 
 ## Basic usage
 
@@ -114,7 +121,7 @@ import h5py
 import numpy as np
 from diffractom import Material, OrientationSet, SinglePhaseForwardOperator, SPDHGPoisson
 
-with h5py.File("examples/example_data.h5", "r") as f:
+with h5py.File("examples/simulated/example_data.h5", "r") as f:
     data = f["data_array"][...].squeeze()     # (N_Omega, My, N_eta, N_rings)
     lattice = f["lattice"][...]               # direct lattice vectors (Å)
     hkl_list = f["hkl_list"][...]             # one reflection family per ring
