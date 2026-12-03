@@ -7,7 +7,8 @@ operator combines a pole-figure transform with a parallel-beam Radon
 transform. Everything that scales with the problem size runs in OpenCL.
 
 For installation and a first example, see the [README](../README.md) and
-`examples/example_diffractom_pipeline.ipynb`.
+`examples/simulated/example_diffractom_pipeline.ipynb`; an example on measured data is in
+`examples/al1050_odf_basis/`.
 
 ## Package layout
 
@@ -50,7 +51,7 @@ otherwise a `ValueError` or `TypeError` says what is wrong.
 ## Configuration (`cfg`)
 
 The operators take the scan geometry as a plain dictionary, set in the script or
-notebook (see `examples/example_diffractom_pipeline.ipynb`). Any key can be
+notebook (see `examples/simulated/example_diffractom_pipeline.ipynb`). Any key can be
 overridden as a keyword argument of the operator, e.g.
 `SinglePhaseForwardOperator(cfg, mat, grid, max_gb=2.0, N_Omega=100)`. Keys with a
 default may be left out; `SinglePhaseForwardOperator` reads no other keys (an
@@ -383,7 +384,7 @@ t, mem_mb = logger.as_arrays()
 - **pyclblast** (CLBlast): batched GEMM.
 - **pyvkfft** (optional, `pip install ".[fft]"`): the Fourier-slice projector.
 - **matplotlib** (optional): `OrientationSet.plot_stereographic`.
-- **h5py**, **orix**, **notebook** (optional, `pip install ".[examples]"`): the example notebook.
+- **h5py**, **orix**, **notebook** (optional, `pip install ".[examples]"`): the example notebooks.
 
 CIF files are read by the package's own parser (`cif_parser.py`); no crystallography
 package is needed. `environment.yml` pins the versions that were tested.
