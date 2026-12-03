@@ -9,15 +9,14 @@ where strips are. It is the same operator as `SinglePhaseForwardOperator` on coe
 support (bitwise, with one patch per orientation).
 
 ```python
-from diffractom import LocalSupport, LocalSinglePhaseForwardOperator, SPDHGPoisson
+from diffractom import LocalSupport, LocalSinglePhaseForwardOperator, Poisson, SPDHG
 
 # cand_iy, cand_ix: voxel of every pbp candidate on the TT grid (row, column);
 # cand_U: its orientation matrix (crystal -> sample), (N, 3, 3); basis: the grid's (K, 3, 3)
 support = LocalSupport.from_candidates(basis, cand_iy, cand_ix, cand_U, "cubic", (Ny, Nx),
                                        tol_deg=1.0, dilate=2)
 op = LocalSinglePhaseForwardOperator(cfg, mat, grid, max_gb=2.0, support=support, normalized=True)
-x = np.zeros(op.coeff_shape, dtype=np.float32)   # flat: only the allowed coefficients
-x = SPDHGPoisson(op, subsets=8).run(x, b, n_epochs=30, gain=gain)
+x = SPDHG(op, Poisson(b, gain=gain), subsets=8).run(30)   # flat: only the allowed coefficients
 coeffs = op.to_dense(x)                           # (K, Ny, Nx), zero outside the support
 k, iy, ix, value = op.to_coo(x)                   # the same without the dense array
 ```
@@ -28,8 +27,12 @@ boundaries lose their orientation. The restricted problem also allows a 4-7× la
 maps (A40, 360 × 360 × 14 rings, 4 orientations per grain) a FISTA iteration was 4-13× faster than with the global
 basis, and the coefficients took megabytes instead of gigabytes (numbers in `LocalSinglePhaseForwardOperator`'s
 docstring). The data array and the PF matrix are as large as with the global basis. All solvers run on it except
-the TV prox; `FISTASum` combines it with global operators (e.g. a coarse basis for a fine-grained phase). Not
+the TV prox; `SumOperator` combines it with global operators (e.g. a coarse basis for a fine-grained phase). Not
 supported: streaming (not needed), projectors other than the native one.
+
+Without indexing results, a first fit with a global basis (a uniform grid or a bulk-ODF basis) gives the support:
+`LocalSupport.from_coefficients(x_global, top=3, dilate=2)` keeps the largest orientations of every voxel, grown
+by 2 voxels ({doc}`../tutorials/examples/local_basis/local_basis`).
 
 :::{media}
 :light: local_patches_light.webp

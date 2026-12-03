@@ -16,8 +16,8 @@ import pyopencl as cl
 SIMS = "/dtu-compute/msaca/adaptive_basis_simulations"
 sys.path.insert(0, SIMS)
 sys.path.insert(0, "/dtu-compute/msaca/claude_scratch/local_basis")
-from diffractom import (FISTAHuber, FISTAPoisson, Grid, LocalSinglePhaseForwardOperator, LocalSupport, MatrixGrid, Material, PDHGPoisson,  # noqa: E402
-                        SinglePhaseForwardOperator, SPDHGPoisson, estimate_L_power_streamed)
+from diffractom import (OrientationSet, LocalSinglePhaseForwardOperator, LocalSupport, Material,  # noqa: E402
+                        SinglePhaseForwardOperator, estimate_L_power_streamed, FISTA, PDHG, SPDHG, Huber, Poisson, TV)
 
 OUT = Path(os.environ.get("RUNS_OUT", "/dtu-compute/msaca/claude_scratch/docs_fig/runs"))
 OUT.mkdir(parents=True, exist_ok=True)
@@ -47,7 +47,7 @@ def have(path, key):
 
 
 def op_for(P, mats, sigma=SIG, **kw):
-    return SinglePhaseForwardOperator(cfg=P["cfg"], material=P["material"], grid=Grid.from_rotation_matrices(mats, sigma), max_gb=1.0,
+    return SinglePhaseForwardOperator(cfg=P["cfg"], material=P["material"], grid=OrientationSet.from_matrices(mats, sigma), max_gb=1.0,
                                       normalized=True, reserve_coefficient_arrays=0, ctx=ctx, queue=q, **kw)
 
 
@@ -76,7 +76,7 @@ def bases_recon():
     def fista(op, shape):
         L = 1.1 * estimate_L_power_streamed(op, niter=6)
         x = np.zeros(shape, np.float32)
-        FISTAHuber(op, prox_kind="nonneg", L=L, huber_delta=100).run(x, b, niter=200, weights=w)
+        FISTA(op, Huber(b, 100, weights=w), L=L).run(200, x0=x)
         return x
     from simtools import figures
     gd = stability.display_grid(SAMPLE, 4)
@@ -98,11 +98,11 @@ def bases_recon():
     basis = np.asarray(P["basis"], np.float64); Ny, Nx = int(P["cfg"]["Ny"]), int(P["cfg"]["Nx"])
     iy, ix, U, nuniq = S.candidates(SAMPLE); sel = S.rank_in_voxel(iy, ix, nuniq) < 2
     sup = LocalSupport.from_candidates(basis, iy[sel], ix[sel], U[sel], "cubic", (Ny, Nx), tol_deg=1.0, dilate=2)
-    g = MatrixGrid(basis, np.full(len(basis), SIG))
+    g = OrientationSet(basis, np.full(len(basis), SIG))
     op = LocalSinglePhaseForwardOperator(P["cfg"], P["material"], g, max_gb=2.0, support=sup, normalized=True, ctx=ctx, queue=q)
     from diffractom import estimate_L_power
     x = np.zeros(op.coeff_shape, np.float32)
-    FISTAHuber(op, prox_kind="nonneg", L=1.1 * estimate_L_power(op, niter=6, verbose=0), huber_delta=100).run(x, b, niter=200, weights=w)
+    FISTA(op, Huber(b, 100, weights=w), L=1.1 * estimate_L_power(op, niter=6, verbose=0)).run(200, x0=x)
     dense = op.to_dense(x); ori, valid, mm, st = evaluate(dense, basis, "local", "bases")
     st["K"] = len(basis); st["n_coeff"] = int(x.size); results["local"] = st; arrays["local"] = (ori, valid, mm); print("local", st, flush=True)
     results["n_coeff_full"] = int(len(basis) * Ny * Nx)
@@ -120,9 +120,9 @@ def bases_time():
     res = {}
     def timed(op, x, label):
         L = 1.1 * estimate_L_power_streamed(op, niter=3) if label != "local" else 1.1 * __import__("diffractom").estimate_L_power(op, niter=3, verbose=0)
-        s = FISTAHuber(op, prox_kind="nonneg", L=L, huber_delta=100)
-        s.run(x, b, niter=2, weights=w)                     # warm-up
-        t0 = time.perf_counter(); s2 = FISTAHuber(op, prox_kind="nonneg", L=L, huber_delta=100); s2.run(x, b, niter=5, weights=w)
+        s = FISTA(op, Huber(b, 100, weights=w), L=L)
+        s.run(2, x0=x)                     # warm-up
+        t0 = time.perf_counter(); s2 = FISTA(op, Huber(b, 100, weights=w), L=L); s2.run(5, x0=x)
         return (time.perf_counter() - t0) / 5
     for name, file in (("indexed", "reconstruction_adaptive.h5"), ("odf", "reconstruction_odf.h5"), ("uniform", "reconstruction_uniform.h5")):
         if have("bases_time.json", name): continue
@@ -137,7 +137,7 @@ def bases_time():
         iy, ix, U, nuniq = S.candidates(SAMPLE); sel = S.rank_in_voxel(iy, ix, nuniq) < 2
         sup = LocalSupport.from_candidates(basis, iy[sel], ix[sel], U[sel], "cubic", (Ny, Nx), tol_deg=1.0, dilate=2)
         t0 = time.perf_counter()
-        op = LocalSinglePhaseForwardOperator(P["cfg"], P["material"], MatrixGrid(basis, np.full(len(basis), SIG)), max_gb=2.0, support=sup, normalized=True, ctx=ctx, queue=q)
+        op = LocalSinglePhaseForwardOperator(P["cfg"], P["material"], OrientationSet(basis, np.full(len(basis), SIG)), max_gb=2.0, support=sup, normalized=True, ctx=ctx, queue=q)
         build = time.perf_counter() - t0; tt = timed(op, np.zeros(op.coeff_shape, np.float32), "local")
         store("bases_time.json", "local", dict(build=build, s_per_it=tt, K=len(basis), device=q.device.name)); print("local", build, tt, flush=True)
 
@@ -173,7 +173,9 @@ def solvers_conv():
     M = 8; subs = [train[m::M] for m in range(M)]
     counts = b[b > 0] / np.broadcast_to(g, b.shape)[b > 0]
     store("solvers_conv.json", "median_photons", float(np.median(counts)))
-    for name, build, n in (("SPDHG (8 subsets)", lambda: SPDHGPoisson(op, subsets=subs), 200), ("PDHG", lambda: PDHGPoisson(op), 400), ("FISTA, Poisson", lambda: FISTAPoisson(op), 400)):
+    for name, build, n in (("SPDHG (8 subsets)", lambda: SPDHG(op, Poisson(b, gain=g, weights=w), subsets=subs), 200),
+                           ("PDHG", lambda: PDHG(op, Poisson(b, gain=g, weights=wfull)), 400),
+                           ("FISTA, Poisson", lambda: FISTA(op, Poisson(b, gain=g, weights=wfull)), 400)):
         if have("solvers_conv.json", name): continue
         curve = {}
         def cb(it, x, stats):
@@ -181,15 +183,13 @@ def solvers_conv():
             if k in CHECK: curve[k] = deviance(op, x, b, w, g, rows)
             return False
         x = np.zeros(op.coeff_shape, np.float32); t0 = time.perf_counter()
-        s = build()
-        if name.startswith("SPDHG"): s.run(x, b, n_epochs=n, weights=w, gain=g, callback=cb, diagnostics_interval=10 ** 7)
-        else: s.run(x, b, niter=n, weights=wfull, gain=g, callback=cb, diagnostics_interval=10 ** 7)
+        build().run(n, x0=x, callback=cb, diagnostics_interval=10 ** 7)
         store("solvers_conv.json", name, dict(curve=curve, seconds=time.perf_counter() - t0)); print(name, curve, flush=True)
     L = 1.1 * estimate_L_power_streamed(op, niter=6)
     for n in (25, 50, 100, 200, 400):
         key = f"LS{n}"
         if have("solvers_conv.json", key): continue
-        x = np.zeros(op.coeff_shape, np.float32); FISTAHuber(op, prox_kind="nonneg", L=L, huber_delta=1e30).run(x, b, niter=n, weights=wfull)
+        x = np.zeros(op.coeff_shape, np.float32); FISTA(op, Huber(b, 1e30, weights=wfull), L=L).run(n, x0=x)
         store("solvers_conv.json", key, dict(n=n, dev=deviance(op, x, b, w, g, rows))); print(key, flush=True)
 
 
@@ -203,10 +203,10 @@ def solvers_noise():
         store("solvers_noise.json", level + "/photons", float(np.median(counts)))
         if not have("solvers_noise.json", level + "/LS"):
             L = 1.1 * estimate_L_power_streamed(op, niter=6); x = np.zeros(op.coeff_shape, np.float32)
-            FISTAHuber(op, prox_kind="nonneg", L=L, huber_delta=1e30).run(x, b, niter=400, weights=w)
+            FISTA(op, Huber(b, 1e30, weights=w), L=L).run(400, x0=x)
             *_, st = evaluate(x, mats, "LS_" + level, "noise"); store("solvers_noise.json", level + "/LS", st); print(level, "LS", st, flush=True)
         if not have("solvers_noise.json", level + "/Poisson"):
-            x = np.zeros(op.coeff_shape, np.float32); SPDHGPoisson(op, subsets=8).run(x, b, n_epochs=50, weights=w, gain=g)
+            x = np.zeros(op.coeff_shape, np.float32); SPDHG(op, Poisson(b, gain=g, weights=w), subsets=8).run(50, x0=x)
             *_, st = evaluate(x, mats, "P_" + level, "noise"); store("solvers_noise.json", level + "/Poisson", st); print(level, "Poisson", st, flush=True)
         op.free_memory()
 
@@ -219,29 +219,29 @@ def example():
     No, My, Ne, Nr = data.shape
     cfg = {"Nx": 99, "Ny": 99, "My": My, "N_Omega": No, "angle_range": [0, 180], "cor_offset": 0, "N_eta": Ne, "eta_angle_range": [0, 360],
            "energy": 12.398 / wl, "k_direction_0": [0, 0, 1], "p_direction_0": [1, 0, 0], "detector_direction_origin": [0, -1, 0], "detector_direction_positive_90": [0, 0, -1]}
-    mat = Material.from_lattice_parameters(lattice_matrix=lat, lattice_matrix_kind="direct", symmetry_group="cubic", wavelength_A=wl, hkl_list=hkl)
+    mat = Material.from_lattice_parameters(lattice_matrix=lat, lattice_matrix_kind="direct", crystal_system="cubic", wavelength_A=wl, hkl_list=hkl)
     return root, data, cfg, mat, data.reshape(No, My, Ne * Nr), No, My, Ne, Nr
 
 
 def first_recon():
     root, data, cfg, mat, b, No, My, Ne, Nr = example()
     np.random.seed(0)
-    grid = Grid.from_random_fundamental_zone(50000, "cubic", np.deg2rad(2.0)); grid.prune_close_orientations(theta_deg=3.0, target=15000)
+    grid = OrientationSet.random_fundamental_zone(50000, "cubic", np.deg2rad(2.0)); grid = grid.prune(3.0, target=15000, symmetry=None)
     t0 = time.perf_counter(); op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=0.5, normalized=True, reserve_coefficient_arrays=0, ctx=ctx, queue=q)
-    x = np.zeros(op.coeff_shape, np.float32); solver = SPDHGPoisson(op, subsets=8); x = solver.run(x, b, n_epochs=30); pred = op.direct(x); t1 = time.perf_counter() - t0
+    x = np.zeros(op.coeff_shape, np.float32); solver = SPDHG(op, Poisson(b), subsets=8); x = solver.run(30, x0=x); pred = op.direct(x); t1 = time.perf_counter() - t0
     from scipy.spatial.transform import Rotation
-    mats = Rotation.concatenate(grid.rotations_at_level(0)).as_matrix(); dom = x.argmax(0); dens = x.sum(0)
-    g2 = Grid.from_rotation_matrices(np.load(root / "examples" / "apriori_grid.npy"), np.deg2rad(0.5))
+    mats = grid.rotations.as_matrix(); dom = x.argmax(0); dens = x.sum(0)
+    g2 = OrientationSet.from_matrices(np.load(root / "examples" / "apriori_grid.npy"), np.deg2rad(0.5))
     op2 = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=g2, max_gb=0.5, normalized=True, reserve_coefficient_arrays=0, ctx=ctx, queue=q)
-    x2 = np.zeros(op2.coeff_shape, np.float32); x2 = SPDHGPoisson(op2, subsets=8).run(x2, b, n_epochs=30)
-    mats2 = Rotation.concatenate(g2.rotations_at_level(0)).as_matrix(); dom2 = x2.argmax(0); dens2 = x2.sum(0); pred2 = op2.direct(x2)
+    x2 = np.zeros(op2.coeff_shape, np.float32); x2 = SPDHG(op2, Poisson(b), subsets=8).run(30, x0=x2)
+    mats2 = g2.rotations.as_matrix(); dom2 = x2.argmax(0); dens2 = x2.sum(0); pred2 = op2.direct(x2)
     np.savez_compressed(OUT / "first.npz", ori=mats[dom], dens=dens, ori2=mats2[dom2], dens2=dens2, b=b.reshape(No, My, Ne, Nr), pred=pred.reshape(No, My, Ne, Nr), pred2=pred2.reshape(No, My, Ne, Nr), K=len(mats), K2=len(mats2), seconds=t1)
     print("first ok", t1, len(mats), flush=True)
 
 
 def holdout():
     root, data, cfg, mat, b, No, My, Ne, Nr = example()
-    g2 = Grid.from_rotation_matrices(np.load(root / "examples" / "apriori_grid.npy"), np.deg2rad(0.5))
+    g2 = OrientationSet.from_matrices(np.load(root / "examples" / "apriori_grid.npy"), np.deg2rad(0.5))
     op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=g2, max_gb=0.5, normalized=True, reserve_coefficient_arrays=0, ctx=ctx, queue=q)
     w = np.ones((Ne, Nr), np.float32); w[40:50] = 0; w[130:140] = 0
     test = (np.arange(No) // 5) % 5 == 2; train = np.nonzero(~test)[0]; M = 8; subs = [train[m::M] for m in range(M)]
@@ -262,7 +262,7 @@ def holdout():
             k = ep + 1
             if k in checks: te[k] = dev(x, np.nonzero(test)[0]); tr[k] = dev(x, train); ho[k] = holes(x)
             return False
-        x = np.zeros(op.coeff_shape, np.float32); SPDHGPoisson(op, subsets=subs, tv=tv).run(x, b, n_epochs=300, weights=w, callback=cb, diagnostics_interval=10 ** 7)
+        x = np.zeros(op.coeff_shape, np.float32); SPDHG(op, Poisson(b, weights=w), TV(tv), subsets=subs).run(300, x0=x, callback=cb, diagnostics_interval=10 ** 7)
         res["tvs"][name] = dict(train=tr, test=te, holes=ho); print(name, te, flush=True)
     res["sino"] = b.reshape(No, My, Ne, Nr)[:, :, :, 0].sum(axis=2).tolist()
     (OUT / "holdout.json").write_text(json.dumps(res))
@@ -277,7 +277,7 @@ def holdout_cv():
     nearly empty voxels inside the sample, and density maps of one split."""
     from scipy.ndimage import uniform_filter
     root, data, cfg, mat, b, No, My, Ne, Nr = example()
-    g2 = Grid.from_rotation_matrices(np.load(root / "examples" / "apriori_grid.npy"), np.deg2rad(0.5))
+    g2 = OrientationSet.from_matrices(np.load(root / "examples" / "apriori_grid.npy"), np.deg2rad(0.5))
     op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=g2, max_gb=0.5, normalized=True, reserve_coefficient_arrays=0, ctx=ctx, queue=q)
     w = np.ones((Ne, Nr), np.float32); w[40:50] = 0; w[130:140] = 0
     wb = np.broadcast_to(w.reshape(-1), b.shape); fov = op.support_mask()
@@ -297,7 +297,7 @@ def holdout_cv():
             key = f"{r}/{c:g}"
             if have("holdout_cv.json", key) and (r != 2 or (OUT / "holdout_cv_maps.npz").exists()): continue
             t0 = time.perf_counter()
-            x = np.zeros(op.coeff_shape, np.float32); x = SPDHGPoisson(op, subsets=subs, tv=c * TV_SCALE).run(x, b, n_epochs=100, weights=w)
+            x = np.zeros(op.coeff_shape, np.float32); x = SPDHG(op, Poisson(b, weights=w), TV(c * TV_SCALE), subsets=subs).run(100, x0=x)
             p = op.direct(x); d = x.sum(0)
             st = dict(test=dev(p, np.nonzero(test)[0]), train=dev(p, train), holes=holes(d), seconds=time.perf_counter() - t0)
             store("holdout_cv.json", key, st); print(key, st, flush=True)
@@ -334,7 +334,7 @@ def memory():
     cfg_l = {"N_Omega": 360, "angle_range": [0, 180], "Nx": N, "Ny": N, "My": N, "k_direction_0": [0, 0, 1], "p_direction_0": [1, 0, 0],
              "detector_direction_origin": [0, -1, 0], "detector_direction_positive_90": [0, 0, -1], "cor_offset": 0, "N_eta": 360,
              "eta_angle_range": [0, 360], "energy": 50}
-    mat_l = Material.from_lattice_parameters(lattice_matrix=np.eye(3) * 4.0495, lattice_matrix_kind="direct", symmetry_group="cubic", wavelength_A=12.398 / 50.0, hkl_list=np.array(AL_HKL))
+    mat_l = Material.from_lattice_parameters(lattice_matrix=np.eye(3) * 4.0495, lattice_matrix_kind="direct", crystal_system="cubic", wavelength_A=12.398 / 50.0, hkl_list=np.array(AL_HKL))
     cases["large"] = dict(cfg=cfg_l, mat=mat_l, K=10000, sigma=0.4, b=None, title="400 × 400 voxels, 360 rotations, 400 translations, 360 × 14 (η, ring)")
     for name, c in cases.items():
         rots = Rotation.random(c["K"], random_state=0).as_matrix()
@@ -342,7 +342,7 @@ def memory():
             key = f"{name}/{resident}"
             if have("memory.json", key): continue
             m0 = gpu_mib()
-            op = SinglePhaseForwardOperator(cfg=c["cfg"], material=c["mat"], grid=Grid.from_rotation_matrices(rots, np.deg2rad(c["sigma"])), max_gb=2.0,
+            op = SinglePhaseForwardOperator(cfg=c["cfg"], material=c["mat"], grid=OrientationSet.from_matrices(rots, np.deg2rad(c["sigma"])), max_gb=2.0,
                                             normalized=True, reserve_coefficient_arrays=0 if resident == "none" else 3, ctx=ctx, queue=q)
             b = c["b"] if c["b"] is not None else np.random.default_rng(1).random(op.data_shape, dtype=np.float32)
             pf = sum(a.nbytes for sb in (op.sparse_batches or []) for a in (sb or {}).values())
@@ -358,8 +358,8 @@ def memory():
                 rec["measured_mib"] = gpu_mib()
                 return True
             x = np.zeros(op.coeff_shape, np.float32)
-            solver = SPDHGPoisson(op, subsets=8, resident=resident)
-            solver.run(x, b, n_epochs=1, callback=cb, diagnostics_interval=10 ** 7)
+            solver = SPDHG(op, Poisson(b), subsets=8, resident=resident)
+            solver.run(1, x0=x, callback=cb, diagnostics_interval=10 ** 7)
             rec.update(dict(pf_matrix=pf, operator_other=opb - pf, pf_mode=op.pf_mode, K=int(op.K), coeff_shape=list(op.coeff_shape),
                             data_shape=list(op.data_shape), context_mib=m0, title=c["title"], device=q.device.name))
             store("memory.json", key, rec); print(key, {k: (round(v / 2 ** 30, 3) if isinstance(v, int) and v > 1e6 else v) for k, v in rec.items()}, flush=True)
@@ -368,7 +368,7 @@ def memory():
 
 
 def poisson_epochs():
-    """SPDHGPoisson on the same training angles as ls_early, accuracy and held-out deviance at several epoch counts."""
+    """SPDHG (Poisson loss) on the same training angles as ls_early, accuracy and held-out deviance at several epoch counts."""
     level = sys.argv[2]
     P, b, w, g, op = setup_noisy(level)
     mats = np.asarray(P["basis"], np.float64)
@@ -381,7 +381,7 @@ def poisson_epochs():
         if k in checks: snaps[k] = (x.get() if hasattr(x, "get") else np.array(x)).copy()
         return False
     x = np.zeros(op.coeff_shape, np.float32)
-    SPDHGPoisson(op, subsets=[train[m::8] for m in range(8)]).run(x, b, n_epochs=max(checks), weights=w, gain=g, callback=cb, diagnostics_interval=10 ** 7)
+    SPDHG(op, Poisson(b, gain=g, weights=w), subsets=[train[m::8] for m in range(8)]).run(max(checks), x0=x, callback=cb, diagnostics_interval=10 ** 7)
     for n in checks:
         xs = snaps[n]; hd = deviance(op, xs, b, w, g, rows)
         *_, st = evaluate(xs, mats, f"Pe_{level}_{n}", "pe"); st["heldout_dev"] = hd
@@ -401,7 +401,7 @@ def ls_early():
         key = f"{level}/{n}"
         if have("ls_early.json", key): continue
         x = np.zeros(op.coeff_shape, np.float32)
-        FISTAHuber(op, prox_kind="nonneg", L=L, huber_delta=1e30).run(x, b, niter=n, weights=wfull)
+        FISTA(op, Huber(b, 1e30, weights=wfull), L=L).run(n, x0=x)
         p = op.direct(x)[test]; r = (p - b[test]) * np.broadcast_to(w, p.shape)
         *_, st = evaluate(x, mats, f"LSe_{level}_{n}", "lse")
         st["heldout_rss"] = float((r.astype(np.float64) ** 2).sum())

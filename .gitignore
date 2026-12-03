@@ -72,3 +72,5 @@ CLAUDE.md
 docs/_build/
 docs/api/generated/
 docs/_static/media/
+docs/api/index.rst
+docs/tutorials/examples/

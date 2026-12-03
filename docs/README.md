@@ -49,5 +49,8 @@ What will be here.
 
 ## Hosting
 
-`.readthedocs.yaml` is ready for Read the Docs (import the GitHub repository on readthedocs.org). Until the media
-have a public address, the hosted pages show their placeholders.
+`.github/workflows/docs.yml` builds the pages at every push to `main` and publishes them on GitHub Pages
+(https://msaca-okse.github.io/diffractom/). It downloads the media from the release `docs-media` and checks them against `media.json`; a new or
+changed medium needs its file uploaded to that release (`gh release upload docs-media FILE --clobber`) and its
+sha256 in `media.json`. The API index (`api/index.rst`) and the tutorial notebooks (`tutorials/examples/`, copied
+from `examples/`) are generated at every build (`_ext/docs_sources.py`); they are not in git.

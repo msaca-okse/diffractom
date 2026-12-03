@@ -2,7 +2,7 @@
 
 A loss holds the data b, shape (N_Omega, My, N_seg) as the operator's data_shape, and compares a prediction
 mu = A x with them. It is given to a solver together with the operator (FISTA, PDHG, SPDHG, OSEM in
-diffractom.optimization.solvers), and it scores a prediction: ``loss(op.direct(x), rows=held)``.
+diffractom.optimization.solvers), and it scores a prediction: ``loss(op.direct(x), rows=held)``::
 
     LeastSquares(b, weights)            1/2 sum_i w_i (mu_i - b_i)^2
     Huber(b, delta, weights)            sum_i w_i h_delta(mu_i - b_i)   (quadratic below delta, linear above)
@@ -11,13 +11,15 @@ diffractom.optimization.solvers), and it scores a prediction: ``loss(op.direct(x
                                         mu_i' = max(mu_i, 0) + bg_i + eps_counts g_i
                                         (the Poisson deviance in photons: zero at a perfect fit)
 
-weights : per segment (N_seg,) (e.g. one per (eta bin, ring)), per (translation, segment) or data-shaped; 0 leaves a
-    data point out. None: all 1.
-gain : Poisson only. Data units per photon (var / mean), per segment, per (translation, segment) or data-shaped; a
-    scalar broadcasts; None: the data are photon counts. See diffractom.utils.counting (pyfai_gain, gain_from_pairs).
-background : Poisson only. A fixed additive prediction (data units), shaped as the gain; None: none.
-rows : the rotation angles that are fitted, a bool mask (N_Omega,) or indices; None: all. The other angles are held
-    out (e.g. evaluation.block_split): the solvers do not use them, and loss(mu, rows=...) scores a prediction there.
+The arguments::
+
+    weights : per segment (N_seg,) (e.g. one per (eta bin, ring)), per (translation, segment) or data-shaped; 0 leaves a
+        data point out. None: all 1.
+    gain : Poisson only. Data units per photon (var / mean), per segment, per (translation, segment) or data-shaped; a
+        scalar broadcasts; None: the data are photon counts. See diffractom.utils.counting (pyfai_gain, gain_from_pairs).
+    background : Poisson only. A fixed additive prediction (data units), shaped as the gain; None: none.
+    rows : the rotation angles that are fitted, a bool mask (N_Omega,) or indices; None: all. The other angles are held
+        out (e.g. evaluation.block_split): the solvers do not use them, and loss(mu, rows=...) scores a prediction there.
 """
 from __future__ import annotations
 

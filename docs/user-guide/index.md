@@ -24,11 +24,11 @@ Every key of `cfg` and the main options of the forward operator.
 Uniform grids, orientations from indexing, the bulk ODF, a local basis.
 :::
 
-:::{grid-item-card} Data terms and solvers
+:::{grid-item-card} Losses, regularizers and solvers
 :link: data-terms
 :link-type: doc
 
-Poisson likelihood with SPDHG (the default), least squares and Huber with FISTA.
+The Poisson loss with SPDHG (recommended), least squares and Huber with FISTA, L1 and TV, OSEM.
 :::
 
 :::{grid-item-card} Subsets of the rotation angles
@@ -36,6 +36,13 @@ Poisson likelihood with SPDHG (the default), least squares and Huber with FISTA.
 :link-type: doc
 
 Operators restricted to a subset of the angles, for stochastic solvers and held-out data.
+:::
+
+:::{grid-item-card} Held-out evaluation and refinement
+:link: held-out
+:link-type: doc
+
+Scoring fits on angles they did not see; scale factors; Gauss-Newton steps on the orientations.
 :::
 
 :::{grid-item-card} Local basis
@@ -49,7 +56,21 @@ Orientations only in the voxels where they occur.
 :link: structure-factors
 :link-type: doc
 
-Predict ring intensities instead of normalising every ring.
+Predict ring intensities instead of normalizing every ring.
+:::
+
+:::{grid-item-card} Several phases and integration windows
+:link: multi-phase
+:link-type: doc
+
+One operator per phase, summed; windows with several reflections; window fractions with parallax.
+:::
+
+:::{grid-item-card} Searching the residual
+:link: residual-search
+:link-type: doc
+
+Finding crystals that the basis misses, with a score test on the residual of a fit.
 :::
 
 :::{grid-item-card} GPU memory and speed
@@ -75,8 +96,11 @@ configuration
 orientation-bases
 data-terms
 subsets
+held-out
 local-basis
 structure-factors
+multi-phase
+residual-search
 memory
 differentiable
 ```

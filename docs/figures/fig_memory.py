@@ -48,7 +48,7 @@ def main():
         ax.legend(handles=[Patch(fc=col, ec="none", label=lab) for _, lab, col in cats], ncol=3, loc="lower left", bbox_to_anchor=(0, 1.02),
                   fontsize=12.5, handlelength=1.1, columnspacing=1.2, frameon=False)
         ex, lg = d["example/all"], d["large/none"]
-        fig.text(0.02, 0.945, "GPU memory of one reconstruction (SPDHGPoisson, 10 000 orientations)", fontsize=16.5, weight=500, color=t["fg"])
+        fig.text(0.02, 0.945, "GPU memory of one reconstruction (SPDHG, 10 000 orientations)", fontsize=16.5, weight=500, color=t["fg"])
         fig.text(0.02, 0.025, "small: 99 × 99 voxels, data 180 × 103 × 900; large: 400 × 400 voxels, data 360 × 400 × 5 040. One V100 (32 GiB).", fontsize=11.5, color=t["muted"])
         style.save_still(fig, f"memory_{theme}", dpi=150); plt.close(fig)
     style.register({"memory_light.webp": "GPU memory of an SPDHG reconstruction by array, small and large problem, light.", "memory_dark.webp": "The same, dark."})

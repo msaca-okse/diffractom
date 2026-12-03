@@ -32,7 +32,7 @@ odf = ["orix"]
 
 [project.urls]
 Repository = "https://github.com/msaca-okse/diffractom"
-Documentation = "https://github.com/msaca-okse/diffractom/blob/main/docs/DOCUMENTATION.md"
+Documentation = "https://msaca-okse.github.io/diffractom/"
 
 [tool.setuptools.dynamic]
 version = {attr = "diffractom.__version__"}

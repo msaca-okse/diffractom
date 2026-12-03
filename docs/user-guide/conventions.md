@@ -46,7 +46,7 @@ Before version 0.3 diffractom put a along x, which differs for hexagonal, trigon
 |---|---|---|
 | Coefficients `x` | `(K, Ny, Nx)`: `x[k]` is the image of orientation k (rows y, columns x) | C |
 | Data `b` (single-phase operator) | `(N_Omega, My, N_eta * N_rings)`, i.e. `(N_Omega, My, N_eta, N_rings)` flattened with rings fastest | C |
-| Weights (`FISTAHuber`, `FISTAL2`) | `N_eta * N_rings` elements, e.g. `(N_eta, N_rings)` | C |
+| Weights of a loss (`Poisson`, `LeastSquares`, `Huber`) | one per segment, `(N_eta, N_rings)` or `N_eta * N_rings`; one per (translation, segment); or one per data point | C |
 | Support mask | `(Ny, Nx)`, boolean | C |
 
 All arrays are float32 and C-contiguous; `op.coeff_shape` and `op.data_shape` give the shapes. The solvers and

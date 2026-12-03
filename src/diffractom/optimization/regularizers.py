@@ -1,5 +1,5 @@
 """Regularizers of a reconstruction, added to the loss. The coefficients are always non-negative (and zero outside the
-solver's `support`, by default the field of view): that constraint needs no regularizer object.
+solver's `support`, by default the field of view): that constraint needs no regularizer object::
 
     L1(weight)            weight * sum(x)                    (x >= 0: the total volume; favours few orientations)
     TV(weight)            weight * sum_k TV(x_k)             (total variation of every orientation's image)

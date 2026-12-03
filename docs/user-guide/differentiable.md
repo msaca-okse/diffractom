@@ -23,12 +23,9 @@ forward model with respect to the three rotation angles and σ. In a full recons
 with 1° mosaicity (about 7 500 voxels) the median misorientation to the ground truth fell from 0.22° to 0.10°.
 :::
 
-:::{placeholder} Refining orientations, a worked example
-:kind: tutorial
-
-A notebook with the whole loop on a simulated sample: a reconstruction, Gauss-Newton steps on orientations and widths, the solver again;
-the misorientation to the truth before and after, and the held-out error on real data.
-:::
+Worked example: {doc}`../tutorials/examples/orientation_refinement/orientation_refinement` refines a uniform 4° grid on the simulated example
+(Gauss-Newton steps on every kernel's rotation and width, alternating with SPDHG epochs) and scores it on held-out
+angles and against the orientations of the sample. `OrientationRefiner` is described in {doc}`held-out`.
 
 ## 1. The model
 

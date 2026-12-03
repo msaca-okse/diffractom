@@ -6,13 +6,13 @@
 subset's rows). With the native projector a subset costs about its share of the angles; the FFT projector repeats
 its 2D FFTs for every subset, so it suits few subsets.
 
-`SPDHGPoisson(op, subsets=M)` uses them for stochastic primal-dual (Chambolle, Ehrhardt, Richtárik & Schönlieb):
+`SPDHG(op, loss, subsets=M)` uses them for stochastic primal-dual (Chambolle, Ehrhardt, Richtárik & Schönlieb):
 every iteration updates the dual variables of one subset, so an epoch over all subsets costs about one full
-iteration, and good fits took several times fewer epochs than PDHGPoisson's or FISTAPoisson's iterations
-(`run(x0, b, n_epochs, ...)`). Each iteration is one pass over the orientation batches; with a NumPy `x0` the
+iteration, and good fits took several times fewer epochs than PDHG's or FISTA's iterations
+(`run(n_epochs, x0=...)`). Each iteration is one pass over the orientation batches; with a NumPy `x0` the
 coefficient arrays that do not fit on the GPU (x, z = Aᵀy, the step sizes; `resident="auto"`) stay in host memory
-and are streamed through it. Passing lists of angle indices that leave some angles out fits the others only (e.g.
-to hold angles out for validation). The local-basis operator ({doc}`local-basis`) has subsets too.
+and are streamed through it. Angles left out of the loss (`rows=`, the fitted angles: SPDHG then takes interleaved subsets of them) or out of
+explicit subsets (lists of angle indices) are not fitted, e.g. to hold angles out for validation ({doc}`held-out`). The local-basis operator ({doc}`local-basis`) has subsets too.
 
 :::{media}
 :light: holdout_light.webp
@@ -32,12 +32,13 @@ away: it measures how well the angles are predicted, not how clean the image is,
 :::
 
 ```python
-# tv = c * D / TV, with the deviance D and the total variation TV of an unregularised fit (see Data terms and solvers)
+from diffractom import Poisson, SPDHG, TV
+
+# weight = c * D / TV, with the deviance D and the total variation TV of an unregularized fit
 for shift in range(5):                                         # the five shifts of the held-out blocks
-    test = (np.arange(N_Omega) // 5) % 5 == shift              # every fifth block of 5 rotation steps
-    train = np.nonzero(~test)[0]
-    for tv in tv_weights:
-        x = np.zeros(op.coeff_shape, np.float32)
-        x = SPDHGPoisson(op, subsets=[train[m::8] for m in range(8)], tv=tv).run(x, b, n_epochs=100)
-        # held-out score: the Poisson deviance of op.direct(x)[test] against b[test]
+    fitted = (np.arange(N_Omega) // 5) % 5 != shift            # every fifth block of 5 rotation steps held out
+    loss = Poisson(b, rows=fitted)
+    for weight in tv_weights:
+        x = SPDHG(op, loss, TV(weight), subsets=8).run(100)
+        held_out = loss(op.direct(x), rows=~fitted, per_point=True)
 ```

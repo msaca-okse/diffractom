@@ -17,4 +17,4 @@ if [ -n "$DIFFRACTOM_DOCS_MEDIA" ] || [ -d /dtu-compute/msaca/claude_scratch/doc
 fi
 export DIFFRACTOM_DOCS_PREVIEW=1
 exec "$DOCS_ENV/bin/sphinx-autobuild" "$DOCS" "$DOCS/_build/preview" --host 127.0.0.1 --port "$PORT" \
-  --watch "$DOCS/../src" --ignore "*/api/generated/*" --re-ignore '.*\.part$' -j auto
+  --watch "$DOCS/../src" --watch "$DOCS/../examples" --watch "$DOCS/../README.md" --ignore "*/api/generated/*" --ignore "*/api/index.rst" --ignore "*/tutorials/examples/*" --re-ignore '.*\.part$' -j auto

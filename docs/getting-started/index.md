@@ -21,7 +21,7 @@ The five steps of a reconstruction, on the example data in the repository.
 :::
 
 :::{grid-item-card} Example notebook
-:link: ../tutorials/example-pipeline
+:link: ../tutorials/examples/simulated/example_diffractom_pipeline
 :link-type: doc
 
 The same with plots: a tailored and a uniform orientation grid, orientation maps.

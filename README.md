@@ -1,49 +1,109 @@
-# diffractom
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/_static/logo/wordmark_dark.webp">
+    <img alt="diffractom: 3D texture reconstruction for diffraction data" src="docs/_static/logo/wordmark_light.webp" width="620">
+  </picture>
+</p>
 
-diffractom is a GPU-accelerated (OpenCL) Python library for texture tomography of scanning diffraction
-data, in particular scanning three-dimensional X-ray diffraction (s3DXRD). In such a scan a pencil beam is
-translated across a slice of a polycrystalline sample at every rotation step, and each detector frame is
-azimuthally integrated over a set of powder rings. From these ring intensities, indexed by rotation angle ω,
-translation y, azimuth η and ring, diffractom reconstructs the orientation distribution function (ODF) of
-every pixel in the slice.
+<p align="center">
+  <a href="https://msaca-okse.github.io/diffractom/"><img alt="Documentation" src="https://img.shields.io/badge/docs-msaca--okse.github.io-8c2981"></a>
+  <a href="https://doi.org/10.5281/zenodo.20431766"><img alt="DOI 10.5281/zenodo.20431766" src="https://zenodo.org/badge/DOI/10.5281/zenodo.20431766.svg"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-blue">
+  <img alt="GPU: OpenCL" src="https://img.shields.io/badge/GPU-OpenCL-8c2981">
+</p>
 
-Because it works with ring intensities rather than individual diffraction spots, the method does not need
-the spots of each voxel to be separable and indexable. It also applies to fine-grained, strongly textured or
-deformed samples, where the spots merge into rings.
+**diffractom reconstructs the crystallographic texture inside polycrystalline samples from diffraction data.**
+For scanning X-ray diffraction (scanning 3DXRD) it finds, for every voxel of a slice, the distribution of crystal
+orientations. It fits the intensity along the diffraction rings rather than individual spots, so it also works where
+spots overlap and grains cannot be indexed one by one: fine-grained, deformed and strongly textured materials, and
+rocks of several minerals. It runs on one GPU (OpenCL); the coefficients can be streamed from host memory, so the
+number of orientations and voxels is not limited by GPU memory.
+
+<p align="center">
+  <img alt="Animation: a small aluminum rod turns and steps across a pencil beam; the detector shows the measured diffraction pattern of each rotation angle and beam position" src="https://github.com/msaca-okse/diffractom/releases/download/docs-media/acquisition.webp" width="860">
+</p>
+
+<p align="center">
+  <a href="https://msaca-okse.github.io/diffractom/">Documentation</a> ·
+  <a href="#installation">Install</a> ·
+  <a href="#basic-usage">Basic usage</a> ·
+  <a href="https://msaca-okse.github.io/diffractom/tutorials/index.html">Tutorials</a> ·
+  <a href="#citing">Cite</a>
+</p>
 
 ## How it works
 
-- **Model.** The ODF of each pixel is a non-negative combination of K Gaussian kernels centred on an
-  orientation grid. The grid can be uniform over the fundamental zone of the crystal symmetry, or tailored
-  to the sample, for example from the orientations found by point-by-point indexing.
-- **Forward operator.** A pole-figure transform gives, for every kernel orientation, the intensity it
-  diffracts into each (ω, η, ring) bin, from the crystal structure and the scan geometry. A parallel-beam
-  Radon transform then sums the pixels along the beam at every translation.
-- **Inverse problem.** The default data term is the Poisson likelihood of the detected photons, minimised for
-  non-negative coefficients by stochastic primal-dual iterations over subsets of the rotation angles (SPDHG).
-  Least-squares and Huber data terms (FISTA, also with ℓ1 or total-variation regularisation) are available.
-- **Crystal frame.** Orientation matrices U map the crystal Cartesian frame to the sample frame, with the
-  crystal frame of ImageD11 (Busing & Levy: a* along x, b* in the xy-plane, c along z), so U from ImageD11
-  indexing can be used directly. Before version 0.3 diffractom put a along x, which differs for hexagonal,
-  trigonal, monoclinic and triclinic cells (by 30° about c for hexagonal ones); cubic, tetragonal and
-  orthorhombic results are unchanged.
-- **Scale.** The pole-figure matrix is stored sparse, or generated on the fly when it does not fit in GPU
-  memory. Large grids use a Fourier-slice projector. The coefficients can stay in host memory and be
-  streamed through the GPU, so the number of orientations and pixels is not limited by GPU memory.
+The animations follow one example pipeline on measured data (aluminum 1050, see [below](#example-deformed-aluminum)).
+Each step can be done in other ways: other orientation bases, losses, regularizers and solvers. The library
+provides the building blocks.
 
-Single-phase data on integrated rings use `SinglePhaseForwardOperator`. The package also contains operators
-for multi-phase data on 2θ bins, for bulk texture without tomography, and for neutron Bragg-edge imaging.
-See [docs/DOCUMENTATION.md](docs/DOCUMENTATION.md).
+### 1. Measure
+
+A pencil beam crosses one slice of the sample at every rotation angle ω and translation y, and every detector image
+records the diffraction of all voxels along the beam (animation above).
+
+### 2. Reduce
+
+Each detector image is integrated over azimuthal bins η of every diffraction ring: one intensity per (ω, y, η, ring).
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://github.com/msaca-okse/diffractom/releases/download/docs-media/unroll_dark.webp">
+    <img alt="Animation: a detector image unrolls into azimuth and scattering angle, and each ring window becomes one band of intensities along the azimuth" src="https://github.com/msaca-okse/diffractom/releases/download/docs-media/unroll_light.webp" width="860">
+  </picture>
+</p>
+
+### 3. Choose an orientation basis
+
+The orientation distribution of each voxel is a non-negative sum of narrow Gaussian kernels centered on a set of
+orientations. Here the set comes from the bulk texture: the data summed over all translations are fitted on a
+uniform grid of the fundamental zone, refined from 4° to 0.5° around the orientations that carry weight, and the
+orientations present form the basis. A uniform grid, the orientations found by point-by-point indexing, or a local
+basis per voxel work as well.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://github.com/msaca-okse/diffractom/releases/download/docs-media/odf_basis_dark.webp">
+    <img alt="Animation: the bulk orientation distribution in the Rodrigues fundamental zone, from a uniform grid to the few regions where the sample's orientations lie" src="https://github.com/msaca-okse/diffractom/releases/download/docs-media/odf_basis_light.webp" width="860">
+  </picture>
+</p>
+
+### 4. Reconstruct
+
+A forward operator predicts every measurement from the coefficients: a pole-figure transform gives, for every
+kernel, the intensity it diffracts into each (ω, η, ring) bin, and a parallel-beam projection sums the voxels along
+the beam at every translation. A solver then fits non-negative coefficients to the data; here 200 FISTA iterations
+with a Huber loss.
+
+<p align="center">
+  <img alt="Animation of 200 FISTA iterations: the rod with the orientation map of the measured slice, the map in 2D, and the predicted against the measured data of one ring at one beam position" src="https://github.com/msaca-okse/diffractom/releases/download/docs-media/fitting.webp" width="860">
+</p>
+
+## Example: deformed aluminum
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://github.com/msaca-okse/diffractom/releases/download/docs-media/al1050_dark.webp">
+    <img alt="Al1050 deformed 15 %: orientation map of the reconstructed slice with the lattice orientations of selected grains" src="https://github.com/msaca-okse/diffractom/releases/download/docs-media/al1050_light.webp" width="760">
+  </picture>
+</p>
+
+Aluminum 1050, deformed by 15 %, measured at the DanMAX beamline (MAX IV): 151 translations of 10 µm, a full turn
+in 3000 frames (binned to 500 rotation steps), 360 azimuthal bins and 14 rings, reconstructed on 115 × 115 voxels.
+The basis comes from the bulk ODF (4 levels from 4° to 0.5°): its support above 3 % of the maximum, thinned to
+0.4°, gives 34 845 orientations, each a Gaussian of width 0.4°. 200 FISTA iterations took 4 minutes on one L40S.
+[`examples/al1050_odf_basis`](examples/al1050_odf_basis) runs the same pipeline from the published data (download,
+integration, bulk ODF, basis, reconstruction with the Poisson loss).
 
 ## Requirements
 
 - Python 3.11 or newer.
-- A working OpenCL installation: GPU drivers (NVIDIA, AMD or Intel) and an
-  OpenCL runtime. On HPC systems this usually means running on a GPU node and
-  loading the relevant modules. The GPU should appear in the output of
+- A working OpenCL installation: GPU drivers (NVIDIA, AMD or Intel) and an OpenCL runtime. On HPC systems this
+  usually means running on a GPU node and loading the relevant modules. The GPU should appear in the output of
   `python -c "import pyopencl as cl; print(cl.get_platforms())"`.
-- Enough GPU memory for the problem. The forward operators take a `max_gb`
-  argument that limits the size of the batches they keep on the GPU.
+- Enough GPU memory for the problem. The forward operators take a `max_gb` argument that limits the size of the
+  batches they keep on the GPU.
 
 ## Installation
 
@@ -84,38 +144,20 @@ Tested with Python 3.11, numpy 2.3.5, scipy 1.17.1, pyopencl 2026.1.2,
 pyclblast 1.4.0 with CLBlast 1.5.2 and pyvkfft 2025.1.1, on
 Linux with NVIDIA GPUs (V100, A40, L40S, A100).
 
-## Examples
-
-Every example has its own folder in `examples/` (overview in
-[examples/README.md](examples/README.md)):
-
-- `examples/simulated/`: a small simulated s3DXRD data set of an aluminium
-  sample (`example_data.h5`: 180 rotation steps, 103 translations, 180
-  azimuthal bins and 5 rings, on a 99 × 99 grid), reconstructed with an
-  orientation grid tailored to the sample (`apriori_grid.npy`) and with a
-  uniform grid over the cubic fundamental zone, then shown as inverse pole
-  figure maps. It runs from the repository root or from its folder, in about a
-  minute on a 16 GB V100.
-- `examples/al1050_odf_basis/`: measured data, an Al1050 slice from the DanMAX
-  beamline (MAX IV). The orientation basis is found from the data alone: the
-  bulk ODF is reconstructed coarse to fine from the data summed over the
-  translations, and its support becomes the basis of a Poisson (SPDHG)
-  texture tomography. Includes the detector calibration, mask, material
-  parameters and the integration script.
-
 ## Basic usage
 
 A reconstruction consists of five steps:
 
 1. Describe the scan geometry in a dictionary.
-2. Set up the material, from lattice parameters (`Material.from_lattice_parameters`)
-   or from a CIF file (`Material.from_cif`).
-3. Build an orientation grid.
+2. Set up the material, from lattice parameters (`Material.from_lattice_parameters`) or from a CIF file
+   (`Material.from_cif`).
+3. Build an orientation basis.
 4. Construct the forward operator.
-5. Solve the inverse problem.
+5. Choose a loss, optional regularizers and a solver, and run it.
 
 The following runs on the example data from the repository root:
 
+<!-- basic-usage:start -->
 ```python
 import h5py
 import numpy as np
@@ -174,30 +216,14 @@ x = solver.run(30, verbose=1, diagnostics_interval=10)
 print(solver.describe())   # what ran, with which step parameters
 prediction = op.direct(x)  # (N_Omega, My, N_eta * N_rings)
 ```
+<!-- basic-usage:end -->
 
-[docs/DOCUMENTATION.md](docs/DOCUMENTATION.md) lists every key of `cfg`. Any
-key can also be passed as a keyword argument of the operator, which overrides
-the dictionary.
-
-The solvers constrain the reconstruction to the field of view by default
-(`support="fov"`: the pixels whose centre projects onto the detector at every
-angle, i.e. the disk r <= My/2 - |cor_offset| for a full rotation). This
-assumes that the sample stays in the beam during the scan. `support=None`
-disables the constraint, and an `(Ny, Nx)` boolean array gives a custom
-support.
+Every key of `cfg` is listed in the [configuration reference](https://msaca-okse.github.io/diffractom/user-guide/configuration.html); any key can
+also be passed as a keyword argument of the operator. The solvers constrain the reconstruction to the field of
+view by default (`support="fov"`: the pixels whose center projects onto the detector at every angle); `support=None`
+disables it, and an `(Ny, Nx)` boolean array gives a custom support.
 
 ### Losses, regularizers and solvers
-
-A reconstruction is a loss (the data, their noise model and weights), optional
-regularizers and a solver:
-
-```python
-from diffractom import Poisson, LeastSquares, Huber, L1, TV, SPDHG, PDHG, FISTA, OSEM
-
-loss = Poisson(b, gain=gain, weights=weights)    # or LeastSquares(b, weights=...), Huber(b, delta, weights=...)
-solver = SPDHG(op, loss, TV(0.1), subsets=8)     # regularizers: L1(weight), TV(weight), TreeTV(tree, weight)
-x = solver.run(30)                               # from x0=None (zeros) or x0=x
-```
 
 | solver | loss | regularizers | step parameters |
 |---|---|---|---|
@@ -207,272 +233,42 @@ x = solver.run(30)                               # from x0=None (zeros) or x0=x
 | `FISTA(op, loss, reg)` | Poisson | L1 | none (backtracking) |
 | `OSEM(op, loss, reg, subsets=M)` | Poisson | L1 | none |
 
-The coefficients are always non-negative (and zero outside `support`, see above).
-The step parameters are set automatically and `solver.describe()` reports them;
-other combinations raise an error. A loss also scores a prediction:
-`loss(op.direct(x), rows=held, per_point=True)`. The solver classes of diffractom
-0.4 (`SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`, `OSEMPoisson`, `FISTAHuber`)
-still work and warn that they are deprecated.
+`Poisson(b, gain=..., weights=..., background=..., rows=...)` is the likelihood of photon-counting data, the
+default choice; `LeastSquares(b, weights=...)` and `Huber(b, delta, weights=...)` are the alternatives. A loss also
+scores a prediction, e.g. on rotation angles held out of the fit: `loss(op.direct(x), rows=~fitted, per_point=True)`.
+The solver classes of diffractom 0.4 (`SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`, `OSEMPoisson`,
+`FISTAHuber`) still work and warn that they are deprecated. Details: [losses, regularizers and
+solvers](https://msaca-okse.github.io/diffractom/user-guide/data-terms.html).
 
-Photon-counting data are Poisson distributed, so the Poisson loss (the deviance
-in photons) is the default choice: every data point is weighted by its own
-counting statistics, which matters most for the many low-count and empty bins of
-a scan. Four solvers minimize it:
+### Orientation bases
 
-- `SPDHG(op, loss, subsets=M)` (recommended): stochastic primal-dual hybrid
-  gradient over `M` interleaved subsets of the rotation angles (see below). An
-  epoch over all subsets costs about one forward and one adjoint of the full
-  operator; good fits took 20-50 epochs. Without regularisation the fit gets
-  speckled with many more (as other maximum-likelihood reconstructions): on the
-  example data voxels inside grains become nearly empty (67 after 30 epochs, 107
-  after 100). The regularizer `TV(weight)` adds the total variation of every
-  orientation's image as one more block of the stochastic iteration; a weight of
-  1-3 % of the data term at an unregularized fit (`weight = c * D / TV`) left
-  11-36 such voxels after 100 epochs and predicted held-out angles slightly better.
-- `PDHG`: the deterministic Chambolle-Pock method (diagonally
-  preconditioned, no line search).
-- `FISTA` with the Poisson loss: FISTA in a diagonal (separable quadratic surrogate)
-  metric with backtracking, because the likelihood has no global Lipschitz constant.
-- `OSEM(op, loss, subsets=M)`: expectation maximization (ordered subsets of
-  the angles; `subsets=None` is MLEM). The update is multiplicative, so there is
-  no step size; it cannot move a coefficient that is zero (`start_floor` lifts
-  the start) and does not converge exactly with many subsets. On dense problems
-  where many orientations overlap in every column it can beat SPDHG: on a
-  phyllite slice 10 OSEM epochs lowered the held-out deviance from 45.6 to 41.7,
-  more than SPDHG with Gauss-Newton steps (42.06). Coefficients stay on the GPU.
+- **Uniform** (`OrientationSet.random_fundamental_zone`, then `prune`; `odf_basis.uniform_fundamental_zone`): needs
+  no prior knowledge; the number of orientations grows with the inverse cube of the spacing. The differentiable
+  model can then move every kernel onto the sample's orientations (`differentiable.OrientationRefiner`).
+- **From indexing** (`OrientationSet.from_matrices`): the orientations of point-by-point indexing (e.g. ImageD11),
+  kernels of a fraction of a degree. Far fewer orientations and sharper maps where indexing works.
+- **From the bulk ODF** (`odf_basis.reconstruct_odf`, `basis_from_odf`): the data summed over all translations,
+  fitted coarse to fine; the support of the finest level is the basis. Needs no indexing (the example above).
+- **Local basis** (`LocalSinglePhaseForwardOperator`, `LocalSupport`): each orientation only in the voxels where it
+  occurs; 2-5 % of the coefficients and 4-13× faster iterations.
 
-`Poisson(b, gain=..., weights=..., background=...)`, `solver.run(n, x0=...)`. A NumPy `x0`
-(or none) keeps the coefficient arrays in host memory and streams them through the GPU (build
-the operator with `reserve_coefficient_arrays=0`); a pyopencl `x0` keeps
-everything on the GPU. The `gain` is the counting gain of the data (variance /
-mean, in data units per detected photon); `pyfai_gain` computes it from the
-integration's pyFAI geometry and settings (`gain_from_pairs` estimates it from
-data recorded twice):
+More in the [user guide](https://msaca-okse.github.io/diffractom/user-guide/orientation-bases.html).
 
-```python
-from diffractom import pyfai_gain
+## Documentation
 
-# gain per (eta bin, ring) of ring-window sums of pyFAI integrate2d bins, with the integration's settings
-gain, _ = pyfai_gain(ai, mask, npt_rad, N_eta, ring_windows, unit="q_nm^-1", radial_range=radial_range,
-                     polarization_factor=polarization_factor)
-gain = gain * ring_scale  # if the data were rescaled per ring (averaging n repeats: divide by n)
-x = SPDHG(op, Poisson(b, gain=gain, weights=weights), subsets=8).run(30)
-```
+The documentation at **[msaca-okse.github.io/diffractom](https://msaca-okse.github.io/diffractom/)** has the
+[user guide](https://msaca-okse.github.io/diffractom/user-guide/index.html) (geometry and conventions, every option, the solvers, held-out evaluation,
+the local basis, structure factors, several phases, GPU memory, the derivatives of the forward model), the
+[tutorials](https://msaca-okse.github.io/diffractom/tutorials/index.html) (the notebooks of [`examples/`](examples/) with their outputs) and the
+[API reference](https://msaca-okse.github.io/diffractom/api/index.html). It is built from this repository at every push to `main`.
 
-The gain may be given per segment, per (translation, segment) or per data
-point; data that are not counts (e.g. simulations) need none, since a constant
-gain does not change the minimiser. A known `background` is added to the
-prediction. At low counts it matters: the likelihood penalises a prediction of
-nearly zero where photons were detected, so diffuse scattering under the rings
-should be modelled (or removed in the reduction) rather than left to the
-orientations. The primal-dual step balance `rho` (`"auto"` by default) is
-discussed in the docstrings of `diffractom.optimization.spdhg_poisson`.
+Speed: a FISTA iteration with 10 000 orientations on a 120 × 120 grid (360 rotation steps, 360 azimuthal bins,
+14 rings) takes 0.36 s on one NVIDIA A40, with 100 000 orientations 3.5 s ([benchmarks](benchmarks/RESULTS.md)).
 
-`FISTA` with `LeastSquares(b, weights=...)` or `Huber(b, delta, weights=...)`
-minimizes a weighted least-squares or Huber misfit instead (step 1/L, `L="auto"`
-from a power iteration, or a given `L`), with the regularizers `L1` and `TV`. The
-`weights` are one per segment (eta bin, ring) or one per data point, zero excluding
-it. See [docs/DOCUMENTATION.md](docs/DOCUMENTATION.md) for the full API.
+## Citing
 
-### Subsets of the rotation angles
-
-`op.set_omega_subsets(M)` splits the angles into `M` interleaved subsets (or
-takes a list of index arrays); `op.direct_cl(x, data, subset=m)` and
-`op.adjoint_cl(data, x, subset=m)` then compute only the data rows of subset `m`
-(native or FFT projector, sparse PF modes; PF batches that are generated in
-every call generate only the subset's rows). With the native projector a subset
-costs about its share of the angles; the FFT projector repeats its 2D FFTs for
-every subset, so it suits few subsets.
-`SPDHG(op, loss, subsets=M)` uses them for stochastic primal-dual
-(Chambolle, Ehrhardt, Richtárik & Schönlieb): every iteration updates the dual
-variables of one subset, so an epoch over all subsets costs about one full
-iteration, and good fits took several times fewer epochs than PDHG's or
-FISTA's iterations (`run(n_epochs, x0=...)`). Each iteration is one
-pass over the orientation batches; with a NumPy `x0` the coefficient arrays
-that do not fit on the GPU (x, z = A^T y, the step sizes; `resident="auto"`)
-stay in host memory and are streamed through it. Angles left out of the loss
-(`rows=`, the fitted angles) or out of explicit subsets (lists of angle indices)
-are not fitted (e.g. to hold angles out for validation). The local-basis operator below has subsets too.
-
-### Held-out evaluation, scale factors and orientation refinement
-
-Model choices are compared on rotation angles the fit did not see.
-`diffractom.evaluation.block_split(N_Omega)` holds out every fifth block of 5
-angles; a loss with `rows=fitted` fits the rest only (SPDHG and OSEM take
-interleaved subsets of them, `evaluation.interleaved_subsets`), and
-`loss(A x, rows=~fitted, per_point=True)` (`evaluation.poisson_deviance`) is the
-held-out deviance per data point (lower is better; a perfect model gives about
-0.5 at high counts).
-
-```python
-from diffractom import Poisson, SPDHG, em_scales, LocalSupport
-from diffractom.differentiable import OrientationRefiner
-from diffractom.evaluation import block_split
-
-fitted = block_split(N_Omega)
-loss = Poisson(b, gain=gain, weights=weights, rows=fitted)
-x = SPDHG(op, loss, subsets=8).run(30)
-# Gauss-Newton steps on every orientation's rotation and kernel width, each followed by a refit
-ref = OrientationRefiner(op, b, gain=gain, weights=weights, fit_rows=fitted, max_rot_deg=0.2, sigma_min_deg=0.1)
-x = ref.run(x, lambda x: SPDHG(op, loss, subsets=8).run(20, x0=x), n_steps=6)
-held_out = loss(op.direct(x), rows=~fitted, per_point=True)
-```
-
-- `OrientationRefiner` takes damped Gauss-Newton steps per orientation (rotation and width, from the
-  `PFGradient` blocks), limited to a trust region, with a line search at fixed coefficients. It needs
-  `pf_mode` "sparse" or "generated". On Al1050 it predicted the held-out angles 2.3 % better than an
-  equally long fit without it (docs/differentiable_model.md).
-- `em_scales(queue, [A_1 x_1, A_2 x_2, ...], b, channels=window_of_segment, ties=...)` fits a scale per
-  component and channel by EM, with the components fixed: phase intensity shares, window scales shared
-  by all phases (`ties`), per-phase window scales, a background level. Fit them on the fitted angles
-  (`rows=fitted`).
-- `LocalSupport.from_coefficients(x_global, top=3, dilate=2)` turns a fit with a global basis (a uniform
-  10-15 degree grid or a bulk-ODF basis) into a local basis: the largest orientations of every voxel,
-  grown by 2 voxels.
-
-### Ring intensities from structure factors
-
-With `normalized=True` the operator predicts every ring up to a scale, so the
-data are usually divided by their ring totals. A material built from a CIF file
-(any space group; `Material.from_cif`, or `Material.from_sites` for a list of
-atoms) also predicts the ring intensities: m |F|^2 with the Debye-Waller factor,
-the Lorentz factor of a rotation scan and a factor for how the data were reduced
-(`IntensityModel`; the theory is in `diffractom/crystallography/intensity.py`).
-For one phase, put the rings on their physical scale and keep the ring-normalised
-operator:
-
-```python
-from diffractom import IntensityModel
-from diffractom.crystallography import ring_scale_factors
-
-mat = Material.from_cif("aluminum.cif", wavelength_A=wavelength, hkl_list=hkl_list)
-mat.set_displacement(B=0.85)   # only if the CIF has no displacement parameters
-model = IntensityModel(data="q_bin_mean")   # pyFAI integrate2d means in q bins, summed per ring
-b = (data * ring_scale_factors(mat, wavelength, model)).reshape(N_Omega, My, N_eta * N_rings)
-```
-
-`normalized=False, intensity_model=model` instead multiplies every ring by its
-predicted intensity, so coefficients of different phases share one scale.
-Unnormalised intensities need the background under the rings removed in the
-data reduction and segments partly off the detector excluded
-(`diffractom.utils.segment_coverage`).
-
-A data channel can also be an integration window that holds several reflections
-(`rings=[(reflection indices, weights), ...]`, e.g. a rock's phase windows). By
-default all reflections of a window are evaluated at its mean two-theta. For
-low-symmetry phases the reflections of one window can lie tenths of a degree
-apart, which moves their spots in (omega, eta) by more than a narrow kernel's
-width. `reflection_two_theta=True` evaluates every reflection at its own Bragg
-angle. The probed directions are then stored once for all channels instead of
-once per channel, so the memory of the quadrature nodes no longer grows with the
-number of windows. The PF modes, the local basis and the gradients
-(`differentiable.PFGradient`, `set_pf_parameters`) support it. The default keeps
-earlier results bitwise.
-
-Narrow windows also cut the radial profile of a reflection, and with a pencil beam
-how much they cut depends on the grain: a grain at depth x along the beam has its
-rings shifted by -(x / D) sin(2 theta) cos(2 theta), for a sample-detector distance
-D. `window_parallax=dict(windows=..., sigma=..., distance=..., positions=...,
-covariances=...)` replaces the fixed window weights by the fraction of the
-reflection's radial profile (Gaussian, or pseudo-Voigt with `lorentz` and `gamma`)
-inside its window at the shifted angle, per orientation and rotation angle; the
-spread of the orientation's depths widens the profile. Give the reflections weight 1
-in `rings`. It needs a sparse PF mode; `differentiable.PFGradient` supports it. On
-a rock with windows of about 0.13 degrees it lowered the held-out misfit by 15 %.
-
-### Local basis: orientations only where they occur
-
-With a global basis every orientation has an image on the whole grid (K x Ny x Nx
-coefficients) and is projected over the whole detector. When it is known beforehand
-where an orientation can occur, e.g. from point-by-point indexing (the candidate grains
-of every voxel), `LocalSinglePhaseForwardOperator` keeps coefficients only there. A
-`LocalSupport` lists the allowed (orientation, voxel) pairs; the operator stores them as
-small rectangular patches, projects each patch onto a strip of the detector a few bins
-wider than the patch, and applies the PF matrix only where strips are. It is the same
-operator as `SinglePhaseForwardOperator` on coefficients that are zero outside the
-support (bitwise, with one patch per orientation).
-
-```python
-from diffractom import LocalSupport, LocalSinglePhaseForwardOperator, Poisson, SPDHG
-
-# cand_iy, cand_ix: voxel of every pbp candidate on the TT grid (row, column);
-# cand_U: its orientation matrix (crystal -> sample), (N, 3, 3); basis: the grid's (K, 3, 3)
-support = LocalSupport.from_candidates(basis, cand_iy, cand_ix, cand_U, "cubic", (Ny, Nx),
-                                       tol_deg=1.0, dilate=2)
-op = LocalSinglePhaseForwardOperator(cfg, mat, grid, max_gb=2.0, support=support, normalized=True)
-x = SPDHG(op, Poisson(b, gain=gain), subsets=8).run(30)   # flat: only the allowed coefficients
-coeffs = op.to_dense(x)                           # (K, Ny, Nx), zero outside the support
-k, iy, ix, value = op.to_coo(x)                   # the same without the dense array
-```
-
-On the simulated aluminium samples (99 x 99 voxels; the best 2 pbp candidates per voxel,
-1 degree, grown by 2 voxels) it gives the maps of the global basis with 2-5 % of its
-coefficients; without growing, voxels at grain boundaries lose their orientation. The
-restricted problem also allows a 4-7x larger FISTA step. On synthetic grain maps (A40,
-360 x 360 x 14 rings, 4 orientations per grain) a FISTA iteration was 4-13x faster than
-with the global basis, and the coefficients took megabytes instead of gigabytes (numbers
-in `LocalSinglePhaseForwardOperator`'s docstring). The data array and the PF matrix are
-as large as with the global basis. All solvers run on it except the TV prox;
-`FISTASum` combines it with global operators (e.g. a coarse basis for a fine-grained
-phase). Not supported: streaming (not needed), projectors other than the native one.
-
-### Several phases
-
-Each phase gets its own operator (its material, orientations and, where the
-phases' rings overlap, `rings`: the reflections and window fractions of every
-integration window shared by all phases). `SumOperator` adds their predictions;
-the solvers then fit all phases at once on the joint coefficient vector:
-
-```python
-from diffractom import SumOperator, Poisson, SPDHG
-
-op = SumOperator([op_quartz, op_feldspar])        # same data shape, same OpenCL context
-x = SPDHG(op, Poisson(b, gain=gain), subsets=8).run(30)
-x_quartz, x_feldspar = op.split(x)                # each phase's coefficients
-```
-
-`em_scales` fits one scale per phase (and per window) to fixed predictions, e.g. the
-phases' intensity shares.
-
-### Searching the residual for missing orientations
-
-A basis built from indexing or from a bulk texture misses crystals. `diffractom.orientation_search`
-looks for them in the residual of a fit. For every candidate orientation (e.g. a uniform grid over the
-fundamental zone) and every pixel of a coarse image grid it computes the Poisson score test
-z = (A^T e) / sqrt(A^T d), with e = w/g (b/mu - 1) and d = w/(g mu) from the data b, the fit's
-prediction mu, the gain g and the weights w (`poisson_score_inputs`). A real crystal scores high on
-the fitted angles and on held-out angles; the same residual with its azimuths scrambled (`scramble_eta`)
-gives the size of z that structure without an orientation reaches.
-
-```python
-import pyopencl.array as cl_array
-from diffractom.orientation_search import (poisson_score_inputs, scramble_eta, score_candidates,
-                                           select_candidates, refine_candidates, candidate_support)
-
-e, d = poisson_score_inputs(b, mu, gain, weights)
-e0, d0 = scramble_eta(e, N_eta, N_rings), scramble_eta(d, N_eta, N_rings)
-make_op = lambda R: SinglePhaseForwardOperator(cfg_coarse, material, OrientationSet(R, sigma),
-                                               max_gb, pf_mode="generated", ctx=ctx, queue=queue)
-dev = [cl_array.to_device(queue, a) for a in (e, d, e0, d0)]
-fitted = (np.arange(N_Omega) // 5) % 5 != 2
-real, null = score_candidates(make_op, grid_rotations, [(dev[0], dev[1]), (dev[2], dev[3])],
-                              [fitted, ~fitted], pixels)
-found = select_candidates(real, null, grid_rotations, pixels, (Ny_coarse, Nx_coarse), symmetry,
-                          ratio=1.5, min_tiles=1)
-found = refine_candidates(make_local_operator, found, e, d, fitted, tile_size, (Ny, Nx))
-k, iy, ix = candidate_support(found, tile_size, (Ny, Nx), dilate=4)     # voxels for a LocalSupport
-```
-
-Added orientations cost little in the fit, so a liberal selection (`ratio=1.5, min_tiles=1`) with the joint
-fit deciding finds more crystals than a strict one (`ratio=2, min_tiles=2`), and as many as a much finer
-search grid. Start the added orientations with narrow kernels and let the Gauss-Newton steps set their width
-(the score test cannot choose a width); with kernels several times wider than the spots most small crystals
-are lost in the refit, even when their exact orientations are known. After the fit `orientation_weights`
-and `prune_added` drop the additions it left empty.
-
-Each chunk of candidates makes its PF matrix once for all inputs and row sets
-(`SinglePhaseForwardOperator.adjoint_multi_cl`), with the same values as one adjoint per masked input:
-on a V100, 30 000 candidates against two (e, d) pairs and two row sets took 27 s instead of 147 s.
+If you use diffractom, please cite the software ([CITATION.cff](CITATION.cff), concept DOI
+[10.5281/zenodo.20431766](https://doi.org/10.5281/zenodo.20431766)).
 
 ## License
 

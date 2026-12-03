@@ -1,44 +1,63 @@
 # Tutorials
 
-Notebooks are shown with the outputs of a run on a GPU; download them from the repository to run them yourself.
+The notebooks of the repository's `examples/` folder, shown with the outputs of a run on one GPU (a 16 GB V100
+unless noted). Download them from [examples/](https://github.com/msaca-okse/diffractom/tree/main/examples) to run
+them yourself; the simulated ones need only the data in `examples/simulated/`.
 
 ::::{grid} 1 2 2 2
 :gutter: 3
 
 :::{grid-item-card} Simulated aluminium: from data to orientation maps
-:link: example-pipeline
+:link: examples/simulated/example_diffractom_pipeline
 :link-type: doc
 
-The example notebook of the repository: a small simulated s3DXRD scan reconstructed with an orientation grid
-tailored to the sample and with a uniform grid, and their inverse pole figure maps. About a minute on a 16 GB V100.
+A small simulated s3DXRD scan reconstructed with an orientation grid tailored to the sample and with a uniform
+grid, and their inverse pole figure maps. About a minute.
+:::
+
+:::{grid-item-card} Deformed aluminium (Al1050): a basis from the bulk ODF
+:link: examples/al1050_odf_basis/al1050_odf_basis
+:link-type: doc
+
+Measured data from the DanMAX beamline (MAX IV): the integrated rings, the counting gain, the bulk orientation
+distribution coarse to fine, and its support as the basis of the reconstruction. The integration script is in the
+same folder.
+:::
+
+:::{grid-item-card} Poisson data, gain and background
+:link: examples/poisson_gain/poisson_gain
+:link-type: doc
+
+The counting gain from two recordings of the same scan, a background under the rings, and least squares against
+the Poisson loss on rotation angles the fits did not see.
+:::
+
+:::{grid-item-card} A basis from indexing, and a local basis
+:link: examples/local_basis/local_basis
+:link-type: doc
+
+A basis of the orientations found in the sample, then a local basis that keeps in every voxel only the
+orientations that matter there: fewer coefficients, the same fit.
+:::
+
+:::{grid-item-card} Refining the orientations of a uniform grid
+:link: examples/orientation_refinement/orientation_refinement
+:link-type: doc
+
+The differentiable forward model moves every kernel of a 4° grid (Gauss-Newton steps on rotations and widths),
+scored on held-out angles and against the orientations of the sample.
 :::
 ::::
 
 ```{toctree}
 :hidden:
 
-example-pipeline
+examples/simulated/example_diffractom_pipeline
+examples/al1050_odf_basis/al1050_odf_basis
+examples/poisson_gain/poisson_gain
+examples/local_basis/local_basis
+examples/orientation_refinement/orientation_refinement
 ```
-
-:::{placeholder} Deformed aluminium (Al1050), from integration to the orientation map
-:kind: tutorial
-
-The real-data pipeline of {doc}`../how-it-works/index`: azimuthal integration of the DanMAX frames, the counting
-gain, the bulk-ODF basis and the reconstruction, with the published data set.
-:::
-
-:::{placeholder} A basis from point-by-point indexing
-:kind: tutorial
-
-ImageD11 orientations as the basis, and the local basis built from the candidates of every voxel.
-:::
-
-:::{placeholder} Poisson data, gain and background
-:kind: tutorial
-
-The counting gain from the integration, a background under the rings, and held-out angles to check the fit.
-:::
-
 
 ## Gallery
 

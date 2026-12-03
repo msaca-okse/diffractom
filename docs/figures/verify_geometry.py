@@ -11,7 +11,7 @@ import numpy as np
 import pyopencl as cl
 from scipy.spatial.transform import Rotation
 
-from diffractom import Grid, Material, SinglePhaseForwardOperator
+from diffractom import OrientationSet, Material, SinglePhaseForwardOperator
 
 ctx = cl.create_some_context(interactive=False)
 queue = cl.CommandQueue(ctx)
@@ -33,7 +33,7 @@ SIGMA = np.deg2rad(4.0)
 IY, IX = 21, 8
 out = {"cases": [], "U": U.ravel().tolist(), "sigma": SIGMA, "iy": IY, "ix": IX, "wavelength": WL}
 mat = Material.from_lattice_parameters(a=4.05, space_group_number=225, wavelength_A=WL, hkl_list=HKL)
-grid = Grid.from_rotation_matrices(U[None], SIGMA)
+grid = OrientationSet.from_matrices(U[None], SIGMA)
 for name, v in VARIANTS.items():
     cfg = {**BASE, **v}
     op = SinglePhaseForwardOperator(cfg, mat, grid, max_gb=1.0, normalized=True, ctx=ctx, queue=queue,

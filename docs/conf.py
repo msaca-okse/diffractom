@@ -26,7 +26,9 @@ with open(ROOT / "pyproject.toml", "rb") as f:
 project = "diffractom"
 author = "Martin Sæbye Carøe"
 copyright = f"2025–{date.today().year}, {author}"
-release = _project["version"]
+import re  # noqa: E402
+release = _project.get("version") or re.search(r'__version__ = "([^"]+)"',
+                                               (ROOT / "src" / "diffractom" / "__init__.py").read_text()).group(1)
 version = release
 
 # -- General ---------------------------------------------------------------------------------------------------------
@@ -41,6 +43,7 @@ extensions = [
     "sphinx_design",
     "sphinx_copybutton",
     "diffractom_docs",            # docs/_ext: media and placeholder directives
+    "docs_sources",               # docs/_ext: API index and example notebooks, generated at every build
 ]
 
 exclude_patterns = [
