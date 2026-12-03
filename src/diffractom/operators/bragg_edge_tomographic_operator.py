@@ -38,7 +38,7 @@ Usage example
 ::
 
     import numpy as np
-    from diffractom import Material, OrientationSet, BraggEdgeTomographicOperator, FISTAHuber
+    from diffractom import Material, OrientationSet, BraggEdgeTomographicOperator, FISTA, Huber
 
     atoms = np.loadtxt("atomos_316L_alloy.txt")[:, 1:]        # x, y, z, b (fm), u^2 (A^2)
     material = Material.from_neutron_sites(atoms, a=3.6105)
@@ -50,9 +50,8 @@ Usage example
         material=material, grid=grid, beam_angles_deg=beam_angles, wavelengths_A=lam, e0=2e-3,
         My=128, Nx=128, Ny=128,                           # MatrixTomographicOperator arguments
     )
-    x = np.zeros(op.coeff_shape, np.float32)             # (K, Ny, Nx)
     data = ...                                           # (N_Omega, My, N_lam): attenuation -log(T)
-    x = FISTAHuber(op, prox_kind="nonneg", L=1.1 * op.estimate_L_power(6), huber_delta=1.0).run(x, data, 200)
+    x = FISTA(op, Huber(data, 1.0), L=1.1 * op.estimate_L_power(6)).run(200)   # (K, Ny, Nx)
 """
 
 from __future__ import annotations

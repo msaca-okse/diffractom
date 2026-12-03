@@ -4,6 +4,18 @@
 
 Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3.0.dev0 d4f7ffe) except where noted.
 
+### Solvers: losses, regularizers and algorithms
+- A reconstruction is now a loss, optional regularizers and a solver: `LeastSquares(b, weights)`, `Huber(b, delta,
+  weights)`, `Poisson(b, gain, weights, background)` (with `rows=`: the fitted rotation angles; `loss(prediction,
+  rows=..., per_point=...)` scores a prediction); `L1(weight)`, `TV(weight)`, `TreeTV(tree, weight)`; `FISTA`, `PDHG`,
+  `SPDHG`, `OSEM(operator, loss, regularizer, ...)`, `.run(n, x0=None)`, `.describe()`. The step parameters are
+  automatic (`FISTA` with least squares or Huber: `L="auto"`, 1.1 x a power-iteration estimate; `rho="auto"` as
+  before). Unavailable combinations raise `NotImplementedError`.
+- Deprecated (they still work, with a `DeprecationWarning`): `FISTAHuber`, `FISTAPoisson`, `PDHGPoisson`,
+  `SPDHGPoisson`, `OSEMPoisson`. The new solvers run them as engines: the same iterates bitwise as the old calls.
+- `odf_basis.refine_orientations` (the refinement step of `reconstruct_odf`, public); `reconstruct_odf(fit=)` takes
+  another fit of a level.
+
 ### Examples
 - One folder per example: the simulated example moved to `examples/simulated/`.
 - New `examples/al1050_odf_basis/`: measured DanMAX Al1050 data, orientation basis from the bulk ODF (coarse to

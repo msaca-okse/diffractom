@@ -3,8 +3,8 @@
 The multi-phase model: one operator per phase (SinglePhaseForwardOperator or LocalSinglePhaseForwardOperator, with
 ``rings`` for windows shared by the phases, or any operator with the same interface), all with the same data shape.
 The coefficients of the sum are those of the phases one after the other, flat: x = [x_0.ravel(), x_1.ravel(), ...]
-(coefficient_layout "local"), so the Poisson solvers (SPDHGPoisson, OSEMPoisson, PDHGPoisson, FISTAPoisson) and
-FISTAHuber run on it with every array on the GPU. split / join convert between the joint vector and the phases'.
+(coefficient_layout "local"), so the solvers (FISTA, PDHG, SPDHG, OSEM) run on it with every array on the
+GPU. split / join convert between the joint vector and the phases'.
 """
 import numpy as np
 import pyopencl as cl
@@ -18,7 +18,7 @@ class SumOperator:
     """A x = sum_i A_i x_i for operators A_i with the same data shape; flat joint coefficients.
 
     The operators must share one OpenCL context and queue. Omega subsets (set_omega_subsets) are set on every
-    operator, so they must be the same subsets. TV regularization (SPDHGPoisson tv=) needs local-basis operators
+    operator, so they must be the same subsets. TV regularization (SPDHG with TV) needs local-basis operators
     (their patches), the hierarchical TV their (k, iy, ix) pairs.
     """
 

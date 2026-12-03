@@ -68,10 +68,13 @@ class _Solver:
         self.support = support
         self.engine = None
 
-    @property
-    def iter_stats(self):
-        """Per-iteration (epoch) statistics of the last run (objective "f", time, ...)."""
-        return self.engine.iter_stats
+    def __getattr__(self, name):
+        """Results of the last run come from the engine: iter_stats (per iteration: objective "f", time, ...),
+        final_stats, rho_used, ..."""
+        engine = self.__dict__.get("engine")
+        if engine is None or name.startswith("_"):
+            raise AttributeError(name)
+        return getattr(engine, name)
 
     def describe(self):
         regs = ", ".join(repr(r) for r in self.regularizers) or "none"
@@ -90,7 +93,7 @@ class FISTA(_Solver):
     """FISTA (accelerated proximal gradient) for LeastSquares, Huber (with L1 or TV) or Poisson (with L1).
 
     L : "auto" (1.1 x ||A||^2 x max(w), power iteration) or the Lipschitz constant of the gradient (LeastSquares,
-        Huber); the Poisson loss uses a diagonal majorizer instead (no L).
+        Huber; or give the step tau = 1 / L as an option); the Poisson loss uses a diagonal majorizer instead (no L).
     options : passed to the engine: FISTAHuber (tv_niter, fused, stream_threads, fuse_next_forward) or FISTAPoisson
         (floor_counts, refresh, refresh_on_failure, max_backtracks, start, n_start).
     run(n_iter, x0=None) -> x
@@ -109,7 +112,11 @@ class FISTA(_Solver):
         else:
             from .fista_huber import FISTAHuber
             prox_kind, lam = _prox(self.regularizers, (L1, TV), "FISTA", loss)
-            self.L = self._lipschitz() if isinstance(L, str) and L == "auto" else float(L)
+            auto = isinstance(L, str) and L == "auto"
+            if auto and options.get("tau") is not None:
+                self.L = None                       # a given step tau (= 1 / L)
+            else:
+                self.L = self._lipschitz() if auto else float(L)
             self.engine = FISTAHuber(operator, prox_kind=prox_kind, lam=lam, L=self.L, huber_delta=loss.huber_delta,
                                      support=support, **options)
 
@@ -126,18 +133,19 @@ class FISTA(_Solver):
         return 1.1 * norm2 * max(wmax, 0.0)
 
     def _steps(self):
-        return "diagonal majorizer metric, backtracking" if self.L is None else f"step 1/L, L = {self.L:.4g}"
+        if isinstance(self.loss, Poisson):
+            return "diagonal majorizer metric, backtracking"
+        return f"step 1/L, L = {self.L:.4g}" if self.L is not None else f"step tau = {self.engine.tau:.4g}"
 
-    def run(self, n_iter, x0=None, *, verbose=0, diagnostics_interval=10, **run_options):
-        """n_iter iterations from x0 (default zeros); returns x. run_options: FISTAPoisson's state / callback."""
+    def run(self, n_iter, x0=None, **run_options):
+        """n_iter iterations from x0 (default zeros); returns x. run_options: verbose, diagnostics_interval (and for
+        the Poisson loss state, callback)."""
         x0 = _zeros(self.op) if x0 is None else x0
         w = self.loss.solver_weights()
         if isinstance(self.loss, Poisson):
             return self.engine.run(x0, self.loss.b, n_iter, weights=w, gain=self.loss.gain,
-                                   background=self.loss.background, verbose=verbose,
-                                   diagnostics_interval=diagnostics_interval, **run_options)
-        return self.engine.run(x0, self.loss.b, n_iter, weights=w, verbose=verbose,
-                               diagnostics_interval=diagnostics_interval)
+                                   background=self.loss.background, **run_options)
+        return self.engine.run(x0, self.loss.b, n_iter, weights=w, **run_options)
 
 
 class PDHG(_Solver):
@@ -163,12 +171,12 @@ class PDHG(_Solver):
     def _steps(self):
         return f"rho = {self.rho}" if isinstance(self.rho, str) else f"rho = {self.rho:.4g}"
 
-    def run(self, n_iter, x0=None, *, verbose=0, diagnostics_interval=10, **run_options):
-        """n_iter iterations from x0 (default zeros); returns x. run_options: callback, state."""
+    def run(self, n_iter, x0=None, **run_options):
+        """n_iter iterations from x0 (default zeros); returns x. run_options: verbose, diagnostics_interval, callback,
+        state."""
         x0 = _zeros(self.op) if x0 is None else x0
         return self.engine.run(x0, self.loss.b, n_iter, weights=self.loss.solver_weights(), gain=self.loss.gain,
-                               background=self.loss.background, verbose=verbose,
-                               diagnostics_interval=diagnostics_interval, **run_options)
+                               background=self.loss.background, **run_options)
 
 
 def _subsets(loss, subsets):
@@ -218,12 +226,12 @@ class SPDHG(_Solver):
         return f"{self.engine.M} angle subsets, rho = {r}" if isinstance(r, str) else \
             f"{self.engine.M} angle subsets, rho = {r:.4g}"
 
-    def run(self, n_epochs, x0=None, *, verbose=0, diagnostics_interval=1, **run_options):
-        """n_epochs passes over all subsets from x0 (default zeros); returns x. run_options: callback, state."""
+    def run(self, n_epochs, x0=None, **run_options):
+        """n_epochs passes over all subsets from x0 (default zeros); returns x. run_options: verbose,
+        diagnostics_interval, callback, state."""
         x0 = _zeros(self.op) if x0 is None else x0
         return self.engine.run(x0, self.loss.b, n_epochs, weights=self.loss.weights, gain=self.loss.gain,
-                               background=self.loss.background, verbose=verbose,
-                               diagnostics_interval=diagnostics_interval, **run_options)
+                               background=self.loss.background, **run_options)
 
 
 class OSEM(_Solver):
@@ -249,11 +257,11 @@ class OSEM(_Solver):
     def _steps(self):
         return "MLEM (all fitted angles)" if self._mlem else f"{self.engine.M} angle subsets"
 
-    def run(self, n_epochs, x0=None, *, start_floor=0.01, verbose=0, diagnostics_interval=1, **run_options):
-        """n_epochs passes over all subsets from x0 (default zeros: every allowed coefficient starts at start_floor x
-        the uniform level, EM cannot move a zero); returns x. run_options: callback."""
+    def run(self, n_epochs, x0=None, **run_options):
+        """n_epochs passes over all subsets from x0 (default zeros: every allowed coefficient starts at start_floor
+        (default 0.01) x the uniform level, EM cannot move a zero); returns x. run_options: start_floor, verbose,
+        diagnostics_interval, callback."""
         x0 = _zeros(self.op) if x0 is None else x0
         w = self.loss.solver_weights() if self._mlem else self.loss.weights
         return self.engine.run(x0, self.loss.b, n_epochs, weights=w, gain=self.loss.gain,
-                               background=self.loss.background, start_floor=start_floor, verbose=verbose,
-                               diagnostics_interval=diagnostics_interval, **run_options)
+                               background=self.loss.background, **run_options)

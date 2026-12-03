@@ -268,12 +268,12 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing_deg=4.0, levels=5
 
     fit: another fit of a level instead of the nonnegative least squares: fit(op, b, weights, niter) -> the
     weights w (NumPy, op.coeff_shape or flat), with op the level's bulk operator (bulk_operator), b the bulk data
-    (N_Omega, 1, N_seg) and weights as given; e.g. FISTAPoisson(op, support=None).run(np.zeros(op.coeff_shape,
-    np.float32), b, niter, weights=weights, gain=gain). The same loop written out with these pieces
+    (N_Omega, 1, N_seg) and weights as given; e.g. FISTA(op, Poisson(b, gain=gain, weights=weights),
+    support=None).run(niter). The same loop written out with these pieces
     (uniform_fundamental_zone, bulk_operator, a solver, refine_orientations) is in examples/al1050_odf_basis.
 
     data: (N_Omega, My, N_seg) as for SinglePhaseForwardOperator (or already summed, My = 1);
-    weights: one per segment, as FISTAHuber.run. Returns a list of ODFLevel, coarse to fine.
+    weights: one per segment, as the losses' weights. Returns a list of ODFLevel, coarse to fine.
     """
     sym = symmetry_rotations(material)
     b = bulk_data(data)
