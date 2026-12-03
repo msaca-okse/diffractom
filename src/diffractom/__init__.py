@@ -15,11 +15,10 @@ from .operators.local_support import LocalSupport
 from .operators.matrix_tomographic_operator import MatrixTomographicOperator
 from .operators.sum_operator import SumOperator
 from .operators.bragg_edge_tomographic_operator import BraggEdgeTomographicOperator, bragg_edge_matrix
-from .optimization.fista_huber import FISTAHuber
-from .optimization.fista_poisson import FISTAPoisson
-from .optimization.pdhg_poisson import PDHGPoisson
-from .optimization.spdhg_poisson import SPDHGPoisson
-from .optimization.osem_poisson import OSEMPoisson
+from .optimization.losses import LeastSquares, Huber, Poisson
+from .optimization.regularizers import L1, TV, TreeTV
+from .optimization.solvers import FISTA, PDHG, SPDHG, OSEM
+from .optimization import FISTAHuber, FISTAPoisson, PDHGPoisson, SPDHGPoisson, OSEMPoisson  # deprecated
 from .optimization.em_scales import em_scales
 from .optimization.orientation_tree import OrientationTree
 from .optimization.fista_sum import FISTASum, estimate_L_sum
@@ -45,6 +44,16 @@ __all__ = [
     "QuadratureRule",
     "LocalSupport",
     "estimate_L_power",
+    "LeastSquares",
+    "Huber",
+    "Poisson",
+    "L1",
+    "TV",
+    "TreeTV",
+    "FISTA",
+    "PDHG",
+    "SPDHG",
+    "OSEM",
     "FISTAHuber",
     "FISTAPoisson",
     "PDHGPoisson",
