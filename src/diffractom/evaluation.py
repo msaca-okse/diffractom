@@ -20,7 +20,7 @@ def block_split(n_omega, block=5, period=5, held=2):
 
 def interleaved_subsets(fitted, n_subsets):
     """n_subsets interleaved subsets of the fitted angles (subset m: every n_subsets-th of them, from the m-th), for
-    SPDHGPoisson / OSEMPoisson (subsets=...). fitted: a bool array of length N_Omega or the indices of the fitted
+    SPDHG / OSEM (subsets=...). fitted: a bool array of length N_Omega or the indices of the fitted
     angles. The angles in no subset are not fitted."""
     f = np.asarray(fitted)
     idx = np.flatnonzero(f) if f.dtype == bool else np.asarray(f, np.int64)
@@ -54,7 +54,7 @@ def _per_row(a, dshape, name):
 def poisson_deviance(b, mu, gain=None, weights=None, background=None, rows=None, eps_counts=1e-3,
                      per_point=False):
     """The Poisson deviance of the prediction mu (= A x, data shape (N_Omega, My, N_seg)) for the data b, as the
-    solvers' objective (FISTAPoisson):
+    solvers' objective (optimization.losses.Poisson):
 
         sum_i w_i / g_i [ mu_i' - b_i + b_i log(b_i / mu_i') ],   mu_i' = max(mu_i, 0) + bg_i + eps_counts g_i,
 

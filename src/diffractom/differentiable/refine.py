@@ -9,8 +9,8 @@ Each step, at the current coefficients x and Poisson deviance f (optimization.po
    trust region) and the width change to max_dsigma x sigma, the width kept in [sigma_min_deg, sigma_max_deg].
 3. A backtracking line search over the step length (alphas) at fixed x: the first that lowers f is kept, else the
    old parameters are restored.
-Then the coefficients are refit (solve(x), e.g. some SPDHGPoisson or OSEMPoisson epochs; start a new solver each time:
-the dual variable of an earlier SPDHG run diverged after the spots had moved, see SPDHGPoisson).
+Then the coefficients are refit (solve(x), e.g. some SPDHG or OSEM epochs; start a new solver each time: the dual
+variable of an earlier SPDHG run diverged after the spots had moved, see optimization.spdhg_poisson).
 
 Measured (docs/differentiable_model.md): simulated 1 deg mosaicity, median misorientation to the truth 0.216 -> 0.097
 deg; Al1050 held-out relative residual 2.3 % lower than an equally long fit without it (widths settle at a median
@@ -118,7 +118,7 @@ class OrientationRefiner:
 
     def run(self, x, solve, n_steps, verbose=False):
         """n_steps of [Gauss-Newton step, then x = solve(x)] (solve: the coefficient fit, e.g. lambda x:
-        SPDHGPoisson(op, subsets=subs).run(x, b, 20, weights=w, gain=g, background=bg); it returns the new x).
+        SPDHG(op, Poisson(b, gain=g, weights=w, background=bg), subsets=subs).run(20, x0=x); it returns the new x).
         Returns x; self.history holds every step's step() dict and "f_fit" (the deviance after the refit)."""
         for t in range(int(n_steps)):
             info = self.step(x)

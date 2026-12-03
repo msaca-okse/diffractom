@@ -27,7 +27,9 @@ diffractom/
 The top-level package exports (`diffractom.__all__`) `Material`, `IntensityModel`, `OrientationSet`,
 `fov_support_mask`, `pyfai_gain`, `gain_from_pairs`, `SinglePhaseForwardOperator`,
 `LocalSinglePhaseForwardOperator`, `LocalSupport`, `QuadratureRule`, `estimate_L_power`, `MatrixTomographicOperator`, `BraggEdgeTomographicOperator`, `bragg_edge_matrix`,
-the solvers `SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`, `OSEMPoisson`, `FISTAHuber`, `FISTASum`,
+the losses `LeastSquares`, `Huber`, `Poisson`, the regularizers `L1`, `TV`, `TreeTV`, the solvers `FISTA`, `PDHG`,
+`SPDHG`, `OSEM`, `FISTASum` (and the deprecated solver classes `SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`,
+`OSEMPoisson`, `FISTAHuber`),
 `em_scales`, `OrientationTree`, `estimate_L_sum`, `estimate_L_power_streamed` and the reinterpolation functions (`build_so3_interpolation_kernel`, `interpolate_so3`,
 `build_s2_interpolation_kernel`, `interpolate_s2`, `project_rotations_to_s2`).
 
@@ -37,7 +39,7 @@ the solvers `SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`, `OSEMPoisson`, `FISTA
 |-------|-------|--------------|
 | Coefficients `x` | `(K, Ny, Nx)`: `x[k]` is the image of orientation k (rows y, columns x) | C |
 | Data `b` (single-phase operator) | `(N_Omega, My, N_eta * N_rings)`, i.e. `(N_Omega, My, N_eta, N_rings)` flattened with rings fastest | C |
-| Weights (FISTAHuber) | `N_eta * N_rings` elements, e.g. `(N_eta, N_rings)` | C |
+| Weights (losses) | `N_eta * N_rings` elements, e.g. `(N_eta, N_rings)` | C |
 | Support mask | `(Ny, Nx)`, boolean | C |
 
 All arrays are float32 and C-contiguous; `op.coeff_shape` and `op.data_shape`
@@ -229,8 +231,8 @@ instrument pulse shape is set by `pulse_tail_fn`, e.g.
 The multi-phase model: `A x = sum_i A_i x_i` for operators with the same data
 shape (one `SinglePhaseForwardOperator` or `LocalSinglePhaseForwardOperator`
 per phase, with `rings` for windows the phases share). The coefficients are
-flat, the phases one after the other (`split` and `join` convert); the Poisson
-solvers and `FISTAHuber` run on it with all arrays on the GPU, including omega
+flat, the phases one after the other (`split` and `join` convert); the solvers
+run on it with all arrays on the GPU, including omega
 subsets (SPDHG, OSEM) and, for local-basis phases, TV.
 
 ### `estimate_L_power(op, niter=20, seed=0, eps=1e-30, verbose=0)`
@@ -243,32 +245,38 @@ margin, e.g. `L=1.1 * estimate_L_power(op)`.
 
 | Module | Contents |
 |--------|----------|
-| `spdhg_poisson.py` | `SPDHGPoisson`: stochastic PDHG over omega subsets, Poisson deviance (recommended; README "Data terms and solvers"). |
-| `pdhg_poisson.py` | `PDHGPoisson`: PDHG, Poisson deviance. |
-| `fista_poisson.py` | `FISTAPoisson`: FISTA with backtracking, Poisson deviance. |
-| `osem_poisson.py` | `OSEMPoisson`: ordered-subsets EM (dense, overlapping problems). |
+| `losses.py` | `LeastSquares`, `Huber`, `Poisson`: the data, weights, gain, background and fitted angles (`rows=`); `loss(prediction, rows=..., per_point=...)` scores a prediction. |
+| `regularizers.py` | `L1`, `TV`, `TreeTV` (weights in the units of the loss). |
+| `solvers.py` | `FISTA`, `PDHG`, `SPDHG`, `OSEM`(operator, loss, regularizer, ...): the algorithms, with automatic step parameters and `describe()` (README "Losses, regularizers and solvers"). They run the engines below. |
+| `spdhg_poisson.py` | Engine of `SPDHG`: stochastic PDHG over omega subsets, Poisson deviance (recommended). |
+| `pdhg_poisson.py` | Engine of `PDHG`: PDHG, Poisson deviance. |
+| `fista_poisson.py` | Engine of `FISTA` with the Poisson loss: FISTA with backtracking. |
+| `osem_poisson.py` | Engine of `OSEM`: ordered-subsets EM (dense, overlapping problems). |
 | `em_scales.py` | `em_scales`: EM updates of per-segment or per-ring scale factors. |
 | `fista_sum.py` | `FISTASum`, `estimate_L_sum`: data that are the sum of several operators' predictions, one coefficient set per operator (e.g. one `SinglePhaseForwardOperator` per phase). |
-| `fista_huber.py` | `FISTAHuber`: FISTA with a Huber data term (`huber_delta=np.inf`: least squares). |
+| `fista_huber.py` | Engine of `FISTA` with `LeastSquares` or `Huber`. |
 | `prox.py` | Non-negativity and L1 proximal operators, support projection. |
 | `prox_tv.py` | Non-negative total-variation prox (Chambolle), applied per orientation channel. |
 | `launch.py` | Launch sizes for the 64-bit-indexed element-wise kernels. |
 
-### `FISTAHuber`
+### `FISTA` with a least-squares or Huber loss
 
 ```python
-solver = FISTAHuber(op, prox_kind="nonneg", lam=0.0, L=1.1 * L_est, huber_delta=30)
-x = solver.run(x, b, niter=100, weights=w, verbose=1, diagnostics_interval=10)
+solver = FISTA(op, Huber(b, 30, weights=w), L1(0.1))   # or LeastSquares(b, weights=w); regularizer None, L1 or TV
+x = solver.run(100, x0=x, verbose=1, diagnostics_interval=10)
 ```
 
-The constructor arguments are:
+The arguments are:
 
-- `prox_kind`: `"nonneg"`, `"l1"`, `"nonneg_l1"` or `"nonneg_tv"`.
-- `lam`: the regularisation weight of the L1 or TV term.
-- `L` or `tau`: give `L` (the step is 1/L) or the step `tau` directly.
+- the loss: `LeastSquares(b, weights=w)` or `Huber(b, delta, weights=w)`, with
+  `delta` the threshold between the quadratic and linear parts of the Huber
+  loss, in the units of the data.
+- the regularizer: none, `L1(weight)` or `TV(weight)` (non-negative coefficients
+  always).
+- `L`: `"auto"` (1.1 x a 6-step power-iteration estimate of ‖A‖² x max(w)) or
+  the Lipschitz constant of the gradient (the step is 1/L); or give the step
+  `tau` directly.
 - `tv_niter`: the number of inner iterations of the TV prox.
-- `huber_delta`: the threshold between the quadratic and linear parts of the
-  Huber loss, in the units of the data; `np.inf` gives (weighted) least squares.
 - `support`: the support constraint.
   - `"fov"` (the default) restricts the reconstruction to the operator's
     field-of-view disk, i.e. it assumes that the sample stays in the beam
@@ -284,14 +292,14 @@ The constructor arguments are:
   `adjoint_batches_cl` (`SinglePhaseForwardOperator`); otherwise the unfused
   update runs.
 
-`run(x, b, niter, ...)` starts from the current values of `x` and returns
-the solution. A NumPy `x` streams the coefficients from host memory (below)
+`run(niter, x0=x)` starts from the current values of `x` (default zeros) and
+returns the solution. A NumPy `x` streams the coefficients from host memory (below)
 and is updated in place if it is C-contiguous float32 (otherwise a converted
 copy is updated and returned); a pyopencl `x` keeps everything on the GPU and
 is updated in place. `b` may be a NumPy array (uploaded for the run) or a
 pyopencl array.
 
-- `weights` holds one weight per segment, i.e. per
+- The loss's `weights` hold one weight per segment, i.e. per
   (eta bin, ring): `N_eta * N_rings` elements, e.g. shaped `(N_eta, N_rings)`,
   a NumPy or a C-contiguous float32 pyopencl array. The same weights apply to every
   rotation and translation, so the array is small. Zero weights exclude
@@ -305,7 +313,7 @@ pyopencl array.
 #### Coefficients in host memory (streaming)
 
 If `x` is a NumPy array (shape `(K, Ny, Nx)`, float32) instead
-of a GPU array, `FISTAHuber.run` keeps the coefficient arrays (`x` and `y`) in
+of a GPU array, `FISTA.run` keeps the coefficient arrays (`x` and `y`) in
 host memory and streams them through the GPU one orientation batch at a time.
 The GPU then holds the data, the prediction/residual and a few batch-sized
 staging buffers, independent of K; host memory holds `x` (updated in place)
@@ -321,9 +329,7 @@ coefficients). On small grids the transfers are relatively more expensive
 ```python
 op = SinglePhaseForwardOperator(cfg, mat, grid, max_gb=1.0, normalized=True,
                                 reserve_coefficient_arrays=0)  # no coefficient arrays on the GPU
-L = 1.1 * estimate_L_power_streamed(op, niter=6)
-x = np.zeros(op.coeff_shape, np.float32)
-x = FISTAHuber(op, prox_kind="nonneg", L=L, huber_delta=100).run(x, b, niter=200, weights=w)
+x = FISTA(op, Huber(b, 100, weights=w)).run(200)   # L="auto": estimate_L_power_streamed
 ```
 
 `reserve_coefficient_arrays` (default 3) is the number of coefficient-sized

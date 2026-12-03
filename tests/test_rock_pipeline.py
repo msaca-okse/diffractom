@@ -56,18 +56,18 @@ def test_osem_reaches_the_minimiser():
     """OSEM (4 subsets) and MLEM lower the deviance to near the FISTAPoisson minimum; final_f agrees with
     evaluation.poisson_deviance."""
     import pyopencl.array as clarray
-    from diffractom import FISTAPoisson, OSEMPoisson
+    from diffractom import FISTA, OSEM, Poisson
     from diffractom.evaluation import poisson_deviance
     ctx, queue = _context()
     op = _operator(ctx, queue, "sparse")
     rng = np.random.default_rng(7)
     _, b = _data(op, rng)
     gain = 0.05
-    ref = FISTAPoisson(op)
-    ref.run(clarray.zeros(queue, op.coeff_shape, np.float32), b, niter=3000, gain=gain)
+    ref = FISTA(op, Poisson(b, gain=gain))
+    ref.run(3000, x0=clarray.zeros(queue, op.coeff_shape, np.float32))
     f_ref = ref.final_stats["final_f"]
-    em = OSEMPoisson(op, subsets=4)
-    x = em.run(np.zeros(op.coeff_shape, np.float32), b, 200, gain=gain, diagnostics_interval=50)
+    em = OSEM(op, Poisson(b, gain=gain), subsets=4)
+    x = em.run(200, diagnostics_interval=50)
     f = [s["f"] for s in em.iter_stats if "f" in s]
     print("f_ref", f_ref, "OSEM", f)
     assert all(np.diff(f) <= 1e-6 * f[0])
@@ -75,15 +75,15 @@ def test_osem_reaches_the_minimiser():
     assert x.min() >= 0
     assert (x * ~op.support_mask()[None]).max() == 0
     assert em.final_f == pytest.approx(poisson_deviance(b, op.direct(x), gain=gain), rel=1e-4)
-    ml = OSEMPoisson(op, subsets=None)
-    ml.run(x.copy(), b, 50, gain=gain, start_floor=0, diagnostics_interval=50)
+    ml = OSEM(op, Poisson(b, gain=gain), subsets=None)
+    ml.run(50, x0=x.copy(), start_floor=0, diagnostics_interval=50)
     print("MLEM from OSEM", ml.final_f)
     assert ml.final_f <= em.final_f * (1 + 1e-4)
 
 
 def test_osem_ignores_held_out_angles():
     """Angles in no subset (held out) do not change the fit, and the deviance counts the fitted angles only."""
-    from diffractom import OSEMPoisson
+    from diffractom import OSEM, Poisson
     from diffractom.evaluation import block_split, interleaved_subsets, poisson_deviance
     ctx, queue = _context()
     op = _operator(ctx, queue, "sparse")
@@ -95,20 +95,20 @@ def test_osem_ignores_held_out_angles():
     b2[~fit] = rng.uniform(0, 10, b2[~fit].shape)
     xs = []
     for bb in (b, b2):
-        em = OSEMPoisson(op, subsets=subs, seed=4)
-        xs.append(em.run(np.zeros(op.coeff_shape, np.float32), bb, 20, gain=0.05, diagnostics_interval=0))
+        em = OSEM(op, Poisson(bb, gain=0.05), subsets=subs, seed=4)
+        xs.append(em.run(20, diagnostics_interval=0))
     np.testing.assert_array_equal(xs[0], xs[1])
     assert em.final_f == pytest.approx(poisson_deviance(b2, op.direct(xs[1]), gain=0.05, rows=fit), rel=1e-4)
 
 
 def test_osem_local_basis():
-    from diffractom import OSEMPoisson
+    from diffractom import OSEM, Poisson
     ctx, queue = _context()
     op = _local_operator(ctx, queue, "sparse")
     rng = np.random.default_rng(7)
     _, b = _data(op, rng, density=0.3)
-    em = OSEMPoisson(op, subsets=4, lam=0.0)
-    x = em.run(np.zeros(op.coeff_shape, np.float32), b, 60, gain=0.05, diagnostics_interval=20)
+    em = OSEM(op, Poisson(b, gain=0.05), subsets=4)
+    x = em.run(60, diagnostics_interval=20)
     f = [s["f"] for s in em.iter_stats if "f" in s]
     print("local OSEM", f)
     assert f[-1] < f[0]
@@ -149,7 +149,7 @@ def test_em_scales_recovers_scales():
 def test_orientation_refiner_recovers_orientations():
     """Orientations perturbed by 0.3 deg move back towards the truth and the deviance falls."""
     from scipy.spatial.transform import Rotation
-    from diffractom import OSEMPoisson
+    from diffractom import OSEM, Poisson
     from diffractom.differentiable import OrientationRefiner, set_pf_parameters
     ctx, queue = _context()
     op = _operator(ctx, queue, "sparse")
@@ -165,7 +165,7 @@ def test_orientation_refiner_recovers_orientations():
         return np.degrees(np.linalg.norm(Rotation.from_matrix(R).as_rotvec(), axis=1))
 
     def solve(x):
-        return OSEMPoisson(op, subsets=4).run(x, b, 20, gain=0.01, diagnostics_interval=0)
+        return OSEM(op, Poisson(b, gain=0.01), subsets=4).run(20, x0=x, diagnostics_interval=0)
 
     x = solve(np.zeros(op.coeff_shape, np.float32))
     m0 = mis_deg()

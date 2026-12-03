@@ -1,4 +1,4 @@
-"""Nested cells of an orientation basis, for the hierarchical total variation of SPDHGPoisson (tv_tree=).
+"""Nested cells of an orientation basis, for the hierarchical total variation (regularizer TreeTV, SPDHG).
 
 Why: the total variation of every orientation's image separately charges a change of orientation between neighbouring
 voxels as two edges, whatever the angle: a smooth gradient inside a grain (weight moving to the next kernel, 0.5 deg

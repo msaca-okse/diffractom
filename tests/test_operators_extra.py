@@ -12,7 +12,7 @@ def test_sum_operator_local():
     """The sum of two local-basis operators: forward = sum of the phases' forwards, adjoint = the phases' adjoints
     one after the other, subsets as the phases', and SPDHG lowers the deviance on it."""
     import pyopencl.array as clarray
-    from diffractom import SPDHGPoisson, SumOperator
+    from diffractom import SumOperator, SPDHG, Poisson
     ctx, queue = _context()
     a, b = _local_operator(ctx, queue, "sparse"), _local_operator(ctx, queue, "generated", split_patches=False)
     op = SumOperator([a, b])
@@ -33,11 +33,11 @@ def test_sum_operator_local():
     assert np.all(d[np.setdiff1d(np.arange(op.data_shape[0]), subs[1])] == -1.0)
     op.release_omega_subsets()
     b_data = (rng.poisson(full / 0.05) * 0.05).astype(np.float32)
-    sp = SPDHGPoisson(op, subsets=3)
-    xs = sp.run(np.zeros(op.coeff_shape, np.float32), b_data, n_epochs=2, gain=0.05, diagnostics_interval=2)
+    sp = SPDHG(op, Poisson(b_data, gain=0.05), subsets=3)
+    xs = sp.run(2, diagnostics_interval=2)
     f2 = sp.final_stats["final_f"]
-    sp2 = SPDHGPoisson(op, subsets=3)
-    sp2.run(xs.copy(), b_data, n_epochs=20, gain=0.05, diagnostics_interval=20, state=sp.state)
+    sp2 = SPDHG(op, Poisson(b_data, gain=0.05), subsets=3)
+    sp2.run(20, x0=xs.copy(), diagnostics_interval=20, state=sp.state)
     assert sp2.final_stats["final_f"] < f2
 
 
@@ -58,7 +58,7 @@ def test_sum_operator_dense():
 def test_fista_huber_streamed_equals_gpu_and_fits():
     """FISTAHuber: the streamed run (NumPy x0) and the GPU run give the same iterates; the residual falls."""
     import pyopencl.array as clarray
-    from diffractom import FISTAHuber, estimate_L_power
+    from diffractom import estimate_L_power, FISTA, Huber
     ctx, queue = _context()
     op = _operator(ctx, queue, "sparse", reserve_coefficient_arrays=0)
     rng = np.random.default_rng(2)
@@ -67,9 +67,9 @@ def test_fista_huber_streamed_equals_gpu_and_fits():
     L = 1.1 * estimate_L_power(op, niter=10)
     w = np.linspace(0.5, 1.5, op.data_shape[2]).astype(np.float32)
     x_host = np.zeros(op.coeff_shape, np.float32)
-    FISTAHuber(op, prox_kind="nonneg", L=L, huber_delta=10.0).run(x_host, b, 30, weights=w)
+    FISTA(op, Huber(b, 10.0, weights=w), L=L).run(30, x0=x_host)
     x_dev = clarray.zeros(queue, op.coeff_shape, np.float32)
-    FISTAHuber(op, prox_kind="nonneg", L=L, huber_delta=10.0).run(x_dev, b, 30, weights=w)
+    FISTA(op, Huber(b, 10.0, weights=w), L=L).run(30, x0=x_dev)
     np.testing.assert_array_equal(x_host, x_dev.get())
     assert np.linalg.norm(op.direct(x_host) - b) < 0.5 * np.linalg.norm(b)
     assert x_host.min() >= 0

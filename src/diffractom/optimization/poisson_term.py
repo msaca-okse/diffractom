@@ -3,8 +3,8 @@ the deviance on the fitted angles, the EM ratio, and the gradient and Fisher cur
 
     f = sum_i fit_i w_i / g_i [ mu_i - b_i + b_i log(b_i / mu_i) ],   mu_i = max(pred_i, 0) + bg_i + eps_counts g_i
 
-(as FISTAPoisson's; fit_i: the angle of point i is fitted). w, g, bg: per segment, per (translation, segment) or
-data-shaped (FISTAPoisson's conventions; None: w = g = 1, bg = 0).
+(the Poisson loss; fit_i: the angle of point i is fitted). w, g, bg: per segment, per (translation, segment) or
+data-shaped (the Poisson loss's conventions; None: w = g = 1, bg = 0).
 """
 import numpy as np
 import pyopencl.array as clarray
