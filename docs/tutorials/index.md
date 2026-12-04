@@ -24,6 +24,15 @@ distribution coarse to fine, and its support as the basis of the reconstruction.
 same folder.
 :::
 
+:::{grid-item-card} Al1050: refining the basis from the bulk ODF
+:link: examples/al1050_odf_basis/al1050_refinement
+:link-type: doc
+
+The orientations and widths of that basis refined with the differentiable forward model, with the refiner's
+defaults: on rotation angles held out of the fit, 14 % lower deviance than the same fit with the kernels fixed.
+About 9 minutes.
+:::
+
 :::{grid-item-card} Poisson data, gain and background
 :link: examples/poisson_gain/poisson_gain
 :link-type: doc
@@ -54,6 +63,7 @@ scored on held-out angles and against the orientations of the sample.
 
 examples/simulated/example_diffractom_pipeline
 examples/al1050_odf_basis/al1050_odf_basis
+examples/al1050_odf_basis/al1050_refinement
 examples/poisson_gain/poisson_gain
 examples/local_basis/local_basis
 examples/orientation_refinement/orientation_refinement
