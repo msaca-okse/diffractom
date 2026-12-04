@@ -68,6 +68,7 @@ from .matrix_tomographic_operator import MatrixTomographicOperator
 from ..crystallography.material import Material
 from ..utils.orientations import OrientationSet
 from ..utils.instrument import raden_pulse_tail
+from ..utils.context import context_and_queue
 
 from scipy.stats import qmc
 
@@ -366,10 +367,7 @@ def build_bragg_matrix_gpu(
             "bragg_edge_kernels.cl. Use use_gpu=False for other instruments."
         )
 
-    if ctx is None:
-        ctx = cl.create_some_context(interactive=False)
-    if queue is None:
-        queue = cl.CommandQueue(ctx)
+    ctx, queue = context_and_queue(ctx, queue)
 
     key = (ctx.int_ptr, profile, float(pulse_tail_scale))
     prg = _PROGRAMS.get(key)
@@ -953,10 +951,7 @@ class BraggEdgeTomographicOperator(MatrixTomographicOperator):
             )
 
         # --- build context/queue early so we can pass them to parent ---
-        if ctx is None:
-            ctx = cl.create_some_context(interactive=False)
-        if queue is None:
-            queue = cl.CommandQueue(ctx)
+        ctx, queue = context_and_queue(ctx, queue)
 
         # --- build neutron Bragg table from material ---
         # Material handles reflection enumeration, d-spacings, and |F|²;

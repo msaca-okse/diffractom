@@ -24,6 +24,7 @@ from .single_phase.constants import AUTO_FFT_PIXELS, SPARSE_BATCH_MAX, SPMM_TY
 from .single_phase.geometry import GeometryMixin
 from .single_phase.pf_matrix import PFMatrixMixin
 from .single_phase.subsets import SubsetMixin
+from ..utils.context import context_and_queue
 
 
 class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, ApplyMixin):
@@ -126,7 +127,8 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
             weights should then be the reflections' full intensities (overlap 1): the window fraction replaces them.
             Needs a sparse PF mode ("sparse", "generated", "auto" without the dense fallback).
         ctx, queue : optional
-            Existing OpenCL context/queue; created automatically if None.
+            OpenCL context/queue. None: the process's default context and queue (utils/context.py), shared by
+            all operators built without them.
         pf_mode : {"auto", "sparse", "generated", "dense"}
             How the pole-figure (PF) matrix is applied.
 
@@ -234,12 +236,7 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         self.pf_cut_options = [] if pf_cutoff_sigma is None else [f"-DPF_CUT={float(pf_cutoff_sigma) ** 2 / 2!r}f"]
 
         # --- context / queue ---
-        if ctx is not None and queue is not None:
-            self.ctx = ctx
-            self.queue = queue
-        else:
-            self.ctx = cl.create_some_context(interactive=False)
-            self.queue = cl.CommandQueue(self.ctx)
+        self.ctx, self.queue = context_and_queue(ctx, queue)
 
         
         # Keyword arguments override cfg values (e.g. N_Omega=50 overrides cfg['N_Omega'])
