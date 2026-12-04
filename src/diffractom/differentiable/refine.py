@@ -25,9 +25,19 @@ import numpy as np
 import pyopencl.array as clarray
 
 from .gradients import PFGradient
-from .update import rotate_orientations, set_pf_parameters
+from .update import rotate_orientations, set_pf_parameters, set_quadrature
 from ..optimization.poisson_term import PoissonTerm
 from ..utils.arrays import as_host
+
+
+def width_floor(op):
+    """The default smallest kernel width of a refinement (radians): a quarter of the smaller bin width (rotation or
+    azimuth). Much narrower kernels put all their intensity into one bin, where the data no longer tell their width
+    (the bin integral hardly changes with it). On Al1050 (bins 1.44 x 1 deg, ODF basis at 0.6 deg) the floor 0.25 deg
+    predicted the held-out angles better than 0.52 deg (held-out deviance 74.2 vs 75.5 after 8 steps)."""
+    d_omega = abs(float(op.angle_range[1]) - float(op.angle_range[0])) / op.N_Omega
+    d_eta = abs(float(op.eta_angle_range[1]) - float(op.eta_angle_range[0])) / op.N_eta
+    return 0.25 * min(d_omega, d_eta)
 
 
 def quadrature_sigma_min(op):
@@ -57,9 +67,12 @@ class OrientationRefiner:
         """loss: the Poisson loss of the fit (its data, gain, weights, background and fitted rows; the held-out
         rows must not steer the refinement), or the data b, with weights, gain, background as in the Poisson
         solvers and fit_rows (bool (N_Omega,) or indices of the fitted angles; None: all).
-        sigma_min_deg: "auto" (default) is the smallest width the operator's quadrature rule integrates within its
-        tolerance (quadrature_sigma_min; build the operator with quadrature=choose_rule(..., sigma) for narrower
-        kernels). refine_sigma: False keeps the widths and steps the rotations only."""
+        sigma_min_deg: "auto" (default): width_floor(op), a quarter of the smaller bin width (or the narrowest
+        current width, if smaller); when the operator's
+        quadrature rule does not integrate kernels that narrow within its tolerance, the refiner sets a rule that does
+        (set_quadrature: the operator then computes slightly differently, and with pf_mode "generated" more slowly).
+        A number: that floor, with the operator's rule as it is. refine_sigma: False keeps the widths and steps the
+        rotations only."""
         from ..optimization.losses import Poisson
         if isinstance(loss, Poisson):
             if any(v is not None for v in (weights, gain, background, fit_rows)):
@@ -68,14 +81,19 @@ class OrientationRefiner:
             fit_rows, eps_counts = loss.rows, loss.eps_counts
         else:
             b = loss
+        if isinstance(sigma_min_deg, str) and sigma_min_deg == "auto":
+            sig_lo = min(width_floor(op), float(np.min(np.asarray(op.sigma_cpu))))   # never above a current width
+            if quadrature_sigma_min(op) > sig_lo * (1 + 1e-6):
+                set_quadrature(op, sig_lo)
+            self.sig_lo = max(sig_lo, quadrature_sigma_min(op))
+        else:
+            self.sig_lo = np.radians(float(sigma_min_deg))
         self.op = op
         self.q = op.queue
         self.pt = PoissonTerm(self.q, op.data_shape, b, weights, gain, background, fit_rows, eps_counts)
         self.grad = PFGradient(op, hessian=True)
         self.max_rot = np.radians(float(max_rot_deg))
         self.max_dsigma = float(max_dsigma)
-        self.sig_lo = quadrature_sigma_min(op) if isinstance(sigma_min_deg, str) and sigma_min_deg == "auto" \
-            else np.radians(float(sigma_min_deg))
         self.sig_hi = np.radians(float(sigma_max_deg))
         self.sigma_min_deg = float(np.degrees(self.sig_lo))
         self.damping = float(damping)

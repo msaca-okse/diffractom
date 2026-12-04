@@ -201,12 +201,32 @@ def test_orientation_refiner_takes_the_loss():
     assert steps[0][0] == steps[1][0] and steps[0][1] == steps[1][1] and np.array_equal(steps[0][2], steps[1][2])
     with pytest.raises(ValueError):
         OrientationRefiner(op, Poisson(b), gain=0.01)
+
+
+def test_orientation_refiner_sets_the_quadrature():
+    """sigma_min_deg "auto": the floor is a quarter of the smaller bin width; an operator whose rule does not
+    integrate kernels that narrow gets one that does (set_quadrature), and then computes exactly what an operator
+    built with that rule computes, also after a step."""
+    from diffractom import Poisson
+    from diffractom.differentiable import OrientationRefiner, set_pf_parameters
+    from diffractom.differentiable.refine import quadrature_sigma_min, width_floor
+    ctx, queue = _context()
+    op = _operator(ctx, queue, "sparse", quadrature="midpoint")
+    rng = np.random.default_rng(6)
+    x_true, b = _data(op, rng, density=0.15, gain=0.01)
+    floor = width_floor(op)
+    assert np.isclose(floor, np.radians(2.5))            # bins 12 deg (rotation) x 10 deg (azimuth)
+    assert quadrature_sigma_min(op) > floor
     ref = OrientationRefiner(op, Poisson(b, gain=0.01))
-    s = np.radians(ref.sigma_min_deg)
-    d_om = (op.angle_range[1] - op.angle_range[0]) / op.N_Omega
-    d_eta = (op.eta_angle_range[1] - op.eta_angle_range[0]) / op.N_eta
-    bound = lambda sig: op.quadrature.bound(d_om, d_eta, sig) + cut_share(op.pf_cutoff_sigma)
-    assert s == quadrature_sigma_min(op) and bound(s) <= op.quadrature_tol < bound(0.99 * s)
+    assert not op.quadrature.is_midpoint and quadrature_sigma_min(op) <= floor
+    assert np.isclose(np.radians(ref.sigma_min_deg), floor)
+    fresh = _operator(ctx, queue, "sparse", quadrature=op.quadrature)
+    np.testing.assert_allclose(op.direct(x_true), fresh.direct(x_true), rtol=1e-5, atol=1e-6)
+    ref.step(x_true)
+    set_pf_parameters(fresh, rotations=np.asarray(op.grid_rot_cpu).reshape(-1, 3, 3), sigma=np.asarray(op.sigma_cpu))
+    np.testing.assert_allclose(op.direct(x_true), fresh.direct(x_true), rtol=1e-5, atol=1e-6)
+    y = rng.random(op.data_shape).astype(np.float32)
+    np.testing.assert_allclose(op.adjoint(y), fresh.adjoint(y), rtol=1e-5, atol=1e-5)
 
 
 def test_em_scales_matches_host_update():

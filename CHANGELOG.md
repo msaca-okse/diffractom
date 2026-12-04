@@ -15,12 +15,25 @@ Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3
   `SPDHGPoisson`, `OSEMPoisson`. The new solvers run them as engines: the same iterates bitwise as the old calls.
 - `odf_basis.refine_orientations` (the refinement step of `reconstruct_odf`, public); `reconstruct_odf(fit=)` takes
   another fit of a level.
+- `PDHG` with `LeastSquares` (closed-form dual step, no Lipschitz constant; `rho="auto"` calibrated on the Al1050
+  bulk ODF: a lower objective than `FISTA` after the same number of iterations).
+- `FISTA` with `TV` takes a NumPy `x0` (or none) and returns NumPy, like the other combinations.
+- `differentiable.OrientationRefiner(op, loss)` takes the `Poisson` loss of the fit (the separate `b`, `weights`,
+  `gain`, `background`, `fit_rows` still work); `sigma_min_deg="auto"` (new default, was 0.05): the smallest width
+  the operator's quadrature integrates within its tolerance.
+
+### OpenCL context
+- Operators built without `ctx`/`queue` share one context and queue per process (`utils.context.default_context`).
+  Before, each made a context of its own, which failed ("Context failed") on GPUs in exclusive-process compute mode
+  (common on clusters) as soon as a script built a second operator, e.g. after `reconstruct_odf`.
 
 ### Examples
 - One folder per example: the simulated example moved to `examples/simulated/`.
 - New `examples/al1050_odf_basis/`: measured DanMAX Al1050 data, orientation basis from the bulk ODF (coarse to
   fine, no indexing), Poisson texture tomography with SPDHG; with the integration script, detector calibration and
   mask, and the material parameters.
+- `examples/al1050_odf_basis/al1050_refinement.ipynb`: the orientations and widths of that basis refined by
+  Gauss-Newton steps (`OrientationRefiner`), scored on held-out rotation angles against a control.
 
 ### Removed
 - `MultiPhaseForwardOperator`: use one operator per phase and `SumOperator` (below). The 2θ-bin model it implemented

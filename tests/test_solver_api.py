@@ -168,3 +168,18 @@ def test_pdhg_least_squares_reaches_the_fista_minimum():
     assert "PDHG: LeastSquares loss" in solver.describe()
     assert abs(f_p - f_f) <= 1e-3 * f_f, (f_p, f_f)
     assert np.isclose(solver.iter_stats[-1]["f"], f_p, rtol=1e-3)   # the reported objective is the least-squares value
+
+
+def test_operators_share_the_default_context():
+    """Operators built without ctx/queue share one context and queue per process (exclusive-process GPUs allow a
+    single context per device), and that is the context the tests use; a queue alone brings its context."""
+    from diffractom import SinglePhaseForwardOperator
+    op, b, gain, w = _problem()
+    ctx, queue = op.ctx, op.queue
+    kw = dict(cfg=op.cfg, material=op.material, grid=op.grid, max_gb=0.2, normalized=True, pf_mode="sparse")
+    a = SinglePhaseForwardOperator(**kw)
+    c = SinglePhaseForwardOperator(**kw)
+    assert a.ctx is c.ctx is ctx and a.queue is c.queue is queue
+    assert SinglePhaseForwardOperator(queue=queue, **kw).ctx.int_ptr == ctx.int_ptr   # the same context, a new wrapper
+    np.testing.assert_array_equal(a.direct(np.ones(op.coeff_shape, np.float32)),
+                                  op.direct(np.ones(op.coeff_shape, np.float32)))
