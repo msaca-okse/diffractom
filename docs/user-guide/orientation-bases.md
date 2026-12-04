@@ -4,11 +4,11 @@ The orientation distribution of every voxel is a non-negative sum of Gaussian ke
 orientations, the basis. Its choice sets the resolution in orientation space, the number of unknowns
 (K × Ny × Nx) and the cost of every iteration.
 
-- **Uniform** (`Grid.from_random_fundamental_zone`, pruned to a spacing with `prune_close_orientations`): needs no
-  prior knowledge; K grows with the inverse cube of the spacing.
-- **From indexing** (`Grid.from_rotation_matrices`): the orientations of point-by-point indexing (e.g. ImageD11),
+- **Uniform** (`OrientationSet.random_fundamental_zone`, pruned to a spacing with `prune`; or
+  `odf_basis.uniform_fundamental_zone`): needs no prior knowledge; K grows with the inverse cube of the spacing.
+- **From indexing** (`OrientationSet.from_matrices`): the orientations of point-by-point indexing (e.g. ImageD11),
   kernels of a fraction of a degree. Far fewer orientations and sharper maps where indexing works.
-- **From the bulk ODF** (`diffractom.odf_basis.reconstruct_odf`, `basis_from_odf`, `MatrixGrid`): the data summed
+- **From the bulk ODF** (`diffractom.odf_basis.reconstruct_odf`, `basis_from_odf`): the data summed
   over all translations, fitted on a uniform grid and refined level by level around the orientations that carry
   weight; the support of the finest level is the basis. Needs no indexing ({doc}`../how-it-works/index`, step 3).
   The cubochoric start grid needs orix (`pip install ".[odf]"`).
@@ -17,14 +17,14 @@ orientations, the basis. Its choice sets the resolution in orientation space, th
 
 ```python
 import numpy as np
-from diffractom import Grid
+from diffractom import OrientationSet
 
 # uniform: random orientations in the fundamental zone, thinned to about 15 000 nodes 3 degrees apart
-grid = Grid.from_random_fundamental_zone(50000, "cubic", sigma=np.deg2rad(2.0))
-grid.prune_close_orientations(theta_deg=3.0, target=15000)
+grid = OrientationSet.random_fundamental_zone(50000, "cubic", np.deg2rad(2.0), seed=0)
+grid = grid.prune(3.0, target=15000)
 
 # from indexing: (N, 3, 3) orientation matrices, crystal -> sample
-grid = Grid.from_rotation_matrices(R_mats, sigma=np.deg2rad(0.5))
+grid = OrientationSet.from_matrices(R_mats, np.deg2rad(0.5))
 ```
 
 :::{media}

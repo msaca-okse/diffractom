@@ -37,8 +37,7 @@ batch is uploaded and the previous one downloaded while the current batch is com
 ```python
 op = SinglePhaseForwardOperator(cfg, mat, grid, max_gb=1.0, normalized=True,
                                 reserve_coefficient_arrays=0)  # no coefficient arrays on the GPU
-x = np.zeros(op.coeff_shape, np.float32)
-x = SPDHGPoisson(op, subsets=8).run(x, b, n_epochs=30)
+x = SPDHG(op, Poisson(b), subsets=8).run(30)     # NumPy x: streamed
 ```
 
 `estimate_L_power_streamed(op, niter, seed)` is `estimate_L_power` with its two coefficient-sized vectors in host
@@ -61,7 +60,7 @@ Choose a case; hover over a version for what changed.
 :width: 1920
 :height: 750
 
-The GPU memory of one SPDHGPoisson run, by array (measured: the total is the process's GPU memory). On the large problem, streaming the coefficients
+The GPU memory of one SPDHG run, by array (measured: the total is the process's GPU memory). On the large problem, streaming the coefficients
 cuts it from 31 to 18 GiB; `resident="auto"` (the default) had kept all three coefficient arrays on the GPU, filling 31 of 32 GiB. On the small
 problem streaming costs more than it saves: the streaming buffers are page-locked host buffers, which NVIDIA's OpenCL backs with GPU memory of the
 same size, and they are larger than the coefficients themselves. "Other" is the operator's batch and projector buffers, the GPU context, and driver

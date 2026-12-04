@@ -23,7 +23,7 @@ print(solver.describe())                         # what ran, with which step par
 The coefficients are always non-negative, and zero outside the solver's `support` (`"fov"` by default: the
 field of view, {doc}`../getting-started/first-reconstruction`). The step parameters are set automatically and
 `solver.describe()` reports them; other combinations raise an error. A loss also scores a prediction:
-`loss(op.direct(x), rows=held_out, per_point=True)` ({doc}`held-out`). The solver classes of diffractom 0.4
+`loss(op.direct(x), rows=held_out, per_point=True)` ({doc}`held-out`). The solver classes of diffractom 0.3
 (`SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`, `OSEMPoisson`, `FISTAHuber`) still work and warn that they are
 deprecated; they compute the same iterates.
 

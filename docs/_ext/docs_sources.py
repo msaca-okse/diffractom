@@ -105,7 +105,7 @@ def api_index(mock_imports):
             if paths:
                 lines += _heading(f"{title} (``{modname}``)") + _autosummary(paths)
         lines += _heading("Deprecated names", "=") + [
-            "", "The solver classes of version 0.4 and earlier still work and emit a ``DeprecationWarning``:", "",
+            "", "The solver classes of version 0.3 and earlier still work and emit a ``DeprecationWarning``:", "",
             ".. list-table::", "   :header-rows: 1", "", "   * - Deprecated", "     - Use"]
         for old, new in REPLACEMENTS.items():
             lines += [f"   * - ``{old}``", f"     - ``{new}``"]

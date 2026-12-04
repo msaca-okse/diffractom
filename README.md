@@ -192,10 +192,9 @@ mat = Material.from_lattice_parameters(
     wavelength_A=wavelength, hkl_list=hkl_list,
 )
 
-# Orientations: Gaussian kernels of width sigma (radians) at random orientations
-# in the fundamental zone, pruned to orientations at least 3 deg apart
-grid = OrientationSet.random_fundamental_zone(50000, "cubic", np.deg2rad(2.0), seed=0)
-grid = grid.prune(3.0, target=15000)
+# Orientations: Gaussian kernels of width sigma (radians) at 543 orientations close to those of
+# the sample's grains (the kind of basis indexing gives; without prior knowledge see "Orientation bases")
+grid = OrientationSet.from_matrices(np.load("examples/simulated/apriori_grid.npy"), np.deg2rad(0.5))
 
 # Forward operator; reserve_coefficient_arrays=0: the coefficients stay in host memory
 op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=0.5, normalized=True,
@@ -236,7 +235,7 @@ disables it, and an `(Ny, Nx)` boolean array gives a custom support.
 `Poisson(b, gain=..., weights=..., background=..., rows=...)` is the likelihood of photon-counting data, the
 default choice; `LeastSquares(b, weights=...)` and `Huber(b, delta, weights=...)` are the alternatives. A loss also
 scores a prediction, e.g. on rotation angles held out of the fit: `loss(op.direct(x), rows=~fitted, per_point=True)`.
-The solver classes of diffractom 0.4 (`SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`, `OSEMPoisson`,
+The solver classes of diffractom 0.3 (`SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`, `OSEMPoisson`,
 `FISTAHuber`) still work and warn that they are deprecated. Details: [losses, regularizers and
 solvers](https://msaca-okse.github.io/diffractom/user-guide/data-terms.html).
 

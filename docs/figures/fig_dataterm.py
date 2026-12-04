@@ -88,7 +88,7 @@ def main():
         # ------------------------------------------------------------------ solver speed
         fig = plt.figure(figsize=style.size(7.2, 4.4))
         dax = fig.add_axes([0.14, 0.17, 0.82, 0.68])
-        for name, lab, col, mk in (("SPDHG (8 subsets)", "SPDHGPoisson, 8 subsets", t["c1"], "o"), ("PDHG", "PDHGPoisson", t["c3"], "^"), ("FISTA, Poisson", "FISTAPoisson", t["c4"], "s")):
+        for name, lab, col, mk in (("SPDHG (8 subsets)", "SPDHG, 8 subsets", t["c1"], "o"), ("PDHG", "PDHG", t["c3"], "^"), ("FISTA, Poisson", "FISTA", t["c4"], "s")):
             cu = cv[name]["curve"]; e = np.array(sorted(map(int, cu))); y = np.array([cu[str(k)] for k in e])
             dax.semilogx(e, y, "-" + mk, color=col, ms=7, mec=t["bg"], mew=1, label=lab)
         dax.set_xlabel("iterations (SPDHG: epochs)"); dax.set_ylabel("held-out deviance per data point"); dax.grid(True, axis="y", alpha=0.6)

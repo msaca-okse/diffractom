@@ -202,13 +202,13 @@
    "about": "Ring intensities built from physical factors, light."
   },
   "solvers_dark.webp": {
-   "bytes": 36140,
-   "sha256": "0c1164134026c4d15464a0a3693de7242e99d37b5329c7701ee11ba7c2dec7ce",
+   "bytes": 33230,
+   "sha256": "da0da69241bfbb82b733189aa7e1176bb22b27412cbd0c77d77f0b489f6daa8f",
    "about": "The same, dark."
   },
   "solvers_light.webp": {
-   "bytes": 41656,
-   "sha256": "9730501fbb5c25ee4e51d85d23f922d5b6ad7c3f531ed7c56cfeedf880ab1419",
+   "bytes": 38386,
+   "sha256": "ac13b0b828f40db698bdf027fad43046490e39bfda8252de1b95279879afef27",
    "about": "Held-out deviance against iterations for the three Poisson solvers, light."
   },
   "unroll_dark.poster.webp": {
