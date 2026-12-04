@@ -19,6 +19,7 @@ Available combinations (others raise NotImplementedError):
 
 Coefficients x0 (or the returned x): a NumPy array (streamed from host memory through the GPU for operators with
 orientation batches: build the operator with reserve_coefficient_arrays=0) or a pyopencl array (everything on the GPU).
+FISTA with TV cannot stream: a NumPy x0 is copied to the GPU and the result returned as a NumPy array.
 
 The algorithms are the engines FISTAHuber, FISTAPoisson, PDHGPoisson, SPDHGPoisson and OSEMPoisson (same results).
 """
@@ -145,6 +146,12 @@ class FISTA(_Solver):
         if isinstance(self.loss, Poisson):
             return self.engine.run(x0, self.loss.b, n_iter, weights=w, gain=self.loss.gain,
                                    background=self.loss.background, **run_options)
+        import pyopencl.array as clarray
+        if not self.engine.fused and not isinstance(x0, clarray.Array):
+            # TV (or fused=False) cannot stream the coefficients: run on the GPU, NumPy in and out (x0 unchanged)
+            xd = clarray.to_device(self.op.queue, np.ascontiguousarray(x0, np.float32).reshape(self.op.coeff_shape))
+            x = self.engine.run(xd, self.loss.b, n_iter, weights=w, **run_options)
+            return x.get() if isinstance(x, clarray.Array) else x
         return self.engine.run(x0, self.loss.b, n_iter, weights=w, **run_options)
 
 

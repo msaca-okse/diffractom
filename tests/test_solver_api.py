@@ -139,3 +139,19 @@ def test_describe_and_held_out_score():
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)   # the new API never warns
         FISTA(op, Poisson(b, gain=gain, weights=w)).run(2)
+
+
+def test_fista_tv_numpy_in_and_out():
+    """FISTA + TV cannot stream the coefficients: NumPy x0 (or None) runs on the GPU and returns NumPy, the same
+    iterates as a pyopencl x0."""
+    import pyopencl.array as clarray
+    op, b, gain, w = _problem()
+    solver = lambda: FISTA(op, LeastSquares(b, weights=w), TV(0.05))
+    x_none = solver().run(5)
+    x0 = np.zeros(op.coeff_shape, np.float32)
+    x_np = solver().run(5, x0=x0)
+    x_gpu = solver().run(5, x0=clarray.zeros(op.queue, op.coeff_shape, np.float32)).get()
+    assert isinstance(x_none, np.ndarray) and isinstance(x_np, np.ndarray)
+    assert not x0.any()                                  # x0 is left unchanged
+    assert np.array_equal(x_none, x_gpu) and np.array_equal(x_np, x_gpu)
+    assert x_gpu.any()
