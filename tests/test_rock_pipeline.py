@@ -229,6 +229,26 @@ def test_orientation_refiner_sets_the_quadrature():
     np.testing.assert_allclose(op.adjoint(y), fresh.adjoint(y), rtol=1e-5, atol=1e-5)
 
 
+def test_rebuild_of_a_sparse_operator_stays_sparse():
+    """set_pf_parameters on an operator whose "auto" PF mode resolved to sparse: kernels widened until the fill
+    exceeds the dense threshold keep the sparse path (stored or generated) and compute what a sparse operator built
+    with those kernels computes (the dense path has no batch buffer there, and PFGradient needs the sparse one)."""
+    from diffractom.differentiable import set_pf_parameters
+    ctx, queue = _context()
+    narrow = np.full(30, np.radians(1.0))
+    op = _operator(ctx, queue, "auto", sparse_max_fill=0.1, sparse_max_fill_partial=0.05)
+    set_pf_parameters(op, sigma=narrow)                   # the auto decision at a low fill: sparse
+    assert op.pf_mode != "dense"
+    wide = np.full(op.K, np.radians(12.0))
+    set_pf_parameters(op, sigma=wide)                     # a fill far above 10 %: still sparse
+    assert op.pf_mode != "dense"
+    ref = _operator(ctx, queue, "generated")
+    set_pf_parameters(ref, sigma=wide)
+    rng = np.random.default_rng(8)
+    x = (rng.random(op.coeff_shape) * op.support_mask()[None]).astype(np.float32)
+    np.testing.assert_allclose(op.direct(x), ref.direct(x), rtol=1e-5, atol=1e-6)
+
+
 def test_em_scales_matches_host_update():
     """One EM step of em_scales (GPU block sums) equals the update computed on the host in float64."""
     from diffractom import em_scales
