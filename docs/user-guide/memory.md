@@ -36,7 +36,8 @@ batch is uploaded and the previous one downloaded while the current batch is com
 
 ```python
 op = SinglePhaseForwardOperator(cfg, mat, grid, max_gb=1.0, normalized=True,
-                                reserve_coefficient_arrays=0)  # no coefficient arrays on the GPU
+                                # no coefficient arrays on the GPU
+                                reserve_coefficient_arrays=0)
 x = SPDHG(op, Poisson(b), subsets=8).run(30)     # NumPy x: streamed
 ```
 

@@ -17,25 +17,34 @@ is one slice.
 
 ```python
 import numpy as np
-from diffractom import BraggEdgeTomographicOperator, FISTA, Huber, Material, OrientationSet
+from diffractom import (BraggEdgeTomographicOperator, FISTA, Huber, Material,
+                        OrientationSet)
 
-# neutron scattering sites: x, y, z, b_coh (fm), u^2 (Å^2); here fcc 316L steel
+# neutron scattering sites: x, y, z, b_coh (fm), u^2 (Å^2);
+# fcc 316L steel with an averaged b_coh
 sites = [[0, 0, 0, 9.2, 0.0083], [0.5, 0.5, 0, 9.2, 0.0083],
          [0, 0.5, 0.5, 9.2, 0.0083], [0.5, 0, 0.5, 9.2, 0.0083]]
-material = Material.from_neutron_sites(sites, a=3.596, space_group_number=225)
+material = Material.from_neutron_sites(sites, a=3.596,
+                                       space_group_number=225)
 
-grid = OrientationSet.random_fundamental_zone(40000, "cubic", np.deg2rad(1.0), seed=0)
-grid = grid.prune(3.0)                                   # about 3 degrees apart
-lam = np.linspace(1.5, 4.6, 220)                                 # wavelengths (Å)
+grid = OrientationSet.random_fundamental_zone(40000, "cubic",
+                                              np.deg2rad(1.0), seed=0)
+# about 3 degrees apart
+grid = grid.prune(3.0)
+# wavelengths (Å)
+lam = np.linspace(1.5, 4.6, 220)
 beam_angles = np.array([0, 30, 45, 60, 90, 120, 135, 150, 180])  # degrees
 
 op = BraggEdgeTomographicOperator(
-    material=material, grid=grid, beam_angles_deg=beam_angles, wavelengths_A=lam,
+    material=material, grid=grid,
+    beam_angles_deg=beam_angles, wavelengths_A=lam,
     e0=2e-3,                     # relative spread of the lattice spacings
-    My=128, Nx=128, Ny=128)      # detector pixels per row; image size in pixels
+    # detector pixels per row; image size in pixels
+    My=128, Nx=128, Ny=128)
 
 # attenuation: -ln(sample / open beam), (N_Omega, My, N_lam)
-x = FISTA(op, Huber(attenuation, 1.0)).run(200)                  # (K, Ny, Nx)
+# (K, Ny, Nx)
+x = FISTA(op, Huber(attenuation, 1.0)).run(200)
 ```
 
 The GPU builds the matrix only with the RADEN pulse-tail model. For other instruments, pass their

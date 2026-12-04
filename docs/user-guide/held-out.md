@@ -16,9 +16,12 @@ from diffractom.evaluation import block_split
 fitted = block_split(N_Omega)
 loss = Poisson(b, gain=gain, weights=weights, rows=fitted)
 x = SPDHG(op, loss, subsets=8).run(30)
-# Gauss-Newton steps on every orientation's rotation and kernel width, each followed by a refit
-ref = OrientationRefiner(op, loss)               # the fitted rows of the loss steer it
-x = ref.run(x, lambda x: SPDHG(op, loss, subsets=8).run(20, x0=x), n_steps=6)
+# Gauss-Newton steps on the rotation and kernel width of every
+# orientation, each followed by a refit
+# the fitted rows of the loss steer it
+ref = OrientationRefiner(op, loss)
+refit = lambda x: SPDHG(op, loss, subsets=8).run(20, x0=x)
+x = ref.run(x, refit, n_steps=6)
 held_out = loss(op.direct(x), rows=~fitted, per_point=True)
 ```
 

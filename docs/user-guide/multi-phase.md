@@ -8,9 +8,11 @@ the solvers then fit all phases at once on the joint coefficient vector:
 ```python
 from diffractom import SumOperator, Poisson, SPDHG
 
-op = SumOperator([op_quartz, op_feldspar])        # same data shape, same OpenCL context
+# same data shape, same OpenCL context
+op = SumOperator([op_quartz, op_feldspar])
 x = SPDHG(op, Poisson(b, gain=gain), subsets=8).run(30)
-x_quartz, x_feldspar = op.split(x)                # each phase's coefficients
+# each phase's coefficients
+x_quartz, x_feldspar = op.split(x)
 ```
 
 `em_scales` fits one scale per phase (and per window) to fixed predictions, e.g. the

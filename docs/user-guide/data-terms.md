@@ -7,9 +7,12 @@ A reconstruction is a **loss** (the data, their noise model and weights), option
 from diffractom import Poisson, SPDHG, TV
 
 loss = Poisson(b, gain=gain, weights=weights)
-solver = SPDHG(op, loss, TV(weight), subsets=8)  # weight: see "Choosing the TV weight"
-x = solver.run(30)                               # 30 epochs from x = 0; run(n, x0=x) continues
-print(solver.describe())                         # the solver, loss and step parameters
+# weight: see "Choosing the TV weight"
+solver = SPDHG(op, loss, TV(weight), subsets=8)
+# 30 epochs from x = 0; run(n, x0=x) continues
+x = solver.run(30)
+# the solver, loss and step parameters
+print(solver.describe())
 ```
 
 For measured data: the Poisson loss with the counting `gain` ({ref}`gain-and-background`), weight 0 for segments

@@ -53,17 +53,23 @@ difference of 6e-9 and a misfit of 0.003.
 ```python
 import numpy as np
 import pyopencl as cl
-from diffractom import Material, OrientationSet, Poisson, SinglePhaseForwardOperator, SPDHG
+from diffractom import (Material, OrientationSet, Poisson, SPDHG,
+                        SinglePhaseForwardOperator)
 
-print([d.name for p in cl.get_platforms() for d in p.get_devices()])     # the OpenCL devices
+# the OpenCL devices
+print([d.name for p in cl.get_platforms() for d in p.get_devices()])
 
-cfg = {"Nx": 16, "Ny": 16, "My": 17, "N_Omega": 30, "angle_range": [0, 180], "cor_offset": 0, "N_eta": 36,
-       "eta_angle_range": [0, 360], "energy": 35.0, "k_direction_0": [0, 0, 1], "p_direction_0": [1, 0, 0],
-       "detector_direction_origin": [0, -1, 0], "detector_direction_positive_90": [0, 0, -1]}
-mat = Material.from_lattice_parameters(a=4.05, crystal_system="cubic", wavelength_A=12.398 / 35.0,
-                                       hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))
+cfg = {"Nx": 16, "Ny": 16, "My": 17, "N_Omega": 30, "angle_range": [0, 180],
+       "cor_offset": 0, "N_eta": 36, "eta_angle_range": [0, 360], "energy": 35.0,
+       "k_direction_0": [0, 0, 1], "p_direction_0": [1, 0, 0],
+       "detector_direction_origin": [0, -1, 0],
+       "detector_direction_positive_90": [0, 0, -1]}
+mat = Material.from_lattice_parameters(
+    a=4.05, crystal_system="cubic", wavelength_A=12.398 / 35.0,
+    hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))
 grid = OrientationSet.random_fundamental_zone(20, "cubic", np.deg2rad(3.0), seed=0)
-op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=0.2, normalized=True)
+op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=0.2,
+                                normalized=True)
 
 # the adjoint is the transpose: <A x, y> = <x, A^T y> up to float32 rounding
 rng = np.random.default_rng(0)
@@ -71,12 +77,14 @@ x = rng.random(op.coeff_shape, dtype=np.float32) * op.support_mask()
 y = rng.random(op.data_shape, dtype=np.float32)
 lhs = np.vdot(op.direct(x).astype(np.float64), y)
 rhs = np.vdot(x.astype(np.float64), op.adjoint(y))
-print(f"adjoint test: relative difference {abs(lhs - rhs) / abs(lhs):.1e}")       # below 1e-6
+# below 1e-6
+print(f"adjoint test: relative difference {abs(lhs - rhs) / abs(lhs):.1e}")
 
 # a fit of noiseless data from x recovers its prediction
 b = op.direct(x)
 fit = SPDHG(op, Poisson(b), subsets=5).run(100)
-print(f"relative misfit after 100 epochs: {np.linalg.norm(op.direct(fit) - b) / np.linalg.norm(b):.3f}")
+misfit = np.linalg.norm(op.direct(fit) - b) / np.linalg.norm(b)
+print(f"relative misfit after 100 epochs: {misfit:.3f}")
 ```
 
 The test suite (`pytest tests`, about 160 tests, a few minutes) needs a GPU as well.

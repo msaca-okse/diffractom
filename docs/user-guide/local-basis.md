@@ -9,16 +9,23 @@ where strips are. It is the same operator as `SinglePhaseForwardOperator` on coe
 support (bitwise, with one patch per orientation).
 
 ```python
-from diffractom import LocalSupport, LocalSinglePhaseForwardOperator, Poisson, SPDHG
+from diffractom import (LocalSinglePhaseForwardOperator, LocalSupport,
+                        Poisson, SPDHG)
 
-# cand_iy, cand_ix: voxel of every pbp candidate on the TT grid (row, column);
-# cand_U: its orientation matrix (crystal -> sample), (N, 3, 3); basis: the grid's (K, 3, 3)
-support = LocalSupport.from_candidates(basis, cand_iy, cand_ix, cand_U, "cubic", (Ny, Nx),
+# cand_iy, cand_ix: voxel (row, column) of every candidate from
+# point-by-point indexing; cand_U: its orientation matrix
+# (crystal -> sample), (N, 3, 3); basis: the grid's (K, 3, 3)
+support = LocalSupport.from_candidates(basis, cand_iy, cand_ix, cand_U,
+                                       "cubic", (Ny, Nx),
                                        tol_deg=1.0, dilate=2)
-op = LocalSinglePhaseForwardOperator(cfg, mat, grid, max_gb=2.0, support=support, normalized=True)
-x = SPDHG(op, Poisson(b, gain=gain), subsets=8).run(30)   # flat: only the allowed coefficients
-coeffs = op.to_dense(x)                           # (K, Ny, Nx), zero outside the support
-k, iy, ix, value = op.to_coo(x)                   # the same without the dense array
+op = LocalSinglePhaseForwardOperator(cfg, mat, grid, max_gb=2.0,
+                                     support=support, normalized=True)
+# flat: only the allowed coefficients
+x = SPDHG(op, Poisson(b, gain=gain), subsets=8).run(30)
+# (K, Ny, Nx), zero outside the support
+coeffs = op.to_dense(x)
+# the same without the dense array
+k, iy, ix, value = op.to_coo(x)
 ```
 
 On the simulated aluminum samples (99 × 99 voxels; the best 2 pbp candidates per voxel, 1 degree, grown by 2

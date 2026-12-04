@@ -19,8 +19,10 @@ orientations, the basis. Its choice sets the resolution in orientation space, th
 import numpy as np
 from diffractom import OrientationSet
 
-# uniform: random orientations in the fundamental zone, thinned to about 15 000 nodes 3 degrees apart
-grid = OrientationSet.random_fundamental_zone(50000, "cubic", np.deg2rad(2.0), seed=0)
+# uniform: random orientations in the fundamental zone,
+# thinned to about 15 000 orientations 3 degrees apart
+grid = OrientationSet.random_fundamental_zone(50000, "cubic",
+                                              np.deg2rad(2.0), seed=0)
 grid = grid.prune(3.0, target=15000)
 
 # from indexing: (N, 3, 3) orientation matrices, crystal -> sample
@@ -50,15 +52,18 @@ the finest level above `rel` times the maximum, thinned to `min_distance_deg`, a
 tomography:
 
 ```python
-from diffractom import OrientationSet, Poisson, SinglePhaseForwardOperator, SPDHG
+from diffractom import (OrientationSet, Poisson, SPDHG,
+                        SinglePhaseForwardOperator)
 from diffractom.odf_basis import basis_from_odf, reconstruct_odf
 
-odf_levels = reconstruct_odf(cfg, mat, b, weights=weights, spacing_deg=4.0, levels=3, sigma_factor=0.6,
-                             niter_first=50, niter_between=50, niter=60, keep_mass=0.99)
-basis = basis_from_odf(odf_levels[-1], mat, rel=0.03, min_distance_deg=0.4)     # rotation matrices (K, 3, 3)
+odf_levels = reconstruct_odf(cfg, mat, b, weights=weights, spacing_deg=4.0,
+                             levels=3, sigma_factor=0.6, niter_first=50,
+                             niter_between=50, niter=60, keep_mass=0.99)
+# rotation matrices (K, 3, 3)
+basis = basis_from_odf(odf_levels[-1], mat, rel=0.03, min_distance_deg=0.4)
 grid = OrientationSet.from_matrices(basis, np.deg2rad(0.6))
-op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=4.0, normalized=True,
-                                reserve_coefficient_arrays=0)
+op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=4.0,
+                                normalized=True, reserve_coefficient_arrays=0)
 x = SPDHG(op, Poisson(b, gain=gain, weights=weights), subsets=8).run(30)
 ```
 

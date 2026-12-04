@@ -43,12 +43,14 @@ import numpy as np
 from diffractom import Poisson, SPDHG, TV
 from diffractom.evaluation import block_split
 
-def total_variation(x):       # isotropic, forward differences, summed over orientations
+# isotropic TV with forward differences, summed over orientations
+def total_variation(x):
     dy = np.diff(x, axis=1, append=x[:, -1:, :])
     dx = np.diff(x, axis=2, append=x[:, :, -1:])
     return float(np.sum(np.hypot(dx, dy)))
 
-fitted = block_split(N_Omega)               # every fifth block of 5 rotation steps held out
+# hold out every fifth block of 5 rotation steps
+fitted = block_split(N_Omega)
 loss = Poisson(b, gain=gain, rows=fitted)
 x0 = SPDHG(op, loss, subsets=8).run(100)    # unregularized fit
 D, tv = loss(op.direct(x0)), total_variation(x0)

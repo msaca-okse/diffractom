@@ -10,21 +10,27 @@ gives the size of z that structure without an orientation reaches.
 
 ```python
 import pyopencl.array as cl_array
-from diffractom.orientation_search import (poisson_score_inputs, scramble_eta, score_candidates,
-                                           select_candidates, refine_candidates, candidate_support)
+from diffractom.orientation_search import (
+    candidate_support, poisson_score_inputs, refine_candidates, scramble_eta,
+    score_candidates, select_candidates)
 
 e, d = poisson_score_inputs(b, mu, gain, weights)
 e0, d0 = scramble_eta(e, N_eta, N_rings), scramble_eta(d, N_eta, N_rings)
-make_op = lambda R: SinglePhaseForwardOperator(cfg_coarse, material, OrientationSet(R, sigma),
-                                               max_gb, pf_mode="generated", ctx=ctx, queue=queue)
+make_op = lambda R: SinglePhaseForwardOperator(
+    cfg_coarse, material, OrientationSet(R, sigma), max_gb,
+    pf_mode="generated", ctx=ctx, queue=queue)
 dev = [cl_array.to_device(queue, a) for a in (e, d, e0, d0)]
 fitted = (np.arange(N_Omega) // 5) % 5 != 2
-real, null = score_candidates(make_op, grid_rotations, [(dev[0], dev[1]), (dev[2], dev[3])],
+real, null = score_candidates(make_op, grid_rotations,
+                              [(dev[0], dev[1]), (dev[2], dev[3])],
                               [fitted, ~fitted], pixels)
-found = select_candidates(real, null, grid_rotations, pixels, (Ny_coarse, Nx_coarse), symmetry,
+found = select_candidates(real, null, grid_rotations, pixels,
+                          (Ny_coarse, Nx_coarse), symmetry,
                           ratio=1.5, min_tiles=1)
-found = refine_candidates(make_local_operator, found, e, d, fitted, tile_size, (Ny, Nx))
-k, iy, ix = candidate_support(found, tile_size, (Ny, Nx), dilate=4)     # voxels for a LocalSupport
+found = refine_candidates(make_local_operator, found, e, d, fitted,
+                          tile_size, (Ny, Nx))
+# voxels for a LocalSupport
+k, iy, ix = candidate_support(found, tile_size, (Ny, Nx), dilate=4)
 ```
 
 The joint fit drops added orientations that do not help, so a liberal selection (`ratio=1.5, min_tiles=1`) with the joint

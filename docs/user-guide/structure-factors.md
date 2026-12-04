@@ -11,10 +11,14 @@ ring-normalized operator:
 from diffractom import IntensityModel
 from diffractom.crystallography import ring_scale_factors
 
-mat = Material.from_cif("aluminum.cif", wavelength_A=wavelength, hkl_list=hkl_list)
-mat.set_displacement(B=0.85)   # only if the CIF has no displacement parameters
-model = IntensityModel(data="q_bin_mean")   # pyFAI integrate2d means in q bins, summed per ring
-b = (data * ring_scale_factors(mat, wavelength, model)).reshape(N_Omega, My, N_eta * N_rings)
+mat = Material.from_cif("aluminum.cif", wavelength_A=wavelength,
+                        hkl_list=hkl_list)
+# only if the CIF has no displacement parameters
+mat.set_displacement(B=0.85)
+# pyFAI integrate2d means in q bins, summed per ring
+model = IntensityModel(data="q_bin_mean")
+b = data * ring_scale_factors(mat, wavelength, model)
+b = b.reshape(N_Omega, My, N_eta * N_rings)
 ```
 
 `normalized=False, intensity_model=model` instead multiplies every ring by its predicted intensity, so
