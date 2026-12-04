@@ -22,6 +22,9 @@ Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3
   `gain`, `background`, `fit_rows` still work); `sigma_min_deg="auto"` (new default, was 0.05): a quarter of the
   smaller bin width, with the operator's quadrature rule raised to it when needed
   (`differentiable.set_quadrature`).
+- An automatic sparse-PF memory budget (`sparse_max_gb=None`) is measured again at every rebuild of the PF matrix
+  (`differentiable.set_pf_parameters`, the refiner's steps): kernels that widen no longer run the GPU out of memory;
+  fewer batches are stored instead.
 
 ### OpenCL context
 - Operators built without `ctx`/`queue` share one context and queue per process (`utils.context.default_context`).

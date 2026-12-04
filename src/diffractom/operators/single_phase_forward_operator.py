@@ -369,6 +369,9 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         self.sparse_batches = None
         self.pf_gen = None  # generator (batches not stored, or stored without the forward CSR)
         self.pf_storage = None
+        # an automatic budget is measured again at every rebuild (differentiable.set_pf_parameters): wider kernels
+        # make the matrix larger while solvers and refiners hold more of the device memory than at construction
+        self._pf_budget_auto = sparse_max_gb is None
         if sparse_max_gb is None:
             sparse_max_gb = self.default_sparse_budget_gb()
         # how the PF matrix was set up (differentiable.set_pf_parameters rebuilds it the same way)

@@ -98,7 +98,8 @@ def set_geometry(op, eta_offset=None, axis_tilt=None, two_theta=None, cor=None, 
 
 
 def _rebuild(op, pf_changed, geo_changed):
-    """Rebuild what depends on the PF parameters: poles and widths, probed directions, the sparse PF matrix."""
+    """Rebuild what depends on the PF parameters: poles and widths, probed directions, the sparse PF matrix (with an
+    automatic memory budget measured again)."""
     if pf_changed:
         op.transfer_pole_axes_to_gpu()             # poles, 1 / sigma^2, normalisation
     if geo_changed:
@@ -122,6 +123,9 @@ def _rebuild(op, pf_changed, geo_changed):
         op.pf_gen = None
     op._pf_cached = False
     if op._pf_build["mode"] != "dense":
+        if getattr(op, "_pf_budget_auto", False):    # the free memory now (the old matrix released above)
+            op.queue.finish()
+            op._pf_build["max_gb"] = op.default_sparse_budget_gb()
         op.build_sparse_pf(**op._pf_build)
     if getattr(op, "coefficient_layout", "dense") == "local":
         op._setup_local()                       # the batches may have changed with the fill: strips, tiles
