@@ -17,7 +17,7 @@ fitted = block_split(N_Omega)
 loss = Poisson(b, gain=gain, weights=weights, rows=fitted)
 x = SPDHG(op, loss, subsets=8).run(30)
 # Gauss-Newton steps on every orientation's rotation and kernel width, each followed by a refit
-ref = OrientationRefiner(op, b, gain=gain, weights=weights, fit_rows=fitted, max_rot_deg=0.2, sigma_min_deg=0.1)
+ref = OrientationRefiner(op, loss)               # the fitted rows of the loss steer it
 x = ref.run(x, lambda x: SPDHG(op, loss, subsets=8).run(20, x0=x), n_steps=6)
 held_out = loss(op.direct(x), rows=~fitted, per_point=True)
 ```

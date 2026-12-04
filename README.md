@@ -227,7 +227,7 @@ disables it, and an `(Ny, Nx)` boolean array gives a custom support.
 | solver | loss | regularizers | step parameters |
 |---|---|---|---|
 | `SPDHG(op, loss, reg, subsets=M)` (recommended) | Poisson | L1, TV, TreeTV | `rho="auto"` |
-| `PDHG(op, loss, reg)` | Poisson | L1 | `rho="auto"` |
+| `PDHG(op, loss, reg)` | Poisson, LeastSquares | L1 | `rho="auto"` |
 | `FISTA(op, loss, reg)` | LeastSquares, Huber | L1, TV | `L="auto"` (power iteration) |
 | `FISTA(op, loss, reg)` | Poisson | L1 | none (backtracking) |
 | `OSEM(op, loss, reg, subsets=M)` | Poisson | L1 | none |

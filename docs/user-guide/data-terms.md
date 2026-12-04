@@ -15,7 +15,7 @@ print(solver.describe())                         # what ran, with which step par
 | solver | loss | regularizers | step parameters |
 |---|---|---|---|
 | `SPDHG(op, loss, reg, subsets=M)` (recommended) | Poisson | L1, TV, TreeTV | `rho="auto"` |
-| `PDHG(op, loss, reg)` | Poisson | L1 | `rho="auto"` |
+| `PDHG(op, loss, reg)` | Poisson, LeastSquares | L1 | `rho="auto"` |
 | `FISTA(op, loss, reg)` | LeastSquares, Huber | L1, TV | `L="auto"` (power iteration) |
 | `FISTA(op, loss, reg)` | Poisson | L1 | none (backtracking) |
 | `OSEM(op, loss, reg, subsets=M)` | Poisson | L1 | none |
@@ -59,7 +59,9 @@ Four solvers minimize it:
   the stochastic iteration; a weight of 1-3 % of the loss at an unregularized fit (`weight = c * D / TV`) left
   11-36 such voxels after 100 epochs and predicted held-out angles slightly better. `TreeTV` couples the images of
   neighboring orientations too (hierarchical TV on the local basis).
-- `PDHG`: the deterministic Chambolle-Pock method (diagonally preconditioned, no line search).
+- `PDHG`: the deterministic Chambolle-Pock method (diagonally preconditioned, no line search). With
+  `LeastSquares` its dual step is in closed form and it needs no Lipschitz constant; on the Al1050 bulk ODF it
+  reached a 5 % lower objective than `FISTA` after the same 50 iterations, in the same time.
 - `FISTA` with the Poisson loss: FISTA in a diagonal (separable quadratic surrogate) metric with backtracking,
   because the likelihood has no global Lipschitz constant.
 - `OSEM(op, loss, subsets=M)`: expectation maximization over ordered subsets of the angles (`subsets=None` is
