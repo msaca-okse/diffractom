@@ -47,8 +47,8 @@ def test_solver_weights_mask_held_out_rows():
 def test_unsupported_combinations_raise():
     b, _, _ = _data()
     op = object()
-    with pytest.raises(NotImplementedError, match="PDHG with a LeastSquares loss"):
-        PDHG(op, LeastSquares(b))
+    with pytest.raises(NotImplementedError, match="PDHG with a Huber loss"):
+        PDHG(op, Huber(b, 1.0))
     with pytest.raises(NotImplementedError, match="SPDHG with a Huber loss"):
         SPDHG(op, Huber(b, 1.0))
     with pytest.raises(NotImplementedError, match="does not support TV"):
@@ -155,3 +155,16 @@ def test_fista_tv_numpy_in_and_out():
     assert not x0.any()                                  # x0 is left unchanged
     assert np.array_equal(x_none, x_gpu) and np.array_equal(x_np, x_gpu)
     assert x_gpu.any()
+
+
+def test_pdhg_least_squares_reaches_the_fista_minimum():
+    """PDHG with the least-squares loss (dual step in closed form, automatic rho) converges to the minimum FISTA finds."""
+    op, b, gain, w = _problem()
+    loss = LeastSquares(b, weights=w)
+    x_f = FISTA(op, loss).run(1500)
+    solver = PDHG(op, loss)
+    x_p = solver.run(1500)
+    f_f, f_p = loss(op.direct(x_f)), loss(op.direct(x_p))
+    assert "PDHG: LeastSquares loss" in solver.describe()
+    assert abs(f_p - f_f) <= 1e-3 * f_f, (f_p, f_f)
+    assert np.isclose(solver.iter_stats[-1]["f"], f_p, rtol=1e-3)   # the reported objective is the least-squares value
