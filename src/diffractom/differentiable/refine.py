@@ -30,27 +30,63 @@ from ..optimization.poisson_term import PoissonTerm
 from ..utils.arrays import as_host
 
 
+def quadrature_sigma_min(op):
+    """The smallest kernel width (radians) that op's quadrature rule integrates within op.quadrature_tol (the bound
+    of operators/quadrature.py, with the cut): narrower kernels need an operator built with a finer rule."""
+    from ..operators.quadrature import cut_share
+    rule = op.quadrature
+    d_omega = (float(op.angle_range[1]) - float(op.angle_range[0])) / op.N_Omega
+    d_eta = (float(op.eta_angle_range[1]) - float(op.eta_angle_range[0])) / op.N_eta
+    share = cut_share(getattr(op, "pf_cutoff_sigma", None))
+    tol = float(getattr(op, "quadrature_tol", 0.05))
+    lo, hi = np.radians(1e-3), np.radians(30.0)
+    if rule.bound(d_omega, d_eta, hi) + share > tol:
+        return hi
+    for _ in range(60):                     # the bound falls as sigma grows: bisection on log sigma
+        mid = np.sqrt(lo * hi)
+        lo, hi = (lo, mid) if rule.bound(d_omega, d_eta, mid) + share <= tol else (mid, hi)
+    return hi
+
+
 class OrientationRefiner:
     """Gauss-Newton steps on the orientations and widths of op's basis (module docstring)."""
 
-    def __init__(self, op, b, weights=None, gain=None, background=None, fit_rows=None, eps_counts=1e-3,
-                 max_rot_deg=0.2, max_dsigma=0.3, sigma_min_deg=0.05, sigma_max_deg=5.0, damping=1e-3,
+    def __init__(self, op, loss, weights=None, gain=None, background=None, fit_rows=None, eps_counts=1e-3,
+                 max_rot_deg=0.2, max_dsigma=0.3, sigma_min_deg="auto", sigma_max_deg=5.0, damping=1e-3,
                  alphas=(1.0, 0.5, 0.25, 0.1), refine_sigma=True, curv_floor_counts=0.25):
-        """b, weights, gain, background: as in the Poisson solvers; fit_rows: bool (N_Omega,) or indices of the
-        fitted angles (None: all; the held-out angles must not steer the refinement). refine_sigma: False keeps the
-        widths and steps the rotations only."""
+        """loss: the Poisson loss of the fit (its data, gain, weights, background and fitted rows; the held-out
+        rows must not steer the refinement), or the data b, with weights, gain, background as in the Poisson
+        solvers and fit_rows (bool (N_Omega,) or indices of the fitted angles; None: all).
+        sigma_min_deg: "auto" (default) is the smallest width the operator's quadrature rule integrates within its
+        tolerance (quadrature_sigma_min; build the operator with quadrature=choose_rule(..., sigma) for narrower
+        kernels). refine_sigma: False keeps the widths and steps the rotations only."""
+        from ..optimization.losses import Poisson
+        if isinstance(loss, Poisson):
+            if any(v is not None for v in (weights, gain, background, fit_rows)):
+                raise ValueError("give either a Poisson loss, or the data with weights, gain, background, fit_rows")
+            b, weights, gain, background = loss.b, loss.weights, loss.gain, loss.background
+            fit_rows, eps_counts = loss.rows, loss.eps_counts
+        else:
+            b = loss
         self.op = op
         self.q = op.queue
         self.pt = PoissonTerm(self.q, op.data_shape, b, weights, gain, background, fit_rows, eps_counts)
         self.grad = PFGradient(op, hessian=True)
         self.max_rot = np.radians(float(max_rot_deg))
         self.max_dsigma = float(max_dsigma)
-        self.sig_lo, self.sig_hi = np.radians(float(sigma_min_deg)), np.radians(float(sigma_max_deg))
+        self.sig_lo = quadrature_sigma_min(op) if isinstance(sigma_min_deg, str) and sigma_min_deg == "auto" \
+            else np.radians(float(sigma_min_deg))
+        self.sig_hi = np.radians(float(sigma_max_deg))
+        self.sigma_min_deg = float(np.degrees(self.sig_lo))
         self.damping = float(damping)
         self.alphas = tuple(float(a) for a in alphas)
         self.refine_sigma = bool(refine_sigma)
         self.curv_floor = float(curv_floor_counts)
         self.pred = clarray.empty(self.q, tuple(op.data_shape), np.float32)
+        # df/dpred and the curvature, allocated once (data-sized: a new pair every step fragments the GPU memory
+        # while the sparse PF matrix grows with the widths)
+        self._r = clarray.empty(self.q, tuple(op.data_shape), np.float32)
+        self._c = clarray.empty(self.q, tuple(op.data_shape), np.float32)
         self.history = []
 
     def _dev(self, x):
@@ -70,8 +106,7 @@ class OrientationRefiner:
         xd, _ = self._dev(x)
         self.op.direct_cl(xd, self.pred)
         f0 = self.pt.deviance(self.pred)
-        r = clarray.empty(self.q, self.pred.shape, np.float32)
-        c = clarray.empty(self.q, self.pred.shape, np.float32)
+        r, c = self._r, self._c
         self.pt.grad_curv(self.pred, r, c, self.curv_floor)
         g = self.grad(xd, r, groups=("rot", "sigma"), curv=c)
         grad = np.concatenate([g["rot"], g["sigma"][:, None]], axis=1).astype(np.float64)

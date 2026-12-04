@@ -179,6 +179,36 @@ def test_orientation_refiner_recovers_orientations():
     assert np.median(m1[used]) < 0.5 * np.median(m0[used])
 
 
+def test_orientation_refiner_takes_the_loss():
+    """OrientationRefiner(op, Poisson loss) steps exactly as with the data, gain, weights and fitted rows given one by
+    one; sigma_min_deg "auto" is the smallest width the operator's quadrature integrates within its tolerance."""
+    from diffractom import Poisson
+    from diffractom.differentiable import OrientationRefiner, set_pf_parameters
+    from diffractom.differentiable.refine import quadrature_sigma_min
+    from diffractom.operators.quadrature import cut_share
+    ctx, queue = _context()
+    op = _operator(ctx, queue, "sparse")
+    rng = np.random.default_rng(5)
+    x_true, b = _data(op, rng, density=0.15, gain=0.01)
+    rows = np.arange(op.data_shape[0]) % 3 != 0
+    U0, s0 = np.asarray(op.grid_rot_cpu).copy(), np.asarray(op.sigma_cpu).copy()
+    steps = []
+    for make in (lambda: OrientationRefiner(op, Poisson(b, gain=0.01, rows=rows), sigma_min_deg=0.5),
+                 lambda: OrientationRefiner(op, b, gain=0.01, fit_rows=rows, sigma_min_deg=0.5)):
+        set_pf_parameters(op, rotations=U0, sigma=s0)
+        info = make().step(x_true)
+        steps.append((info["f0"], info["f"], np.asarray(op.grid_rot_cpu).copy()))
+    assert steps[0][0] == steps[1][0] and steps[0][1] == steps[1][1] and np.array_equal(steps[0][2], steps[1][2])
+    with pytest.raises(ValueError):
+        OrientationRefiner(op, Poisson(b), gain=0.01)
+    ref = OrientationRefiner(op, Poisson(b, gain=0.01))
+    s = np.radians(ref.sigma_min_deg)
+    d_om = (op.angle_range[1] - op.angle_range[0]) / op.N_Omega
+    d_eta = (op.eta_angle_range[1] - op.eta_angle_range[0]) / op.N_eta
+    bound = lambda sig: op.quadrature.bound(d_om, d_eta, sig) + cut_share(op.pf_cutoff_sigma)
+    assert s == quadrature_sigma_min(op) and bound(s) <= op.quadrature_tol < bound(0.99 * s)
+
+
 def test_em_scales_matches_host_update():
     """One EM step of em_scales (GPU block sums) equals the update computed on the host in float64."""
     from diffractom import em_scales
