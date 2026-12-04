@@ -161,7 +161,8 @@ The following runs on the example data from the repository root:
 ```python
 import h5py
 import numpy as np
-from diffractom import Material, OrientationSet, SinglePhaseForwardOperator, Poisson, SPDHG
+from diffractom import (Material, OrientationSet, Poisson, SPDHG,
+                        SinglePhaseForwardOperator)
 
 with h5py.File("examples/simulated/example_data.h5", "r") as f:
     data = f["data_array"][...].squeeze()     # (N_Omega, My, N_eta, N_rings)
@@ -172,48 +173,40 @@ N_Omega, My, N_eta, N_rings = data.shape
 
 # Scan geometry; directions in the sample frame at rotation angle 0
 cfg = {
-    "Nx": 99, "Ny": 99,                 # reconstruction grid (pixel size = translation step)
-    "My": My,                           # translations
-    "N_Omega": N_Omega,                 # rotation steps, the midpoints of equal steps over angle_range
-    "angle_range": [0, 180],            # deg
-    "cor_offset": 0,                    # centre-of-rotation offset (translation steps)
-    "N_eta": N_eta,                     # azimuthal bins, the midpoints of equal bins over eta_angle_range
-    "eta_angle_range": [0, 360],        # deg
-    "energy": 12.398 / wavelength,      # keV
-    "k_direction_0": [0, 0, 1],         # rotation axis
-    "p_direction_0": [1, 0, 0],         # beam
-    "detector_direction_origin": [0, -1, 0],       # eta = 0 on the detector
-    "detector_direction_positive_90": [0, 0, -1],  # eta = 90 deg on the detector
+    "Nx": 99, "Ny": 99,                # reconstruction grid, pixel = translation step
+    "My": My,                          # translation steps
+    "N_Omega": N_Omega,                # rotation steps over angle_range
+    "angle_range": [0, 180],           # degrees
+    "cor_offset": 0,                   # center of rotation (translation steps)
+    "N_eta": N_eta,                    # azimuthal bins over eta_angle_range
+    "eta_angle_range": [0, 360],       # degrees
+    "energy": 12.398 / wavelength,     # keV
+    "k_direction_0": [0, 0, 1],        # rotation axis
+    "p_direction_0": [1, 0, 0],        # beam
+    "detector_direction_origin": [0, -1, 0],       # eta = 0
+    "detector_direction_positive_90": [0, 0, -1],  # eta = 90 degrees
 }
 
-# Material: lattice, wavelength and the diffraction rings in the data
 mat = Material.from_lattice_parameters(
     lattice_matrix=lattice, crystal_system="cubic",
     wavelength_A=wavelength, hkl_list=hkl_list,
 )
 
-# Orientations: Gaussian kernels of width sigma (radians) at 543 orientations close to those of
-# the sample's grains (the kind of basis indexing gives; without prior knowledge see "Orientation bases")
-grid = OrientationSet.from_matrices(np.load("examples/simulated/apriori_grid.npy"), np.deg2rad(0.5))
+# 543 orientations close to the grains of the sample, as indexing would give,
+# each a Gaussian kernel 0.5 degrees wide
+grid = OrientationSet.from_matrices(np.load("examples/simulated/apriori_grid.npy"),
+                                    np.deg2rad(0.5))
 
-# Forward operator; reserve_coefficient_arrays=0: the coefficients stay in host memory
-op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=0.5, normalized=True,
-                                reserve_coefficient_arrays=0)
+op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=0.5,
+                                normalized=True, reserve_coefficient_arrays=0)
 
-# NumPy arrays in and out: data (N_Omega, My, N_eta * N_rings), coefficients (K, Ny, Nx),
-# coefficients[k] being the image of orientation k
 b = data.reshape(N_Omega, My, N_eta * N_rings)
+loss = Poisson(b)        # measured data also need gain=, see "Losses and solvers"
 
-# The loss: the Poisson likelihood of the data. For measured data pass the counting gain (data units
-# per detected photon, see "Losses, regularizers and solvers"); these simulated data need none.
-loss = Poisson(b)
-
-# Stochastic primal-dual iterations over 8 subsets of the rotation angles, 30 epochs from x = 0; the
-# coefficients stay in host memory and are streamed through the GPU
-solver = SPDHG(op, loss, subsets=8)
-x = solver.run(30, verbose=1, diagnostics_interval=10)
-print(solver.describe())   # what ran, with which step parameters
-prediction = op.direct(x)  # (N_Omega, My, N_eta * N_rings)
+solver = SPDHG(op, loss, subsets=8)  # 8 subsets of the rotation angles
+x = solver.run(30, verbose=1, diagnostics_interval=10)   # (K, Ny, Nx)
+print(solver.describe())
+prediction = op.direct(x)            # (N_Omega, My, N_eta * N_rings)
 ```
 <!-- basic-usage:end -->
 

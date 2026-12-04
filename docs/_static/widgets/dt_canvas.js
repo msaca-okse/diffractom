@@ -3,19 +3,19 @@
   "use strict";
   const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
   const hex = (h) => { h = h.replace("#", ""); return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)]; };
-  const FONT = '"Fira Sans", "Segoe UI", Helvetica, Arial, sans-serif';
-  const MONO = '"Fira Code", ui-monospace, Menlo, Consolas, monospace';
+  const FONT = "-apple-system, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif";
+  const MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
 
   function isDark() { return document.documentElement.dataset.theme === "dark"; }
   function colors() {
     const dark = isDark();
-    return { fg: css("--dt-fg"), muted: css("--dt-muted"), line: css("--dt-line"), surface: css("--dt-surface"),
-      bg: css("--dt-bg"), accent: css("--dt-accent"), brand: css("--dt-brand"), soft: css("--dt-accent-soft"),
+    return { fg: css("--pst-color-text-base"), muted: css("--pst-color-text-muted"), line: css("--pst-color-border"), surface: css("--pst-color-background"),
+      bg: css("--pst-color-background"), accent: css("--pst-color-primary"), brand: css("--pst-color-secondary"), soft: css("--pst-color-primary-bg"),
       c1: dark ? "#2f97dc" : "#1663c4", c2: dark ? "#c98414" : "#b35a00", c3: dark ? "#b457c9" : "#8c2981", c4: dark ? "#17a087" : "#00876c" };
   }
   /* magma-like scale; 0 fades into the page's surface */
   function lut() {
-    const stops = isDark() ? ["#111a2b", "#3b0f70", "#8c2981", "#de4968", "#fe9f6d", "#fcfdbf"]
+    const stops = isDark() ? ["#14181e", "#3b0f70", "#8c2981", "#de4968", "#fe9f6d", "#fcfdbf"]
       : ["#ffffff", "#fcd9b6", "#f8765c", "#b73779", "#51127c", "#120a2e"];
     const s = stops.map(hex), t = new Uint8ClampedArray(256 * 3);
     for (let i = 0; i < 256; i++) {
@@ -83,7 +83,7 @@
     if (window.ResizeObserver) { let w = 0; new ResizeObserver(() => { if (el.clientWidth !== w) { w = el.clientWidth; cb(); } }).observe(el); }
     if (document.fonts && document.fonts.load) {
       /* the fonts of the canvas text are requested explicitly: nothing in the DOM may have asked for these weights yet */
-      Promise.all(['12px "Fira Sans"', 'italic 12px "Fira Sans"', '500 12px "Fira Sans"', '12px "Fira Code"'].map((f) => document.fonts.load(f, "ηωabc")))
+      Promise.all([].map((f) => document.fonts.load(f, "ηωabc")))
         .then(cb, cb);
     }
   }

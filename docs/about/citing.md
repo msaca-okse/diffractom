@@ -1,4 +1,4 @@
-# Citing and licence
+# Citing and license
 
 If you use diffractom, please cite the software. The concept DOI always resolves to the latest version; cite the
 version DOI of the release you used.
@@ -14,8 +14,7 @@ The repository's [CITATION.cff](https://github.com/msaca-okse/diffractom/blob/ma
 metadata (GitHub's "Cite this repository" reads it).
 
 diffractom is released under the Apache License 2.0
-([LICENSE](https://github.com/msaca-okse/diffractom/blob/main/LICENSE)). The documentation uses the Fira Sans and
-Fira Code typefaces (SIL Open Font License 1.1).
+([LICENSE](https://github.com/msaca-okse/diffractom/blob/main/LICENSE)).
 
 ## Changes between versions
 

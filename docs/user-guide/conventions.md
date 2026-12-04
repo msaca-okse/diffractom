@@ -4,17 +4,20 @@
 <div class="dt-widget" data-widget="scan-explorer" data-mode="full"></div>
 ```
 
-The figure uses the geometry of {doc}`../getting-started/first-reconstruction`: the rotation axis `k_direction_0` along z and the beam `p_direction_0` along x. Pick a voxel and
-change `angle_range`, `cor_offset` or the detector directions: the printed `cfg` and the two formulas change with them. They are the formulas the operators evaluate; both were
-checked against the forward operator on a single voxel.
+The figure uses the geometry of {doc}`../getting-started/first-reconstruction`: rotation axis `k_direction_0`
+along z, beam `p_direction_0` along x. Pick a voxel and change `angle_range`, `cor_offset` or the detector
+directions; the printed `cfg` and the two formulas follow. The operators evaluate the same formulas (checked on a
+single voxel against the forward operator).
 
-Terms: k numbers the orientations of the basis, and x[k] is the coefficient image of orientation k (one value per voxel). A *segment* is one
-azimuth bin η of one ring; the data array is indexed (rotation step, translation, segment). θ is half the scattering angle of the ring, and v is
-the direction in the sample, a plane normal, that the detector measures at (ω, η): a crystal diffracts there when one of its plane normals lies along v.
+- k numbers the orientations of the basis; x[k] is the coefficient image of orientation k.
+- A *segment* is one azimuthal bin η of one ring; the data are indexed by (rotation step, translation, segment).
+- θ is half the scattering angle of the ring, and v is the plane normal, in the sample frame, that the detector
+  measures at (ω, η). A crystal diffracts there when one of its plane normals lies along v.
 
-The formula for the translation index is all that links the pixels of the image to the scan. The figure assumes that a larger translation index moves the sample towards +y in the lab
-frame; then the sample axes are x = −(ix − c) and y = iy − c, with c = (Nx − 1)/2. If your translation motor runs the other way, the reconstructed image comes out turned by 180° about the
-rotation axis.
+The formula for the translation index links the image pixels to the scan. It assumes that a larger translation
+index moves the sample towards +y in the lab frame; then the sample axes are x = −(ix − c) and y = iy − c, with
+c = (Nx − 1)/2. If your translation motor runs the other way, the reconstruction comes out turned by 180° about
+the rotation axis.
 
 ## Directions and angles
 
@@ -28,8 +31,8 @@ All directions are given in the sample frame at rotation angle 0:
 | `detector_direction_positive_90` | direction of η = 90° on the detector |
 
 `angle_range` gives the rotation range of the scan in degrees. The rotation steps are `N_Omega` equal bins over
-it: the pole-figure part integrates over each bin and the projection is taken at the bin centre. A decreasing range
-describes the opposite rotation sense. `cor_offset` is the distance of the rotation axis from the centre of the
+it: the pole-figure part integrates over each bin and the projection is taken at the bin center. A decreasing range
+describes the opposite rotation sense. `cor_offset` is the distance of the rotation axis from the center of the
 translation range, in translation steps. The azimuthal bins are `N_eta` equal bins over `eta_angle_range`
 (default [0, 360] degrees).
 

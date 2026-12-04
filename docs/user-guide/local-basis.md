@@ -21,7 +21,7 @@ coeffs = op.to_dense(x)                           # (K, Ny, Nx), zero outside th
 k, iy, ix, value = op.to_coo(x)                   # the same without the dense array
 ```
 
-On the simulated aluminium samples (99 × 99 voxels; the best 2 pbp candidates per voxel, 1 degree, grown by 2
+On the simulated aluminum samples (99 × 99 voxels; the best 2 pbp candidates per voxel, 1 degree, grown by 2
 voxels) it gives the maps of the global basis with 2-5 % of its coefficients; without growing, voxels at grain
 boundaries lose their orientation. The restricted problem also allows a 4-7× larger FISTA step. On synthetic grain
 maps (A40, 360 × 360 × 14 rings, 4 orientations per grain) a FISTA iteration was 4-13× faster than with the global
@@ -41,9 +41,7 @@ by 2 voxels ({doc}`../tutorials/examples/local_basis/local_basis`).
 :width: 1280
 :height: 640
 
-A synthetic grain map. With a local basis, one orientation's coefficients are stored only in a rectangle around its voxels (the patch); the voxels of the
-grain grown by 2 are free, the rest of the patch is held at zero. The rays that cross the patch (blue band) are the strip of translations that is projected
-and stored: 46 bins wide at every angle (the widest it needs; where the strip runs past the detector edge, only bins on the detector exist). Here the patch
-is 12 % of the image and the strip 40 % of the 115 translations, which span the image's diagonal. The projection S is what the pole-figure factor then
-multiplies, which selects the rotation angles where this orientation actually diffracts.
+With a local basis, the coefficients of one orientation are stored only in a rectangle (the patch) around the
+voxels where it can occur. As the sample turns, the patch projects onto a strip of the detector (blue band), and
+only that strip is computed and stored: here 46 of 115 translations.
 :::

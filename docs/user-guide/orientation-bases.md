@@ -1,6 +1,6 @@
 # Orientation bases
 
-The orientation distribution of every voxel is a non-negative sum of Gaussian kernels centred on a set of
+The orientation distribution of every voxel is a non-negative sum of Gaussian kernels centered on a set of
 orientations, the basis. Its choice sets the resolution in orientation space, the number of unknowns
 (K × Ny × Nx) and the cost of every iteration.
 
@@ -30,15 +30,14 @@ grid = OrientationSet.from_matrices(R_mats, np.deg2rad(0.5))
 :::{media}
 :light: odf_levels_light.webp
 :dark: odf_levels_dark.webp
-:alt: Five square panels: points in a slice of orientation space for four grid levels from 4 degrees to 0.5 degrees, coloured by fitted weight, and the final basis.
+:alt: Five square panels: points in a slice of orientation space for four grid levels from 4 degrees to 0.5 degrees, colored by fitted weight, and the final basis.
 :width: 2176
 :height: 663
 
-How `reconstruct_odf` builds the basis for Al1050, from the measured data summed over all translations: a thin slice through the fundamental zone
-(Rodrigues vectors), one panel per level; colour is the fitted weight, and the counts are for the whole zone. Every level halves the spacing, but only
-around orientations that carry weight: the finest level has 1.6 million orientations where a uniform 0.5° grid would have about 6 million, and the basis
-keeps 34 845 of them (`basis_from_odf`: above 3 % of the maximum, thinned to 0.4°). The coarsest panel shows a thicker slice so that its sparse points are
-visible. How it Works, step 3, shows the same in 3D.
+How `reconstruct_odf` builds the Al1050 basis: a thin slice through the fundamental zone at four levels from 4°
+to 0.5°, and the basis; color is the fitted weight. Each level halves the spacing only around orientations with
+weight: 1.6 million orientations at 0.5°, where a uniform grid would have about 6 million. The basis keeps
+34 845 of them (`basis_from_odf`: above 3 % of the maximum, thinned to 0.4°).
 :::
 
 ## The bulk-ODF basis step by step
@@ -73,8 +72,8 @@ measured data, with the timings and the maps.
 :width: 1920
 :height: 1080
 
-The same simulated data reconstructed with each basis (cubic symmetry; a coefficient is one orientation's weight in one voxel). The uniform grid needs
-wide kernels (1.3°) to cover orientation space with 100 260 orientations, and its maps are about 1° off everywhere. The three bases built for the sample
-use 0.4° kernels and reach about 0.3°; their remaining errors sit at grain boundaries, and the bulk-ODF basis misses a few orientations entirely (dark
-patches inside grains). White: voxels without any orientation. The local basis uses 4 % of the indexed basis's coefficients and is twice as fast.
+One simulated dataset reconstructed with four bases. The uniform grid (100 260 orientations) needs 1.3° kernels
+and is about 1° off everywhere. The three bases built for the sample use 0.4° kernels and reach about 0.3°; their
+errors sit at grain boundaries. The bulk-ODF basis misses a few orientations (dark patches inside grains). The
+local basis needs 4 % of the coefficients of the indexed basis and is twice as fast.
 :::

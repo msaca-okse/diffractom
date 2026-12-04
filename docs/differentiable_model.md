@@ -23,7 +23,7 @@ $$\mathrm{PF}[a,k,j] = I_p\, N(\sigma_k) \sum_{\text{nodes } n} w_n \sum_{h \in 
   rotation by $\omega$ about $\mathbf k_0$; quadrature nodes $(\omega_n, \eta_n)$ with weights $w_n$ inside the bin;
 - projector: $t_a(x) = X_a x + Y_a y + T_{0,a} - \mathrm{cor}/\delta_s + \Delta_a$, trapezoid (pixel footprint) or hat
   kernel $K$, scale $\kappa = \delta_x^2/\delta_s$;
-- $I_p$ ring intensity (1 for ring-normalised data, structure factors otherwise).
+- $I_p$ ring intensity (1 for ring-normalized data, structure factors otherwise).
 
 A loss $L(d)$ (L2, Huber, Poisson deviance with gain and background) enters only through
 $r = \partial L/\partial d$. Every parameter gradient below is $\langle r, \partial d/\partial \theta\rangle$, so it works
@@ -42,7 +42,7 @@ $\partial g/\partial s = -(1-|D|)e_1 - (1+|D|)e_2$ with $s = 1/\sigma^2$, $e_{1,
 | Bragg angles | $2\theta_p$ ($P$); from $\lambda$ (1) or lattice parameters (1-6 per phase) | $\mathbf u$ | $\partial\mathbf u/\partial(2\theta) = \tfrac12(-\sin\theta\,\mathbf e - \cos\theta\,\mathbf p_0)$; $\partial(2\theta)/\partial a = -2\tan\theta / a$ | reference, GPU ($2\theta_p$) |
 | azimuth zero | $\eta$ offset (1) | $\mathbf u$ | $\partial\mathbf u/\partial\eta = \cos\theta(-\sin\eta\,\mathbf d_0 + \cos\eta\,\mathbf d_{90})$ | reference, GPU |
 | rotation axis | tilt of $\mathbf k_0$ about $\mathbf e_1,\mathbf e_2\perp\mathbf k_0$ (2) | $R(\omega) \to Q R Q^{\mathsf T}$ | $\partial\mathbf v/\partial\tau_i = \mathbf e_i\times\mathbf v - R^{\mathsf T}(\mathbf e_i\times\mathbf u)$ | reference, GPU |
-| centre of rotation | cor (1) | $t_a$ | $\partial S/\partial\mathrm{cor} = -\tfrac{\kappa}{\delta_s}\sum_x K'(t - s)\,c(x)$ | reference, GPU (`ProjGradient`) |
+| center of rotation | cor (1) | $t_a$ | $\partial S/\partial\mathrm{cor} = -\tfrac{\kappa}{\delta_s}\sum_x K'(t - s)\,c(x)$ | reference, GPU (`ProjGradient`) |
 | per-angle shift | $\Delta_a$ ($N_\Omega$): wobble, run-out, drift | $t_a$ | $\partial S/\partial\Delta_a = \kappa\sum_x K'(t-s)\,c(x)$ | reference, GPU (`ProjGradient`) |
 | beam profile | width of the pencil beam (1-2) | Gaussian blur of the prediction along $s$ (commutes with the PF product) | $\partial B/\partial w$ | `BeamBlur` (data_model.py) |
 | intensity scales | per ring $r_p$ ($P$), per angle $f_a$ ($N_\Omega$), per translation $t_s$ ($M_y$), per segment efficiency ($N_\eta P$) | $d \to f_a t_s r_p\, d$ | $\langle r, d\rangle$ restricted to the index | `IntensityLayer` (angle, translation, ring; not per segment) |
@@ -106,7 +106,7 @@ $A[a,x,j] = \exp\!\big(-\int_0^\infty \mu(x - t\,\mathbf b_a)\,dt - |k_\parallel
 - The $\eta$ offset and the axis tilt within the detector plane differ only by a rotation of the sample about the
   beam. With free orientations only their difference is identifiable; with a fixed basis grid both are. In joint fits,
   fix one of them.
-- The translation step (voxel size) only rescales the image: not identifiable from these data. The centre of rotation
+- The translation step (voxel size) only rescales the image: not identifiable from these data. The center of rotation
   is identifiable (the shift that makes $\omega$ and $\omega + 180°$ agree).
 - A per-angle intensity scale and per-angle shifts are identifiable from the sample's outline and total intensity.
   They need a smoothness prior if $N_\Omega$ is large compared with the information per angle.
@@ -115,11 +115,11 @@ $A[a,x,j] = \exp\!\big(-\int_0^\infty \mu(x - t\,\mathbf b_a)\,dt - |k_\parallel
   errors of the integration are of that size; lattice strain ($\delta\theta = \tan\theta\,\varepsilon \approx 10^{-4}$
   rad at $\varepsilon = 10^{-3}$) mostly is not. Strain therefore needs radially resolved data, not ring sums.
 - Orientations and coefficients: two basis orientations closer than about $\sigma$ make the split of $c$ between them
-  ill-posed, and refining both pulls them together. Merge them, or regularise their distance.
+  ill-posed, and refining both pulls them together. Merge them, or regularize their distance.
 
 Setting parameters on an operator: `set_pf_parameters` (orientations, widths, and incremental geometry),
-`set_geometry` (eta offset, axis tilt, Bragg angles, centre of rotation, per-angle shifts, all relative to the geometry
-the operator was built with: for optimisers), `set_proj_parameters` (centre of rotation, per-angle shifts).
+`set_geometry` (eta offset, axis tilt, Bragg angles, center of rotation, per-angle shifts, all relative to the geometry
+the operator was built with: for optimisers), `set_proj_parameters` (center of rotation, per-angle shifts).
 
 ## 3. How the derivatives are computed
 
@@ -197,25 +197,25 @@ Setup:
 ### Geometry recovery (simulated 1° sample)
 
 - Setup: the operator's geometry was perturbed (eta offset +0.2°, axis tilt +0.15° / -0.10°, every Bragg angle
-  +0.03°, centre of rotation +0.5 bins) and the coefficients refit.
+  +0.03°, center of rotation +0.5 bins) and the coefficients refit.
 - Each step: L-BFGS on the 20 geometry parameters (exact gradients, coefficients fixed; about 21 evaluations with PF
   rebuilds, 170 s on a V100), then 50 FISTA iterations.
 
-| after 3 steps | eta offset | tilt | Bragg angles (mean, rms) | centre of rotation |
+| after 3 steps | eta offset | tilt | Bragg angles (mean, rms) | center of rotation |
 |---|---|---|---|---|
 | remaining error | -0.027° | +0.035°, +0.016° | -0.002°, 0.009° | +0.40 bins (of 0.5) |
 
 - The angular parameters come back to a few hundredths of a degree.
-- The centre of rotation barely moves. Each basis orientation diffracts at only a few angles, so its image shifts to
-  absorb a constant detector offset. Take the centre of rotation from the transmission or the summed intensity
+- The center of rotation barely moves. Each basis orientation diffracts at only a few angles, so its image shifts to
+  absorb a constant detector offset. Take the center of rotation from the transmission or the summed intensity
   instead.
 
 ### Geometry on Al1050
 
 - Setup as the Al1050 refinement above (indexed basis, sigma 0.4°, held-out angles); 3 steps of [L-BFGS on the eta
-  offset, axis tilt, the 14 Bragg angles and the centre of rotation (15 evaluations, coefficients fixed), 50 FISTA
+  offset, axis tilt, the 14 Bragg angles and the center of rotation (15 evaluations, coefficients fixed), 50 FISTA
   iterations]; L40S, about 3 min per lattice-free geometry step.
-- The data ask for almost nothing: eta -0.004°, tilt +0.001° / -0.001°, Bragg angles within 0.0005°, centre of
+- The data ask for almost nothing: eta -0.004°, tilt +0.001° / -0.001°, Bragg angles within 0.0005°, center of
   rotation -0.07 bins. The calibrated geometry is right; there is nothing to gain here.
 - (Held out 0.4322 vs 0.4288 for a control of 350 uninterrupted iterations: the refined run restarted FISTA's
   momentum three times; not a geometry effect.)
@@ -260,7 +260,7 @@ included) at the CIF lattices.
   +0.22-0.28 %, ilmenite a +0.6-0.8 % and c -0.64..-0.68 %. Others drift to the bounds: pigeonite b +2 %, augite c
   -2 %, zircon a -1.45 %. Those are not plausible compositions. The three pyroxenes overlap heavily, and a window of
   +-1.25 FWHM is sensitive to a peak position mainly near its edges, where moving a reflection redistributes
-  intensity between neighbouring windows. So the lattice parameters also act as intensity knobs.
+  intensity between neighboring windows. So the lattice parameters also act as intensity knobs.
 - To measure lattices rather than fit them: finer q bins (or the radial profile) in the windows' place, a prior
   towards the CIF values with a plausible spread, or fewer parameters (one isotropic scale per phase).
 - Scripts: `claude_scratch/diffmodel/nwa` (absorption_test.py, lattice_stage.py, summary.md).

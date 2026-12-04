@@ -100,8 +100,8 @@ intersphinx_mapping = {
 html_theme = "pydata_sphinx_theme"
 html_title = "diffractom"
 html_static_path = ["_static"]
-html_css_files = ["css/fonts.css", "css/diffractom.css"]
-html_js_files = ["js/carousel.js", "widgets/dt_geom.js", "widgets/dt_canvas.js", "widgets/forward_model.js", "widgets/scan_explorer.js", "widgets/benchmarks.js"]
+html_css_files = ["css/diffractom.css"]
+html_js_files = ["widgets/dt_geom.js", "widgets/dt_canvas.js", "widgets/forward_model.js", "widgets/scan_explorer.js", "widgets/benchmarks.js"]
 html_favicon = "_static/logo/disc_dark_64.png"
 html_show_sourcelink = False
 html_last_updated_fmt = ""
@@ -116,8 +116,6 @@ html_theme_options = {
     },
     "icon_links": [
         {"name": "GitHub", "url": "https://github.com/msaca-okse/diffractom", "icon": "fa-brands fa-github"},
-        {"name": "Zenodo (concept DOI)", "url": "https://doi.org/10.5281/zenodo.20431766",
-         "icon": "fa-solid fa-quote-right"},
     ],
     "header_links_before_dropdown": 6,
     "navbar_align": "left",
@@ -128,8 +126,6 @@ html_theme_options = {
     "use_edit_page_button": True,
     "footer_start": ["copyright"],
     "footer_end": ["theme-version"],
-    "pygments_light_style": "github-light",
-    "pygments_dark_style": "github-dark",
     "announcement": ("Local preview of the documentation (not published)." if PREVIEW else ""),
 }
 html_context = {
@@ -139,7 +135,7 @@ html_context = {
     "doc_path": "docs",
     "default_mode": os.environ.get("DIFFRACTOM_DOCS_MODE", "auto"),   # "dark" / "light": for screenshot checks
 }
-html_sidebars = {"index": [], "about/*": [], "how-it-works/index": []}
+html_sidebars = {"index": []}
 
 
 # -- Docstrings ----------------------------------------------------------------------------------------------------------

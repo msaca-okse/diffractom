@@ -1,7 +1,7 @@
 # GPU memory and speed
 
-Three things decide how large a problem fits on one GPU and how fast an iteration is: how the pole-figure (PF)
-matrix is applied, which projector computes the parallel-beam projections, and where the coefficient arrays live.
+The size of a problem that fits on one GPU, and the time per iteration, depend on how the pole-figure (PF) matrix is
+applied (`pf_mode`), on the projector, and on whether the coefficient arrays are kept on the GPU or in host memory.
 
 ## The pole-figure matrix
 
@@ -20,10 +20,10 @@ matrix is applied, which projector computes the parallel-beam projections, and w
 
 ## Projectors
 
-- `"native"`: diffractom's parallel-beam projector, vectorised over the orientations; the pixel footprint
+- `"native"`: diffractom's parallel-beam projector, vectorized over the orientations; the pixel footprint
   (`radon_kernel="trapezoid"`) by default.
 - `"fft"`: projections through the Fourier slice theorem (needs pyvkfft): the same geometry, a more accurate
-  discretisation, and faster for large grids. `projector="auto"` uses it above 400 × 400 pixels.
+  discretization, and faster for large grids. `projector="auto"` uses it above 400 × 400 pixels.
 
 ## Coefficients in host memory (streaming)
 
@@ -60,9 +60,7 @@ Choose a case; hover over a version for what changed.
 :width: 1920
 :height: 750
 
-The GPU memory of one SPDHG run, by array (measured: the total is the process's GPU memory). On the large problem, streaming the coefficients
-cuts it from 31 to 18 GiB; `resident="auto"` (the default) had kept all three coefficient arrays on the GPU, filling 31 of 32 GiB. On the small
-problem streaming costs more than it saves: the streaming buffers are page-locked host buffers, which NVIDIA's OpenCL backs with GPU memory of the
-same size, and they are larger than the coefficients themselves. "Other" is the operator's batch and projector buffers, the GPU context, and driver
-allocations not attributed to a single array. The four data-sized arrays scale with the data and do not stream.
+GPU memory of one SPDHG run, by array. On the large problem, streaming the coefficients from host memory cuts
+the total from 31 to 18 GiB. On the small problem it costs more than it saves: NVIDIA's OpenCL backs the
+page-locked streaming buffers with GPU memory of the same size.
 :::

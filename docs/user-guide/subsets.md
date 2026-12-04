@@ -1,18 +1,28 @@
 # Subsets of the rotation angles
 
-`op.set_omega_subsets(M)` splits the angles into `M` interleaved subsets (or takes a list of index arrays);
-`op.direct_cl(x, data, subset=m)` and `op.adjoint_cl(data, x, subset=m)` then compute only the data rows of subset
-`m` (native or FFT projector, sparse PF modes; PF batches that are generated in every call generate only the
-subset's rows). With the native projector a subset costs about its share of the angles; the FFT projector repeats
-its 2D FFTs for every subset, so it suits few subsets.
+Stochastic solvers update the fit from one subset of the rotation angles at a time. `SPDHG(op, loss, subsets=M)`
+sets this up itself; the operator methods below are for writing your own.
 
-`SPDHG(op, loss, subsets=M)` uses them for stochastic primal-dual (Chambolle, Ehrhardt, Richtárik & Schönlieb):
-every iteration updates the dual variables of one subset, so an epoch over all subsets costs about one full
-iteration, and good fits took several times fewer epochs than PDHG's or FISTA's iterations
-(`run(n_epochs, x0=...)`). Each iteration is one pass over the orientation batches; with a NumPy `x0` the
-coefficient arrays that do not fit on the GPU (x, z = Aᵀy, the step sizes; `resident="auto"`) stay in host memory
-and are streamed through it. Angles left out of the loss (`rows=`, the fitted angles: SPDHG then takes interleaved subsets of them) or out of
-explicit subsets (lists of angle indices) are not fitted, e.g. to hold angles out for validation ({doc}`held-out`). The local-basis operator ({doc}`local-basis`) has subsets too.
+`op.set_omega_subsets(M)` splits the angles into `M` interleaved subsets, or takes a list of index arrays. Then
+`op.direct_cl(x, data, subset=m)` and `op.adjoint_cl(data, x, subset=m)` compute only the data rows of subset
+`m`. With the native projector a subset costs its share of the angles. The FFT projector repeats its 2D FFTs for
+every subset, so use it with few subsets.
+
+SPDHG (Chambolle, Ehrhardt, Richtárik and Schönlieb, 2018) updates the dual variables of one subset per
+iteration, so an epoch over all subsets costs about one full iteration. Good fits took several times fewer epochs
+than PDHG or FISTA needed iterations. The local-basis operator ({doc}`local-basis`) supports subsets too.
+
+Angles that are not in the loss (`Poisson(b, rows=fitted)`) are not fitted; SPDHG then splits only the fitted
+angles into subsets. This is how angles are held out for validation ({doc}`held-out`): fit some angles, score the
+prediction of the others.
+
+(choosing-tv)=
+## Choosing the TV weight
+
+Write the weight as `weight = c * D / TV`, where D is the deviance and TV the total variation of an unregularized
+fit; c is then the share of the loss that the regularizer adds at that fit. Fit with several values of c on the
+same split and keep the lowest held-out deviance. On the example data that was c = 0.03, in all five placements
+of the held-out blocks.
 
 :::{media}
 :light: holdout_light.webp
@@ -21,24 +31,29 @@ explicit subsets (lists of angle indices) are not fitted, e.g. to hold angles ou
 :width: 1920
 :height: 735
 
-The example data (the intensity of one diffraction ring, summed over the detector azimuth) with every fifth block of five rotation steps held out
-(hatched; blocks rather than single steps, so that neighbouring angles cannot stand in for them). Middle: SPDHG fits of 100 epochs on the other angles for
-several total-variation weights, as the change in deviance (Poisson misfit per data point) on the held-out angles against the fit without regularisation;
-lower is better. The held-out deviance itself differs by 3 % between the five shifts of the held-out blocks, more than the weight changes it, but the change
-is nearly the same in all five (dots): compare settings on the same split. It is lowest at c = 0.03 in every split, 0.8 % below no regularisation; c = 0.3
-costs 3.5 %. Right: the total density of one split's fits. Without regularisation, voxels inside grains are left nearly empty (below 5 % of the maximum
-next to dense neighbours); c = 0.03 removes most of them, c = 0.3 flattens the grains. The held-out error changes by less than 1 % while the speckle goes
-away: it measures how well the angles are predicted, not how clean the image is, so look at the images too.
+Choosing the TV weight on held-out angles. Left: one ring of the example data; hatched stripes are the held-out
+blocks of rotation steps. Middle: change in held-out deviance against the TV weight, for five placements of the
+blocks; lowest at c = 0.03 in all five (0.8 % below no regularization). Right: density maps without TV, at 0.03
+and at 0.3. The held-out deviance changes by less than 1 % while the speckle disappears, so look at the images
+too.
 :::
 
 ```python
+import numpy as np
 from diffractom import Poisson, SPDHG, TV
+from diffractom.evaluation import block_split
 
-# weight = c * D / TV, with the deviance D and the total variation TV of an unregularized fit
-for shift in range(5):                                         # the five shifts of the held-out blocks
-    fitted = (np.arange(N_Omega) // 5) % 5 != shift            # every fifth block of 5 rotation steps held out
-    loss = Poisson(b, rows=fitted)
-    for weight in tv_weights:
-        x = SPDHG(op, loss, TV(weight), subsets=8).run(100)
-        held_out = loss(op.direct(x), rows=~fitted, per_point=True)
+def total_variation(x):       # isotropic, forward differences, summed over orientations
+    dy = np.diff(x, axis=1, append=x[:, -1:, :])
+    dx = np.diff(x, axis=2, append=x[:, :, -1:])
+    return float(np.sum(np.hypot(dx, dy)))
+
+fitted = block_split(N_Omega)               # every fifth block of 5 rotation steps held out
+loss = Poisson(b, gain=gain, rows=fitted)
+x0 = SPDHG(op, loss, subsets=8).run(100)    # unregularized fit
+D, tv = loss(op.direct(x0)), total_variation(x0)
+
+for c in [0.003, 0.01, 0.03, 0.1, 0.3]:
+    x = SPDHG(op, loss, TV(c * D / tv), subsets=8).run(100)
+    print(c, loss(op.direct(x), rows=~fitted, per_point=True))
 ```

@@ -27,7 +27,7 @@ found = refine_candidates(make_local_operator, found, e, d, fitted, tile_size, (
 k, iy, ix = candidate_support(found, tile_size, (Ny, Nx), dilate=4)     # voxels for a LocalSupport
 ```
 
-Added orientations cost little in the fit, so a liberal selection (`ratio=1.5, min_tiles=1`) with the joint
+The joint fit drops added orientations that do not help, so a liberal selection (`ratio=1.5, min_tiles=1`) with the joint
 fit deciding finds more crystals than a strict one (`ratio=2, min_tiles=2`), and as many as a much finer
 search grid. Start the added orientations with narrow kernels and let the Gauss-Newton steps set their width
 (the score test cannot choose a width); with kernels several times wider than the spots most small crystals
