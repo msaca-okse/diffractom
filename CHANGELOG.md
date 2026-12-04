@@ -24,7 +24,8 @@ Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3
   (`differentiable.set_quadrature`).
 - An automatic sparse-PF memory budget (`sparse_max_gb=None`) is measured again at every rebuild of the PF matrix
   (`differentiable.set_pf_parameters`, the refiner's steps): kernels that widen no longer run the GPU out of memory;
-  fewer batches are stored instead.
+  fewer batches are stored instead. A rebuild of an operator set up sparse stays sparse (it could switch to the
+  dense path, which such an operator cannot run).
 
 ### OpenCL context
 - Operators built without `ctx`/`queue` share one context and queue per process (`utils.context.default_context`).
