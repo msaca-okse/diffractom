@@ -14,7 +14,8 @@ tau0 balances the primal and dual steps). The dual step handles the likelihood's
 is no line search and no Lipschitz constant; a positive multiple of the transpose as the adjoint cancels in T A^T.
 
 loss="least_squares": F_i(z) = w_i / 2 (z + bg_i - b_i)^2 instead (gain and eps_counts unused), dual step
-    y <- (v - Sigma (b - bg)) / (1 + Sigma / w),  v = y + Sigma A x_bar;
+    y <- (v - Sigma (b - bg)) / (1 + Sigma / w),  v = y + Sigma A x_bar.
+
 rho "auto" is then RHO_LS_AUTO (mean over the counted points of w (A 1_S))^2, independent of the data scale.
 RHO_LS_AUTO = 1e-4 is calibrated on two problems (al_example/tests2 bulk ODF at 4 deg, K 11935, 50 iterations:
 best near 1e-3, 1e-4 within 0.2 % of the objective; tests/test_solver_api's problem, 1500 iterations: best 3e-5 to
