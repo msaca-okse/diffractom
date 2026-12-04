@@ -19,8 +19,9 @@ Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3
   bulk ODF: a lower objective than `FISTA` after the same number of iterations).
 - `FISTA` with `TV` takes a NumPy `x0` (or none) and returns NumPy, like the other combinations.
 - `differentiable.OrientationRefiner(op, loss)` takes the `Poisson` loss of the fit (the separate `b`, `weights`,
-  `gain`, `background`, `fit_rows` still work); `sigma_min_deg="auto"` (new default, was 0.05): the smallest width
-  the operator's quadrature integrates within its tolerance.
+  `gain`, `background`, `fit_rows` still work); `sigma_min_deg="auto"` (new default, was 0.05): a quarter of the
+  smaller bin width, with the operator's quadrature rule raised to it when needed
+  (`differentiable.set_quadrature`).
 
 ### OpenCL context
 - Operators built without `ctx`/`queue` share one context and queue per process (`utils.context.default_context`).
