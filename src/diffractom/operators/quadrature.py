@@ -163,19 +163,27 @@ def cut_share(pf_cutoff_sigma) -> float:
     return float(np.exp(-(6.0 if pf_cutoff_sigma is None else float(pf_cutoff_sigma) ** 2 / 2)))
 
 
+def omega_bin_width(op):
+    """The rotation (radians) of the widest rotation bin: (a1 - a0) / N_Omega (signed, as before 0.4) for equally wide
+    contiguous bins, else the largest bin width (0 for a step scan)."""
+    if op.angle_range is not None:
+        return (float(op.angle_range[1]) - float(op.angle_range[0])) / op.N_Omega
+    return float(np.max(op.rotation_widths))
+
+
 def setup_quadrature(op, quadrature, tol, sigma_min):
-    """Set an operator's angular quadrature from its N_Omega, angle_range, N_eta, eta_angle_range (radians), cfg
-    and pf_cutoff_sigma.
+    """Set an operator's angular quadrature from its rotation bins (angle_range, or angles and rotation_widths), its
+    azimuthal bins (N_eta, eta_angle_range; radians), cfg and pf_cutoff_sigma.
 
     Sets quadrature (QuadratureRule), quadrature_bound (bound on the error of a PF entry relative to the peak,
     including the cut), N_Omega_subdivisions / N_eta_subdivisions (nodes per bin and direction), angles_subdivided
     and eta_angles_subdivided (the nodes, bin by bin), quad_weights_cpu ((S_omega * S_eta,) float32 product weights,
     None for the midpoint rule, whose kernels average) and quad_options (compile options of the PF kernels).
+    In a step scan (rotation_widths 0) every node of a bin is at its angle.
     """
     cfg = op.cfg
-    a0, a1 = float(op.angle_range[0]), float(op.angle_range[1])
     e0, e1 = float(op.eta_angle_range[0]), float(op.eta_angle_range[1])
-    delta = (a1 - a0) / op.N_Omega
+    delta = omega_bin_width(op)
     eta_delta = (e1 - e0) / op.N_eta
     share = cut_share(getattr(op, "pf_cutoff_sigma", None))
     given = [k for k in ("N_Omega_subdivisions", "N_eta_subdivisions") if k in cfg]
@@ -195,11 +203,17 @@ def setup_quadrature(op, quadrature, tol, sigma_min):
     op.quadrature_bound = rule.bound(delta, eta_delta, sigma_min) + share
     S, S_eta = rule.n_omega, rule.n_eta
     op.N_Omega_subdivisions, op.N_eta_subdivisions = S, S_eta
-    if rule.p_omega == 1:   # equal sub-bins: the expression of earlier versions (same angles to the last bit)
-        op.angles_subdivided = np.linspace(a0, a1, op.N_Omega * S, endpoint=False) + delta / S / 2
-    else:
+    if op.angle_range is not None:
+        a0, a1 = float(op.angle_range[0]), float(op.angle_range[1])
+        if rule.p_omega == 1:   # equal sub-bins: the expression of earlier versions (same angles to the last bit)
+            op.angles_subdivided = np.linspace(a0, a1, op.N_Omega * S, endpoint=False) + delta / S / 2
+        else:
+            x, _ = nodes_weights(rule.p_omega, rule.k_omega)
+            op.angles_subdivided = (a0 + (np.arange(op.N_Omega)[:, None] + x[None, :]) * delta).ravel()
+    else:                       # bins of any width and spacing: the nodes of each bin's interval
         x, _ = nodes_weights(rule.p_omega, rule.k_omega)
-        op.angles_subdivided = (a0 + (np.arange(op.N_Omega)[:, None] + x[None, :]) * delta).ravel()
+        c, w = np.asarray(op.angles, np.float64), np.asarray(op.rotation_widths, np.float64)
+        op.angles_subdivided = ((c - w / 2)[:, None] + x[None, :] * w[:, None]).ravel()
     if rule.p_eta == 1:
         op.eta_angles_subdivided = np.linspace(e0, e1, op.N_eta * S_eta, endpoint=False) + eta_delta / S_eta / 2
     else:

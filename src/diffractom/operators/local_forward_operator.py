@@ -39,6 +39,7 @@ import pyopencl.array as clarray
 from ..utils.arrays import as_host, check_device
 from ..utils.orientations import OrientationSet
 from ..utils.support import fov_support_mask
+from ._cfg import cfg_overrides, merge_cfg, resolve_cfg
 from .local_support import LocalSupport, build_patches
 from .pf_generate import CAND_BYTES, NNZ_BYTES
 from .single_phase_forward_operator import SinglePhaseForwardOperator
@@ -130,8 +131,8 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
             raise ValueError("LocalSinglePhaseForwardOperator needs a sparse PF mode ('auto', 'sparse', 'generated')")
         kwargs.setdefault("sparse_max_fill", 1.0)            # never the dense path
         kwargs.setdefault("sparse_max_fill_partial", 1.0)
-        c = {**cfg, **kwargs}
-        Nx, Ny, My = int(c["Nx"]), int(c["Ny"]), int(c["My"])
+        scan = resolve_cfg(merge_cfg(cfg, cfg_overrides(kwargs), type(self).__name__), warn=False)
+        Nx, Ny, My = scan.Nx, scan.Ny, scan.My
 
         mats, sigmas = _grid_arrays(grid)
         if not isinstance(support, LocalSupport):
@@ -140,14 +141,8 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
             raise ValueError(f"support is for K = {support.K} on {support.Ny} x {support.Nx}; the grid has "
                              f"{len(mats)} orientations, the geometry {Ny} x {Nx} voxels")
         if restrict_to_fov:
-            n_or = int(c["N_Omega"])
-            rng = np.array(c["angle_range"], dtype=np.float64) / 180 * np.pi
-            delta = (rng[1] - rng[0]) / n_or
-            angles = np.linspace(rng[0], rng[1], n_or, endpoint=False) + delta / 2
-            vs = c.get("voxel_size")
-            fov = fov_support_mask(Nx, Ny, My, angles=angles,
-                                   image_width=Nx if vs is None else float(vs) * max(Nx, Ny), detector_width=My,
-                                   detector_shift=c["cor_offset"])
+            fov = fov_support_mask(Nx, Ny, My, angles=scan.angles, image_width=scan.image_width, detector_width=My,
+                                   detector_shift=scan.cor_offset)
             support = support.restrict(fov)
         if support.n_pairs == 0:
             raise ValueError("the support is empty (inside the field of view)")

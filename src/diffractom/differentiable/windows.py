@@ -18,6 +18,8 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 from scipy.special import erf
 
+from ..operators._cfg import wavelength_of
+
 LATTICE = ("a", "b", "c", "alpha", "beta", "gamma")
 
 
@@ -138,7 +140,7 @@ class WindowedReference:
         self.normalized = bool(op.normalized)
         self.lat0 = np.array([mat.lattice_params[k] for k in LATTICE], np.float64)
         self.hkl = np.asarray(mat.reflections["hkl"], np.float64)
-        self.lam = 12.398 / float(op.cfg["energy"])
+        self.lam = float(op.wavelength)
         self.amp = _amplitudes(mat, self.lam, self.normalized, op.intensity_model)
         self.families = [np.asarray(ix) for ix in op.ring_reflections]
         h = np.asarray(mat.h_vecs_normed, np.float64)
@@ -294,7 +296,7 @@ class WindowedOperator:
         self.normalized = bool(op_kwargs.get("normalized", True))
         self.lat = np.array([material.lattice_params[k] for k in LATTICE], np.float64)
         self.hkl = np.asarray(material.reflections["hkl"], np.float64)
-        self.lam = 12.398 / float(op_kwargs["cfg"]["energy"])
+        self.lam = wavelength_of(op_kwargs["cfg"])
         rings = windows_to_rings(material, self.windows, self.sig, min_overlap, families=families)
         self.families = [np.asarray(ix) for ix, _ in rings]
         self.channel_window = np.concatenate([[p] * len(f) for p, f in enumerate(self.families)]).astype(np.int32)

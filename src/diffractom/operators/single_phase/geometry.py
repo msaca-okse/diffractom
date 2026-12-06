@@ -41,7 +41,7 @@ class GeometryMixin:
 
         Coords shape: (N_Omega, N_Omega_subdivisions, N_eta, N_eta_subdivisions, N_peaks, 3)
         """
-        wavelength_A = 12.398 / self.cfg["energy"]
+        wavelength_A = self.scan.wavelength_two_theta or self.wavelength
         self.two_theta_peaks = 2.0 * np.arcsin(
             np.linalg.norm(self.h_cpu, axis=1) / (4.0 * np.pi) * wavelength_A
         ).astype(np.float32)
@@ -60,10 +60,10 @@ class GeometryMixin:
         # Eta sub-bin centres: (N_eta, S_eta)
         eta_angles_2d = self.eta_angles_subdivided.reshape(self.N_eta, S_eta)
 
-        det_dir_origin = np.array(self.cfg["detector_direction_origin"])
-        det_dir_pos90 = np.array(self.cfg["detector_direction_positive_90"])
-        p_direction_0 = np.array(self.cfg['p_direction_0'])
-        k0 = np.asarray(self.cfg["k_direction_0"])
+        det_dir_origin = self.eta_0_direction
+        det_dir_pos90 = self.eta_90_direction
+        p_direction_0 = self.beam_direction
+        k0 = self.rotation_axis
 
         N_fine_omega = self.N_Omega * self.N_Omega_subdivisions
         Rmats = R.from_rotvec(self.angles_subdivided[:, None] * k0).as_matrix()
@@ -126,7 +126,7 @@ class GeometryMixin:
         if self.normalized:
             self.intens_cpu = np.ones(len(self.ring_reflections), dtype=np.float32)
         else:
-            wavelength = 12.398 / float(self.cfg["energy"])
+            wavelength = self.wavelength
             if not self._custom_rings:
                 ring_I = ring_intensities(self.material, self.ring_reflections, wavelength, self.intensity_model)
             else:
@@ -174,7 +174,7 @@ class GeometryMixin:
         cxy = np.array([(self.Nx - 1) / 2, (self.Ny - 1) / 2])
         pos = np.zeros((K, 2)) if positions is None else (np.asarray(positions, np.float64).reshape(K, 2) - cxy) * px
         cov = np.zeros((K, 3)) if covariances is None else np.asarray(covariances, np.float64).reshape(K, 3) * px ** 2
-        p0 = np.asarray(self.cfg["p_direction_0"], np.float64)[:2]
+        p0 = np.asarray(self.beam_direction, np.float64)[:2]
         b = image_direction(self, p0, np.asarray(self.angles))                # (R, 2) beam (downstream) in (col, row)
         self.window_parallax = dict(windows=win, sigma=sig_a, distance=float(distance), positions=positions, covariances=covariances,
                                     lorentz=float(lorentz), gamma=gamma)
@@ -222,13 +222,13 @@ class GeometryMixin:
         if not self.normalized:
             # family shares of a ring by their integrated intensity (m |F|^2; the Lorentz and data factors are the
             # same within a ring)
-            intensities = reflection_intensities(self.material, 12.398 / float(self.cfg["energy"]),
+            intensities = reflection_intensities(self.material, self.wavelength,
                                                  self.intensity_model)
 
         axes, counts, start = [], [], [0]
         self.ring_family_weights = []
         two_theta_refl = 2.0 * np.arcsin(np.linalg.norm(np.asarray(self.material.h_vecs, dtype=np.float64), axis=1) / (4.0 * np.pi)
-                                         * (12.398 / float(self.cfg["energy"])))
+                                         * (self.wavelength))
         axis_tth = []
         for refl, overlap in zip(self.ring_reflections, self.ring_overlap):
             share = (intensities[refl] if not self.normalized else multiplicity[refl]) * overlap

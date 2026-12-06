@@ -74,8 +74,7 @@ def exit_directions(op, mirror=False):
     """Per segment j = c P + p: the in-plane part (x, y in the lab frame, rotation axis z) of the diffracted beam's
     direction, unit (CP, 2), and 1 / its length (CP,). mirror: reflected about the beam (the other side of the
     detector: a check of the setup's convention on data)."""
-    vec = lambda k: np.asarray(op.cfg[k], np.float64)
-    p0, d0, d90 = vec("p_direction_0"), vec("detector_direction_origin"), vec("detector_direction_positive_90")
+    p0, d0, d90 = (np.asarray(v, np.float64) for v in (op.beam_direction, op.eta_0_direction, op.eta_90_direction))
     eta = np.asarray(op.eta_angles, np.float64)
     tth = np.asarray(op.two_theta_peaks, np.float64)
     e = np.cos(eta)[:, None, None] * d0 + np.sin(eta)[:, None, None] * d90
@@ -93,7 +92,7 @@ def exit_classes(op, width_deg=2.0, mirror=False):
     directions (n, 2), length factors (n,)), each class's direction and factor the mean of its members'."""
     dirs, fac = exit_directions(op, mirror)
     phi = np.arctan2(dirs[:, 1], dirs[:, 0])
-    phi0 = np.arctan2(*np.asarray(op.cfg["p_direction_0"], np.float64)[[1, 0]])
+    phi0 = np.arctan2(*np.asarray(op.beam_direction, np.float64)[[1, 0]])
     rel = np.angle(np.exp(1j * (phi - phi0)))                                # relative to the beam
     b = np.floor(rel / np.deg2rad(width_deg) + 0.5).astype(int)
     keys, assign = np.unique(b, return_inverse=True)
@@ -128,7 +127,7 @@ class AbsorptionReference:
         R, CP = ref.R, ref.C * ref.P
         shape = (ref.Ny, ref.Nx)
         ang = np.asarray(op.angles, np.float64)
-        p0 = np.asarray(op.cfg["p_direction_0"], np.float64)[:2]
+        p0 = np.asarray(op.beam_direction, np.float64)[:2]
         if classes is None:
             dirs, fac = exit_directions(op)
             classes = (np.arange(CP, dtype=np.int32), dirs, fac)
@@ -198,7 +197,7 @@ class AbsorptionOperator:
         from ..operators.single_phase_forward_operator import SPMM_TY
         if op.projector != "native" or op.pf_mode not in ("sparse", "generated"):
             raise NotImplementedError("AbsorptionOperator needs the native projector and pf_mode 'sparse' or 'generated'")
-        k0 = np.asarray(op.cfg["k_direction_0"], np.float64)
+        k0 = np.asarray(op.rotation_axis, np.float64)
         if not np.allclose(np.abs(k0 / np.linalg.norm(k0)), [0, 0, 1]):
             raise NotImplementedError("AbsorptionOperator assumes the rotation axis along z")
         self.cl, self.ca = cl, clarray
@@ -211,7 +210,7 @@ class AbsorptionOperator:
         self.M = frame_size((op.Ny, op.Nx))
         self.chunk = int(angle_chunk)
         ang = np.asarray(op.angles, np.float64)
-        p0 = np.asarray(op.cfg["p_direction_0"], np.float64)[:2]
+        p0 = np.asarray(op.beam_direction, np.float64)[:2]
         Ld = -image_direction(op, p0, ang)                                            # (R, 2)
         Ed = image_direction(op, cdir[None, :, :], ang[:, None])                      # (R, NC, 2)
         dev = lambda a, dt=np.float32: clarray.to_device(self.q, np.ascontiguousarray(a, dtype=dt))

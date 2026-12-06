@@ -56,7 +56,7 @@ def test_every_angle_is_a_plain_operator_with_its_window_fractions(pf_mode, lore
     d = wp.direct(c).reshape(plain.N_Omega, plain.My, plain.N_eta, plain.N_peaks)
     px = plain.image_width / max(plain.Nx, plain.Ny)
     rel = (np.array([col, row]) - [(plain.Nx - 1) / 2, (plain.Ny - 1) / 2]) * px
-    b = image_direction(plain, np.asarray(CFG["p_direction_0"], np.float64)[:2], np.asarray(plain.angles))
+    b = image_direction(plain, np.asarray(plain.beam_direction, np.float64)[:2], np.asarray(plain.angles))
     worst = 0.0
     for r in range(plain.N_Omega):
         x = rel @ b[r]

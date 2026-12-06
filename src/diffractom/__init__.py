@@ -7,7 +7,9 @@ from .crystallography.intensity import IntensityModel
 from .utils.orientations import OrientationSet
 from .utils.support import fov_support_mask
 from .utils.counting import pyfai_gain, gain_from_pairs
+from .utils.scan import geometry_from_pyfai, rotation_angles_from_frames
 from .operators.single_phase_forward_operator import SinglePhaseForwardOperator
+from .operators._cfg import upgrade_cfg
 from .operators.power import estimate_L_power
 from .operators.local_forward_operator import LocalSinglePhaseForwardOperator
 from .operators.quadrature import QuadratureRule
@@ -39,7 +41,10 @@ __all__ = [
     "fov_support_mask",
     "pyfai_gain",
     "gain_from_pairs",
+    "geometry_from_pyfai",
+    "rotation_angles_from_frames",
     "SinglePhaseForwardOperator",
+    "upgrade_cfg",
     "LocalSinglePhaseForwardOperator",
     "QuadratureRule",
     "LocalSupport",
