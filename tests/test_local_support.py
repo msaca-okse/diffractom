@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from diffractom import LocalSupport
+from diffractom.experimental import LocalSupport
 from diffractom.operators.local_support import build_patches
 
 

@@ -137,7 +137,7 @@ def test_gpu_gradients_and_updates(pf_mode):
 
 
 def test_local_operator_equals_global():
-    from diffractom import LocalSinglePhaseForwardOperator, LocalSupport
+    from diffractom.experimental import LocalSinglePhaseForwardOperator, LocalSupport
     ctx, queue = _context()
     op = _operator(ctx, queue, "sparse")
     mask = op.support_mask()

@@ -164,7 +164,8 @@ def test_refine_candidates_finds_the_orientation():
     """A noise-free crystal: a candidate started 2.5 deg away moves to within half a degree of the truth."""
     import pyopencl.array as clarray
     from scipy.spatial.transform import Rotation
-    from diffractom import LocalSinglePhaseForwardOperator, LocalSupport, OrientationSet, SinglePhaseForwardOperator
+    from diffractom import OrientationSet, SinglePhaseForwardOperator
+    from diffractom.experimental import LocalSinglePhaseForwardOperator, LocalSupport
     from diffractom.orientation_search import Candidates, refine_candidates
     ctx, q = _context()
     cfg = dict(CFG, rotation_angles=(np.arange(60) + 0.5) * 3, eta_angles=(np.arange(60) + 0.5) * 6)

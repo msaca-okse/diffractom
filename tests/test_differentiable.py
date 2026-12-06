@@ -358,7 +358,8 @@ def test_absorption_operator_gpu():
 def test_local_basis_gradients():
     """PFGradient on LocalSinglePhaseForwardOperator == on the global operator with the coefficients zero outside the
     support (also the Gauss-Newton blocks and after set_pf_parameters); split_regions gives one copy per region."""
-    from diffractom import LocalSinglePhaseForwardOperator, LocalSupport, OrientationSet, SinglePhaseForwardOperator
+    from diffractom import OrientationSet, SinglePhaseForwardOperator
+    from diffractom.experimental import LocalSinglePhaseForwardOperator, LocalSupport
     from diffractom.differentiable import PFGradient, rotate_orientations, set_pf_parameters
     from diffractom.differentiable.local_basis import split_regions
     ctx, queue = _context()

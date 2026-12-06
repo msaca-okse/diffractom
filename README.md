@@ -301,7 +301,8 @@ held-out deviance per data point (lower is better; a perfect model gives about
 0.5 at high counts).
 
 ```python
-from diffractom import Poisson, SPDHG, em_scales, LocalSupport
+from diffractom import Poisson, SPDHG, em_scales
+from diffractom.experimental import LocalSupport
 from diffractom.differentiable import OrientationRefiner
 from diffractom.evaluation import block_split
 
@@ -389,7 +390,8 @@ operator as `SinglePhaseForwardOperator` on coefficients that are zero outside t
 support (bitwise, with one patch per orientation).
 
 ```python
-from diffractom import LocalSupport, LocalSinglePhaseForwardOperator, Poisson, SPDHG
+from diffractom import Poisson, SPDHG
+from diffractom.experimental import LocalSupport, LocalSinglePhaseForwardOperator
 
 # cand_iy, cand_ix: voxel of every pbp candidate on the TT grid (row, column);
 # cand_U: its orientation matrix (crystal -> sample), (N, 3, 3); basis: the grid's (K, 3, 3)

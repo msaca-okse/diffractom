@@ -15,7 +15,7 @@ def _data(op, rng, density=0.1, gain=0.05):
 
 
 def test_local_support_from_coefficients():
-    from diffractom import LocalSupport
+    from diffractom.experimental import LocalSupport
     c = np.zeros((4, 5, 6), np.float32)
     c[0, 1, 1], c[1, 1, 1], c[2, 1, 1], c[3, 1, 1] = 1.0, 0.5, 0.05, 0.2
     c[2, 3, 4] = 2.0

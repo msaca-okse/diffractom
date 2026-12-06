@@ -169,7 +169,8 @@ def test_spdhg_streamed_and_resumed():
 
 def _local_operator(ctx, queue, pf_mode, max_gb=1e-4, split_patches=True):
     """The geometry of _operator with a local basis: every orientation in one or two discs of the grid."""
-    from diffractom import OrientationSet, LocalSinglePhaseForwardOperator, LocalSupport, Material
+    from diffractom import OrientationSet, Material
+    from diffractom.experimental import LocalSinglePhaseForwardOperator, LocalSupport
     mat = Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, crystal_system="cubic",
                                            wavelength_A=0.35, hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))
     cfg = {"Nx": 20, "Ny": 20, "translations": np.arange(21), "rotation_axis_position": (21 - 1) / 2 - 0.5,

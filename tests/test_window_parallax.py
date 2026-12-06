@@ -77,7 +77,7 @@ def test_every_angle_is_a_plain_operator_with_its_window_fractions(pf_mode, lore
 
 def test_local_operator_default_positions_are_the_support_centroids():
     ctx, queue = _context()
-    from diffractom import LocalSinglePhaseForwardOperator, LocalSupport
+    from diffractom.experimental import LocalSinglePhaseForwardOperator, LocalSupport
     from diffractom.operators.local_forward_operator import spatial_moments
     g = _grid()
     K = len(g.matrices)

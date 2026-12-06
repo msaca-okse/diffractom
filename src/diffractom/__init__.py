@@ -11,9 +11,7 @@ from .utils.scan import geometry_from_pyfai, rotation_angles_from_frames
 from .operators.single_phase_forward_operator import SinglePhaseForwardOperator
 from .operators._cfg import upgrade_cfg
 from .operators.power import estimate_L_power
-from .operators.local_forward_operator import LocalSinglePhaseForwardOperator
 from .operators.quadrature import QuadratureRule
-from .operators.local_support import LocalSupport
 from .operators.matrix_tomographic_operator import MatrixTomographicOperator
 from .operators.sum_operator import SumOperator
 from .operators.bragg_edge_tomographic_operator import BraggEdgeTomographicOperator, bragg_edge_matrix
@@ -45,9 +43,7 @@ __all__ = [
     "rotation_angles_from_frames",
     "SinglePhaseForwardOperator",
     "upgrade_cfg",
-    "LocalSinglePhaseForwardOperator",
     "QuadratureRule",
-    "LocalSupport",
     "estimate_L_power",
     "LeastSquares",
     "Huber",
@@ -79,3 +75,16 @@ __all__ = [
     "interpolate_s2",
     "project_rotations_to_s2",
 ]
+
+# moved to diffractom.experimental (the local basis is still being tested); the old names work with a warning
+_MOVED = {"LocalSinglePhaseForwardOperator": "diffractom.experimental", "LocalSupport": "diffractom.experimental"}
+
+
+def __getattr__(name):
+    if name in _MOVED:
+        import importlib
+        import warnings
+        warnings.warn(f"diffractom.{name} moved to {_MOVED[name]} (from {_MOVED[name]} import {name})",
+                      DeprecationWarning, stacklevel=2)
+        return getattr(importlib.import_module(_MOVED[name]), name)
+    raise AttributeError(f"module 'diffractom' has no attribute {name!r}")
