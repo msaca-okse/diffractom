@@ -7,8 +7,7 @@ on one GPU (a 16 GB V100 unless noted). The simulated ones need only the data in
 | Notebook | What it shows | Run time |
 |---|---|---|
 | {doc}`Simulated aluminum <examples/simulated/example_diffractom_pipeline>` | A tailored and a uniform orientation grid on the same simulated scan; orientation maps | about 1 min |
-| {doc}`Al1050: a basis from the bulk ODF <examples/al1050_odf_basis/al1050_odf_basis>` | Measured DanMAX data: integrated rings, counting gain, bulk ODF from coarse to fine, reconstruction | |
-| {doc}`Al1050: refining the basis <examples/al1050_odf_basis/al1050_refinement>` | Orientations and widths refined with the differentiable model: 14 % lower held-out deviance than with fixed kernels | about 9 min |
+| {doc}`Al1050: a basis from the bulk ODF, refined <examples/al1050_odf_basis/al1050_odf_basis>` | Measured DanMAX data: integrated rings, counting gain, bulk ODF from coarse to fine, reconstruction, then orientations and widths refined with the differentiable model: 23 % lower held-out deviance than with fixed kernels | about 17 min |
 | {doc}`Poisson data, gain and background <examples/poisson_gain/poisson_gain>` | Counting gain from repeated translations, a background under the rings, least squares against Poisson on held-out angles | |
 | {doc}`Indexed and local bases <examples/local_basis/local_basis>` | A basis from indexing, then a local basis: fewer coefficients, the same fit | |
 | {doc}`Refining a uniform grid <examples/orientation_refinement/orientation_refinement>` | Gauss-Newton steps on every kernel of a 4° grid, scored on held-out angles and against the true orientations | |
@@ -18,7 +17,6 @@ on one GPU (a 16 GB V100 unless noted). The simulated ones need only the data in
 
 examples/simulated/example_diffractom_pipeline
 examples/al1050_odf_basis/al1050_odf_basis
-examples/al1050_odf_basis/al1050_refinement
 examples/poisson_gain/poisson_gain
 examples/local_basis/local_basis
 examples/orientation_refinement/orientation_refinement
