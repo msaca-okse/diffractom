@@ -281,7 +281,8 @@ __kernel void pf_gen_evaluate(
     __global const ushort *cand_j, __global const int *cand_row, __global const int *cand_ptr,
     __global const float *coords, __global const float *poles, __global const int *axis_start,
     __global const float *axis_count, __global const float *inv_sigma2, __global const float *norm_factor,
-    __global const float *qw, __global const float *intens, __global float *cand_val, __global int *flag,
+    __global const float *qw, __global const float *intens, __global const float *kfac, const int use_kfac,
+    __global float *cand_val, __global int *flag,
     const int n_rows, const int n_flags, const int Kb, const int k0, const int C, const int P, const int A,
     const int S, const int S_eta, const int normalized, __global const int *omegas, const int use_om,
     __global const float *w, __global const float *ax_st, __global const float *ax_ct WP_DECL)
@@ -295,6 +296,7 @@ __kernel void pf_gen_evaluate(
     float v = pf_entry(coords, poles, axis_start, axis_count, qw, inv_sigma2[kg], norm_factor[kg], r, kg, c, p,
                        S, C, S_eta, P, A, w, ax_st, ax_ct WP_PASS);
     if (!normalized) v *= intens[p];   // as SCALE_PF_BY_INTENSITY_INPLACE
+    if (use_kfac) v *= kfac[(long)kg * P + p];   // per-orientation ring factor (set_ring_factors; e.g. a crystal's extinction)
     cand_val[i] = v;
     flag[i] = (v != 0.0f);
 }
