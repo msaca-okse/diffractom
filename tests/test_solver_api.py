@@ -73,9 +73,9 @@ def _problem():
     from conftest import cl_context
     from diffractom import Material, OrientationSet, SinglePhaseForwardOperator
     ctx, queue = cl_context()
-    cfg = {"Nx": 8, "Ny": 8, "My": 9, "N_Omega": 8, "angle_range": [0, 180], "cor_offset": 0.0, "N_eta": 12,
-           "eta_angle_range": [0, 360], "energy": 12.398 / 0.35, "k_direction_0": [0, 0, 1], "p_direction_0": [1, 0, 0],
-           "detector_direction_origin": [0, -1, 0], "detector_direction_positive_90": [0, 0, -1]}
+    cfg = {"Nx": 8, "Ny": 8, "translations": np.arange(9), "rotation_angles": (np.arange(8) + 0.5) * 22.5,
+           "rotation_motion": "continuous", "eta_angles": (np.arange(12) + 0.5) * 30, "energy": 12.398 / 0.35,
+           "eta_0_direction": [0, -1, 0], "eta_90_direction": [0, 0, -1]}
     mat = Material.from_lattice_parameters(a=4.05, crystal_system="cubic", wavelength_A=0.35,
                                            hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))
     np.random.seed(5)

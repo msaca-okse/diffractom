@@ -69,9 +69,8 @@ class SparsePFGenerator:
         self.scan = ExclusiveScanKernel(op.ctx, np.int32, "a+b", "0")
 
         # frame vectors rotated like the probed directions in detector_coordinates (R^T d)
-        cfg = op.cfg
-        d0, d90, p0, kd = (np.asarray(cfg[k], dtype=np.float64) for k in
-                           ("detector_direction_origin", "detector_direction_positive_90", "p_direction_0", "k_direction_0"))
+        d0, d90, p0, kd = (np.asarray(v, dtype=np.float64) for v in
+                           (op.eta_0_direction, op.eta_90_direction, op.beam_direction, op.rotation_axis))
         Rm = Rotation.from_rotvec(op.angles_subdivided[:, None] * kd).as_matrix()
         frames = np.concatenate([np.einsum("oij,i->oj", Rm, v) for v in (d0, d90, p0)], axis=1)
         # per ring, or per pole axis if the operator gives every reflection its own Bragg angle

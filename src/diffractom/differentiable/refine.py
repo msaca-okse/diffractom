@@ -35,7 +35,12 @@ def width_floor(op):
     azimuth). Much narrower kernels put all their intensity into one bin, where the data no longer tell their width
     (the bin integral hardly changes with it). On Al1050 (bins 1.44 x 1 deg, ODF basis at 0.6 deg) the floor 0.25 deg
     predicted the held-out angles better than 0.52 deg (held-out deviance 74.2 vs 75.5 after 8 steps)."""
-    d_omega = abs(float(op.angle_range[1]) - float(op.angle_range[0])) / op.N_Omega
+    if op.angle_range is not None:
+        d_omega = abs(float(op.angle_range[1]) - float(op.angle_range[0])) / op.N_Omega
+    elif op.rotation_motion == "step" and op.N_Omega > 1:     # bins without width: their spacing
+        d_omega = float(np.median(np.abs(np.diff(np.asarray(op.angles, np.float64)))))
+    else:
+        d_omega = float(np.min(op.rotation_widths))
     d_eta = abs(float(op.eta_angle_range[1]) - float(op.eta_angle_range[0])) / op.N_eta
     return 0.25 * min(d_omega, d_eta)
 
@@ -43,9 +48,9 @@ def width_floor(op):
 def quadrature_sigma_min(op):
     """The smallest kernel width (radians) that op's quadrature rule integrates within op.quadrature_tol (the bound
     of operators/quadrature.py, with the cut): narrower kernels need an operator built with a finer rule."""
-    from ..operators.quadrature import cut_share
+    from ..operators.quadrature import cut_share, omega_bin_width
     rule = op.quadrature
-    d_omega = (float(op.angle_range[1]) - float(op.angle_range[0])) / op.N_Omega
+    d_omega = omega_bin_width(op)
     d_eta = (float(op.eta_angle_range[1]) - float(op.eta_angle_range[0])) / op.N_eta
     share = cut_share(getattr(op, "pf_cutoff_sigma", None))
     tol = float(getattr(op, "quadrature_tol", 0.05))

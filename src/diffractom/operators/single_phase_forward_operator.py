@@ -14,7 +14,7 @@ from ..crystallography.intensity import as_intensity_model, group_reflections_in
 from ..crystallography.material import Material
 from ..utils.orientations import OrientationSet
 from . import fourier_radon
-from ._cfg import merge_cfg
+from ._cfg import merge_cfg, resolve_cfg, BEAM_DIRECTION, ROTATION_AXIS
 from .pf_eval import build_pf_program
 from .parallel_radon import ParallelRadon
 from .pf_kernels import build_pf_kernels
@@ -90,12 +90,13 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         Parameters
         ----------
         cfg : dict
-            Experiment configuration (keys: Nx, Ny, My, N_Omega, N_eta, angle_range,
-            energy (keV), detector_direction_origin, etc.; table in docs/DOCUMENTATION.md). Optional ``voxel_size``: the edge of a
-            reconstruction pixel in translation steps (detector bins), e.g. 0.5 for a grid twice as
-            fine as the scan (Nx, Ny then count the finer pixels; the image stays centred on the
-            rotation axis; coefficients are densities, so their scale does not change with it).
-            Not given: the image is Nx bins wide (pixel = one step for Nx >= Ny), as before.
+            The scan (keys and units: docs, configuration; diffractom.operators._cfg): Nx, Ny, translations
+            (rotation_axis_position, voxel_size), rotation_angles, rotation_motion (rotation_bin_width),
+            eta_angles, eta_0_direction, eta_90_direction, wavelength or energy. The keys of diffractom <= 0.3
+            (My, N_Omega, angle_range, cor_offset, detector_direction_origin, ...) still work, with a
+            DeprecationWarning, and give the same results. Without voxel_size the image is Nx translation steps
+            wide (one step per voxel for Nx >= Ny); a smaller voxel_size gives a finer grid on the same scan (the
+            image stays centered on the rotation axis; coefficients are densities, so their scale does not change).
         material : Material
             Crystallographic material with reflections and symmetry.
         grid : OrientationSet
@@ -247,7 +248,7 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
             "auto" (default): 3 when three such arrays take at most a quarter of the free device
             memory, else 0 (coefficients that large are streamed). Before 0.4: 3.
         **kwargs
-            Override any cfg key (e.g. ``N_Omega=50``).
+            Override any cfg key (e.g. ``Nx=64``).
         """
 
         self.reserve_coefficient_arrays = reserve_coefficient_arrays    # "auto" is resolved below (needs K)
@@ -260,14 +261,16 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         self.ctx, self.queue = context_and_queue(ctx, queue)
 
         
-        # Keyword arguments override cfg values (e.g. N_Omega=50 overrides cfg['N_Omega'])
+        # keyword arguments override cfg values (e.g. Nx=64 overrides cfg['Nx'])
         self.cfg = merge_cfg(cfg, kwargs, type(self).__name__)
         self.normalized = normalized
         self.intensity_model = as_intensity_model(intensity_model)
         self.material = material
         self.grid = grid
         self.verbose = verbose
-        self.N_eta = self.cfg['N_eta']
+        scan = resolve_cfg(self.cfg)
+        self.scan = scan
+        self.N_eta = scan.N_eta
         # reflections with the same two-theta form one ring (one data channel), or the given windows
         if rings is None:
             self.ring_reflections = group_reflections_into_rings(self.material)
@@ -283,23 +286,26 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         self.reflection_two_theta = bool(reflection_two_theta)
         self.N_peaks = len(self.ring_reflections)  # number of rings
         self.N_seg = self.N_peaks * self.N_eta
-        self.Nx = self.cfg['Nx']
-        self.Ny = self.cfg['Ny']
-        self.My = self.cfg['My']
-        self.N_Omega = self.cfg['N_Omega']
-        self.cor_offset = self.cfg['cor_offset']
-        vs = self.cfg.get('voxel_size')
-        # width of the image in detector bins (legacy: Nx, i.e. one bin per pixel for Nx >= Ny)
-        self.voxel_size = None if vs is None else float(vs)
-        self.image_width = float(self.Nx) if vs is None else float(vs) * max(self.Nx, self.Ny)
-        self.angle_range = np.array(self.cfg['angle_range'])/180*np.pi
-        delta = (self.angle_range[1] - self.angle_range[0]) / self.N_Omega
-        # projection angles: the centers of the N_Omega bins
-        self.angles = np.linspace(self.angle_range[0], self.angle_range[1], self.N_Omega, endpoint=False) + delta / 2
-        self.eta_angle_range = np.array(self.cfg.get('eta_angle_range', [0, 360])) / 180 * np.pi
-        eta_delta = (self.eta_angle_range[1] - self.eta_angle_range[0]) / self.N_eta
-        # Coarse eta bin centres
-        self.eta_angles = np.linspace(self.eta_angle_range[0], self.eta_angle_range[1], self.N_eta, endpoint=False) + eta_delta / 2
+        self.Nx, self.Ny, self.My = scan.Nx, scan.Ny, scan.My
+        self.N_Omega = scan.N_Omega
+        self.cor_offset = scan.cor_offset
+        # voxel edge in translation steps (None: the image is Nx detector bins wide, as before 0.4)
+        self.voxel_size = scan.voxel_size
+        self.image_width = scan.image_width
+        # the fixed frame (beam +x, rotation axis +z); the axis can be tilted by differentiable.update.set_geometry
+        self.beam_direction = np.array(BEAM_DIRECTION)
+        self.rotation_axis = np.array(ROTATION_AXIS)
+        self.eta_0_direction, self.eta_90_direction = scan.eta_0_direction, scan.eta_90_direction
+        self.wavelength = scan.wavelength
+        # rotation bins: projection angles (their centers) and the rotation each covers (radians); angle_range: the
+        # outer edges of equally wide contiguous bins, else None
+        self.rotation_motion = scan.rotation_motion
+        self.angle_range = scan.angle_range
+        self.angles = scan.angles
+        self.rotation_widths = scan.rotation_widths
+        # azimuthal bins (equally wide): edges and centers
+        self.eta_angle_range = scan.eta_angle_range
+        self.eta_angles = scan.eta_angles
         # --- quadrature over each (omega, eta) bin: the nodes angles_subdivided, eta_angles_subdivided
         # (N_Omega_subdivisions, N_eta_subdivisions per bin) and their weights ---
         setup_quadrature(self, quadrature, quadrature_tol, grid_sigma_min(self.grid))

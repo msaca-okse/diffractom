@@ -1,5 +1,6 @@
 """Forward and adjoint operators for pole-figure texture tomography."""
 
+from ._cfg import Scan, resolve_cfg, upgrade_cfg
 from .single_phase_forward_operator import SinglePhaseForwardOperator
 from .power import estimate_L_power
 from .local_forward_operator import LocalSinglePhaseForwardOperator
@@ -15,6 +16,9 @@ from .bragg_edge_tomographic_operator import (
 )
 
 __all__ = [
+    "Scan",
+    "resolve_cfg",
+    "upgrade_cfg",
     "SinglePhaseForwardOperator",
     "LocalSinglePhaseForwardOperator",
     "LocalSupport",

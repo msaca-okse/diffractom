@@ -45,11 +45,10 @@ def set_pf_parameters(op, rotations=None, sigma=None, two_theta=None, eta_offset
         op.eta_angles_subdivided = np.asarray(op.eta_angles_subdivided) + d
         geo_changed = True
     if axis_tilt is not None and np.any(np.asarray(axis_tilt) != 0):
-        k0 = np.asarray(op.cfg["k_direction_0"], np.float64)
+        k0 = np.asarray(op.rotation_axis, np.float64)
         e1, e2 = perp_basis(k0)
         q = Rotation.from_rotvec(axis_tilt[0] * e1 + axis_tilt[1] * e2).as_matrix()
-        op.cfg = dict(op.cfg)                      # do not change the caller's dict
-        op.cfg["k_direction_0"] = list(q @ k0)
+        op.rotation_axis = q @ k0
         geo_changed = True
     if not (pf_changed or geo_changed):
         return op
@@ -61,7 +60,7 @@ def _initial_geometry(op):
     """The geometry the operator was built with (recorded on the first call): rotation axis, azimuth grids, Bragg
     angles, centre of rotation."""
     if getattr(op, "_geo_initial", None) is None:
-        op._geo_initial = {"k0": np.asarray(op.cfg["k_direction_0"], np.float64).copy(),
+        op._geo_initial = {"k0": np.asarray(op.rotation_axis, np.float64).copy(),
                            "eta": tuple(np.array(a, dtype=np.float64) for a in
                                         (op.eta_angle_range, op.eta_angles, op.eta_angles_subdivided)),
                            "two_theta": np.asarray(op.two_theta_peaks, np.float64).copy(),
@@ -84,8 +83,7 @@ def set_geometry(op, eta_offset=None, axis_tilt=None, two_theta=None, cor=None, 
     if axis_tilt is not None:
         e1, e2 = perp_basis(g0["k0"])
         q = Rotation.from_rotvec(axis_tilt[0] * e1 + axis_tilt[1] * e2).as_matrix()
-        op.cfg = dict(op.cfg)
-        op.cfg["k_direction_0"] = list(q @ g0["k0"])
+        op.rotation_axis = q @ g0["k0"]
         geo_changed = True
     if two_theta is not None:
         op._ring_two_theta = np.asarray(two_theta, np.float32).reshape(op.N_peaks).copy()
