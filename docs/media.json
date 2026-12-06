@@ -232,23 +232,23 @@
    "about": "One detector frame unrolled into azimuth and scattering angle, ring windows summed (README A2), light."
   },
   "fitting_uni.webp": {
-   "bytes": 1670414,
-   "sha256": "13f927937e77be89b272777ce5464f5efb01ab1e021fa97cc3baab56b5adea92",
-   "about": "100 SPDHG epochs (Poisson loss) on Al1050 with the uniform grid (82 198 orientations, 2 deg kernels): rod, map, predicted vs measured ring 111 (How it works, step 4)."
+   "bytes": 4323466,
+   "sha256": "51423afacb7884f3a5f3a9144077cf80ac03b065d13463bd5797644e40ff00f0",
+   "about": "100 SPDHG epochs (Poisson loss) on Al1050 with the uniform grid (82 198 orientations, 2 deg kernels): rod, map, predicted vs measured ring 111 (How it works, step 4). Lossless (lossy WebP drew dark seams between voxels)."
   },
   "fitting_uni.poster.webp": {
-   "bytes": 90856,
-   "sha256": "f908bf6605290b9edf6e1b95bb07f8bc04796aecba584af275c81546ad79f2b4",
+   "bytes": 343878,
+   "sha256": "89cf138f2a4589bc28154dcf9e3694f05799cabf2b3fa6425770ebefbfe5d703",
    "about": "Last frame of fitting_uni.webp."
   },
   "al1050_uni_light.webp": {
-   "bytes": 74846,
-   "sha256": "711a3fb7c25d000e2a9b6b028e9a55eda642fa6d242cce47c5734b3f0d4edf24",
+   "bytes": 83592,
+   "sha256": "5b239bec9fdb6bc0cbf0f4037a212f73396793d1070c03fdf71817e78237d714",
    "about": "Al1050 orientation map from the uniform-grid SPDHG fit, with lattice cells of selected grains, light (How it works, result)."
   },
   "al1050_uni_dark.webp": {
-   "bytes": 73204,
-   "sha256": "35c2b2969288d83a6bc56e325cb187c5ba394ffa11bc000f00470bb415a01bc2",
+   "bytes": 82906,
+   "sha256": "4a303cbe31c3f3d47b6fd385293a12d146a2c03c559a6ed1ec4998f8e15a14f3",
    "about": "The same, dark."
   }
  }
