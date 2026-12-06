@@ -183,7 +183,7 @@ Setup:
 The pipeline of the {doc}`Al1050 tutorial <tutorials/examples/al1050_odf_basis/al1050_odf_basis>`:
 
 - Setup: 250 rotation bins of 1.44°, every fifth block of 5 held out; Poisson deviance with the counting gain.
-  Basis: the orientations of the 1° level of the bulk ODF above 3 % of its maximum (K 11 022), kernels of 0.6°; 30
+  Basis: the orientations of the 1° level of the bulk ODF above 3 % of its maximum (K 11 032), kernels of 0.6°; 30
   SPDHG epochs.
 - Then `OrientationRefiner(op, loss).run(x)` with its defaults: Gauss-Newton steps on the rotation and width of
   every kernel, each followed by 5 SPDHG epochs, until the fitted deviance falls by less than 0.5 % in two steps in
@@ -191,8 +191,8 @@ The pipeline of the {doc}`Al1050 tutorial <tutorials/examples/al1050_odf_basis/a
 
 | | held-out deviance per data point (photons) |
 |---|---|
-| start, 30 SPDHG epochs | 97.03 |
-| control, 50 epochs more | 94.78 |
+| start, 30 SPDHG epochs | 97.00 |
+| control, 50 epochs more | 94.74 |
 | refined, 10 steps | **72.46** |
 
 - The refined basis predicts the rotation bins the fit did not see 23.5 % better than the control.
