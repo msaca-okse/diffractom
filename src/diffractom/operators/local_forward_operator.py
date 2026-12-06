@@ -117,9 +117,11 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
 
     coefficient_layout = "local"
 
-    def __init__(self, cfg, material, grid, max_gb, support: LocalSupport, verbose=False, split_patches=True,
+    def __init__(self, cfg, material, grid, max_gb=None, support: LocalSupport = None, verbose=False, split_patches=True,
                  merge_gap=2, min_box_fill=0.5, restrict_to_fov=True, spatial_order=True, pf_chunk=None, **kwargs):
         t0 = time.perf_counter()
+        if support is None:
+            raise TypeError("LocalSinglePhaseForwardOperator needs support (a LocalSupport)")
         projector = kwargs.pop("projector", "native")
         if projector not in ("native", "auto"):
             raise ValueError("LocalSinglePhaseForwardOperator has its own projector (the native discretisation); "

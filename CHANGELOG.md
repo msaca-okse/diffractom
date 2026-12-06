@@ -26,6 +26,18 @@ Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3
   (`differentiable.set_pf_parameters`, the refiner's steps): kernels that widen no longer run the GPU out of memory;
   fewer batches are stored instead. A rebuild of an operator set up sparse stays sparse (it could switch to the
   dense path, which such an operator cannot run).
+- `OrientationRefiner.run(x)` needs no more arguments: the coefficient refit defaults to 5 `SPDHG` epochs of the
+  refiner's `Poisson` loss, and the number of steps to "until the deviance on the fitted angles falls by less than
+  0.5 % in two steps in a row, at most 20" (`tol`, `patience`, `max_steps`). `run(x, solve, n_steps)` works as
+  before; `callback(step, x)` is called after every step.
+
+### Operator memory defaults
+- `max_gb` (`SinglePhaseForwardOperator`, `LocalSinglePhaseForwardOperator`) is optional: 2 GB by default (the value
+  of the examples and benchmarks), a quarter of the device memory on devices with less than 8 GB.
+- `reserve_coefficient_arrays="auto"` (new default, was 3): 3 when three coefficient-sized arrays take at most a
+  quarter of the free device memory, else 0 (coefficients that large are streamed from host memory). Larger
+  problems built without this argument get a larger automatic sparse-PF budget, so more of the matrix is stored;
+  pass `reserve_coefficient_arrays=3` for the old budget (FISTA on GPU arrays with a large basis).
 
 ### OpenCL context
 - Operators built without `ctx`/`queue` share one context and queue per process (`utils.context.default_context`).
@@ -37,8 +49,8 @@ Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3
 - New `examples/al1050_odf_basis/`: measured DanMAX Al1050 data, orientation basis from the bulk ODF (coarse to
   fine, no indexing), Poisson texture tomography with SPDHG; with the integration script, detector calibration and
   mask, and the material parameters.
-- `examples/al1050_odf_basis/al1050_refinement.ipynb`: the orientations and widths of that basis refined by
-  Gauss-Newton steps (`OrientationRefiner`), scored on held-out rotation angles against a control.
+- The Al1050 example then refines the orientations and widths of that basis (`OrientationRefiner`), scored on
+  held-out rotation angles against a control.
 
 ### Removed
 - `MultiPhaseForwardOperator`: use one operator per phase and `SumOperator` (below). The 2θ-bin model it implemented

@@ -271,3 +271,59 @@ def test_em_scales_matches_host_update():
         de = np.bincount(ch, weights=(Pd[j] * w).sum(axis=(0, 1)), minlength=4)
         ref[j] = a0[j] * nu / de
     np.testing.assert_allclose(a, ref, rtol=2e-5)
+
+
+def test_operator_memory_defaults():
+    """max_gb None: 2 GB (a quarter of the device memory below 8 GB); reserve_coefficient_arrays "auto": 3 for
+    coefficients this small; explicit values are kept."""
+    from diffractom import SinglePhaseForwardOperator
+    from diffractom.operators.single_phase_forward_operator import default_batch_gb
+    ctx, queue = _context()
+    ref = _operator(ctx, queue, "sparse")
+    op = SinglePhaseForwardOperator(cfg=dict(ref.cfg), material=ref.material, grid=ref.grid, normalized=True,
+                                    pf_mode="sparse", ctx=ctx, queue=queue)
+    assert op.pf_batch_max_gb == default_batch_gb(queue.device) == min(2.0, 0.25 * queue.device.global_mem_size / 1024**3)
+    assert op.reserve_coefficient_arrays == 3
+    op2 = SinglePhaseForwardOperator(cfg=dict(ref.cfg), material=ref.material, grid=ref.grid, max_gb=0.5,
+                                     normalized=True, pf_mode="sparse", reserve_coefficient_arrays=0, ctx=ctx, queue=queue)
+    assert op2.pf_batch_max_gb == 0.5 and op2.reserve_coefficient_arrays == 0
+    with pytest.raises(ValueError):
+        SinglePhaseForwardOperator(cfg=dict(ref.cfg), material=ref.material, grid=ref.grid, normalized=True,
+                                   pf_mode="sparse", reserve_coefficient_arrays="many", ctx=ctx, queue=queue)
+    x = np.random.default_rng(0).random(op.coeff_shape).astype(np.float32)
+    assert np.allclose(op.direct(x), ref.direct(x), rtol=1e-5, atol=1e-6)   # other batches, the same operator
+
+
+def test_orientation_refiner_run_defaults():
+    """run(x) without solve and n_steps: SPDHG epochs of the refiner's loss between the steps, until the fitted
+    deviance falls by less than tol twice in a row; n_steps fixes the count; the callback sees every step."""
+    from scipy.spatial.transform import Rotation
+    from diffractom import SPDHG, Poisson
+    from diffractom.differentiable import OrientationRefiner, set_pf_parameters
+    ctx, queue = _context()
+    op = _operator(ctx, queue, "sparse")
+    rng = np.random.default_rng(12)
+    x_true, b = _data(op, rng, density=0.15, gain=0.01)
+    U0, s0 = np.asarray(op.grid_rot_cpu, np.float64).copy(), np.asarray(op.sigma_cpu).copy()
+    d = rng.normal(size=(op.K, 3))
+    d *= np.radians(0.3) / np.linalg.norm(d, axis=1, keepdims=True)
+    U1 = Rotation.from_rotvec(d).as_matrix() @ U0
+    loss = Poisson(b, gain=0.01)
+    set_pf_parameters(op, rotations=U1)
+    x0 = SPDHG(op, loss).run(20)
+    ref = OrientationRefiner(op, loss, sigma_min_deg=0.5)
+    seen, f_start = [], ref.loss(x0)
+    ref.run(x0, tol=1e-3, max_steps=12, callback=lambda step, x: seen.append(step))
+    h = ref.history
+    assert seen == [i["step"] for i in h] == list(range(1, len(h) + 1))
+    assert h[-1]["f_fit"] < f_start
+    small = [i["decrease"] < 1e-3 for i in h]
+    if len(h) < 12:                                       # stopped by the rule: the last two decreases are small
+        assert small[-1] and small[-2]
+    assert not any(a and b for a, b in zip(small[:-2], small[1:-1]))   # and it did not stop earlier
+    set_pf_parameters(op, rotations=U1, sigma=s0)
+    ref2 = OrientationRefiner(op, loss, sigma_min_deg=0.5)
+    ref2.run(x0, n_steps=3, tol=1.0)                      # a fixed count ignores the rule
+    assert len(ref2.history) == 3
+    with pytest.raises(ValueError):
+        OrientationRefiner(op, b, gain=0.01, sigma_min_deg=0.5).run(x0)   # no Poisson loss: solve= needed
