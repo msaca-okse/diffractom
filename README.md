@@ -206,7 +206,7 @@ prediction = op.direct(x)            # (N_Omega, My, N_eta, N_rings)
 ```
 <!-- basic-usage:end -->
 
-Every key of `cfg` is listed in the [configuration reference](https://msaca-okse.github.io/diffractom/user-guide/geometry.html); any key can
+Every key of `cfg` is listed on the [geometry page](https://msaca-okse.github.io/diffractom/user-guide/geometry.html); any key can
 also be passed as a keyword argument of the operator. The solvers constrain the reconstruction to the field of
 view by default (`support="fov"`: the pixels whose center projects onto the detector at every angle; for a full
 rotation, the disk about the rotation axis that stays inside the translation range); `support=None`
@@ -214,20 +214,21 @@ disables it, and an `(Ny, Nx)` boolean array gives a custom support.
 
 ### Losses, regularizers and solvers
 
-| solver | loss | regularizers | step parameters |
-|---|---|---|---|
-| `SPDHG(op, loss, reg, subsets=M)` (recommended) | Poisson | L1, TV, TreeTV | `rho="auto"` |
-| `PDHG(op, loss, reg)` | Poisson, LeastSquares | L1 | `rho="auto"` |
-| `FISTA(op, loss, reg)` | LeastSquares, Huber | L1, TV | `L="auto"` (power iteration) |
-| `FISTA(op, loss, reg)` | Poisson | L1 | none (backtracking) |
-| `OSEM(op, loss, reg, subsets=M)` | Poisson | L1 | none |
+Every solver takes every loss with `L1`, `TV` or both, and they reach the same minimum:
+
+| solver | when |
+|---|---|
+| `SPDHG(op, loss, reg, subsets=M)` | the default: the fewest passes over the data |
+| `PDHG(op, loss, reg)` | deterministic primal-dual |
+| `FISTA(op, loss, reg)` | accelerated proximal gradient |
+| `OSEM(op, loss, reg, subsets=M)` | multiplicative updates (EM; `subsets=None`: MLEM) |
 
 `Poisson(b, gain=..., weights=..., background=..., rows=...)` is the likelihood of photon-counting data, the
-default choice; `LeastSquares(b, weights=...)` and `Huber(b, delta, weights=...)` are the alternatives. A loss also
-scores a prediction, e.g. on rotation angles held out of the fit: `loss(op.direct(x), rows=~fitted, per_point=True)`.
-The solver classes of diffractom 0.3 (`SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`, `OSEMPoisson`,
-`FISTAHuber`) still work and warn that they are deprecated. Details: [losses, regularizers and
-solvers](https://msaca-okse.github.io/diffractom/user-guide/data-terms.html).
+default choice; `Huber(b, delta, weights=...)` is the robust alternative, and without `delta` it is least squares
+(`LeastSquares(b, weights=...)` is the same). A loss also scores a prediction, e.g. on rotation angles held out of
+the fit: `loss(op.direct(x), rows=~fitted, per_point=True)`. The solver classes of diffractom 0.3 (`SPDHGPoisson`,
+`PDHGPoisson`, `FISTAPoisson`, `OSEMPoisson`, `FISTAHuber`) still work and warn that they are deprecated. Details:
+[losses, regularizers and solvers](https://msaca-okse.github.io/diffractom/user-guide/data-terms.html).
 
 ### Orientation bases
 
@@ -238,16 +239,17 @@ solvers](https://msaca-okse.github.io/diffractom/user-guide/data-terms.html).
   kernels of a fraction of a degree. Far fewer orientations and sharper maps where indexing works.
 - **From the bulk ODF** (`odf_basis.reconstruct_odf`, `basis_from_odf`): the data summed over all translations,
   fitted coarse to fine; the support of the finest level is the basis. Needs no indexing (the example above).
-- **Local basis** (`LocalSinglePhaseForwardOperator`, `LocalSupport`): each orientation only in the voxels where it
-  occurs; 2-5 % of the coefficients and 4-13× faster iterations.
+- **Local basis** (experimental, `diffractom.experimental`): each orientation only in the voxels where it occurs;
+  2-5 % of the coefficients and 4-13× faster iterations.
 
 More in the [user guide](https://msaca-okse.github.io/diffractom/user-guide/orientation-bases.html).
 
 ## Documentation
 
 The documentation at **[msaca-okse.github.io/diffractom](https://msaca-okse.github.io/diffractom/)** has the
-[user guide](https://msaca-okse.github.io/diffractom/user-guide/index.html) (the geometry and the scan, losses, regularizers and solvers, held-out evaluation,
-the local basis, structure factors, several phases, GPU memory, the derivatives of the forward model), the
+[user guide](https://msaca-okse.github.io/diffractom/user-guide/index.html) (the geometry and the scan, preparing the data, orientation bases, losses, regularizers and solvers; then held-out
+evaluation, refinement, structure factors, several phases, GPU memory, the derivatives of the forward model and the
+experimental parts), the
 [tutorials](https://msaca-okse.github.io/diffractom/tutorials/index.html) (the notebooks of [`examples/`](examples/) with their outputs) and the
 [API reference](https://msaca-okse.github.io/diffractom/api/index.html). It is built from this repository at every push to `main`.
 

@@ -17,6 +17,22 @@ Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3
 - `use_flat_data()` (`diffractom.utils.arrays`): a transition aid for scripts written for the flat data shape.
   The old cfg keys, the flat data shape and `use_flat_data` will be removed in a future version.
 
+### Every solver with every loss and regularizer
+- `FISTA`, `PDHG`, `SPDHG` and `OSEM` each take the Poisson loss and the Huber loss, with `L1`, `TV` or both. On one
+  small problem all four reach the same objective for every combination (FISTA, PDHG, SPDHG and MLEM within
+  2e-4 of each other, OSEM with 4 subsets within 4e-3; `tests/test_solver_matrix.py`). New in the engines: FISTA with Poisson + TV (TV proximal step in the
+  diagonal metric of the backtracking step, `optimization.tv_metric`); PDHG with least squares / Huber and TV (TV as a
+  second dual block); SPDHG with least squares / Huber (closed-form dual steps, automatic rho); OSEM with least
+  squares / Huber (ISRA, IRLS weights for Huber) and TV (EM-TV). `TreeTV` stays SPDHG's (local basis, experimental).
+- `Huber(b)` without `delta` is least squares; `LeastSquares(b, weights)` is the same loss (a subclass).
+- Changed results:
+  - `FISTA` with `TV(weight)`: the TV weight is now `weight` (an exact proximal step). Before, the TV step of
+    `prox_kind="nonneg_tv"` had an effective weight of `weight x L`. The deprecated `FISTAHuber(prox_kind=
+    "nonneg_tv", lam=)` keeps the old step.
+  - `OSEM` with `L1` and `subsets=M > 1`: the weight enters each subset update as `weight / M`, so the fixed point
+    minimizes the same objective as the other solvers. Before, OSEM's fixed point had `M x weight`. MLEM
+    (`subsets=None`) and the deprecated `OSEMPoisson` are unchanged.
+
 ### Experimental (`diffractom.experimental`; the interface may change)
 - `mean_shift_orientations`: the orientation of each voxel as the maximum of its ODF next to its strongest kernel
   (mean shift), between the basis orientations.
@@ -34,7 +50,7 @@ Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3
   rows=..., per_point=...)` scores a prediction); `L1(weight)`, `TV(weight)`, `TreeTV(tree, weight)`; `FISTA`, `PDHG`,
   `SPDHG`, `OSEM(operator, loss, regularizer, ...)`, `.run(n, x0=None)`, `.describe()`. The step parameters are
   automatic (`FISTA` with least squares or Huber: `L="auto"`, 1.1 x a power-iteration estimate; `rho="auto"` as
-  before). Unavailable combinations raise `NotImplementedError`.
+  before).
 - Deprecated (they still work, with a `DeprecationWarning`): `FISTAHuber`, `FISTAPoisson`, `PDHGPoisson`,
   `SPDHGPoisson`, `OSEMPoisson`. The new solvers run them as engines: the same iterates bitwise as the old calls.
 - `odf_basis.refine_orientations` (the refinement step of `reconstruct_odf`, public); `reconstruct_odf(fit=)` takes

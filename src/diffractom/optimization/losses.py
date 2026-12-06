@@ -4,8 +4,8 @@ A loss holds the data b, shaped as the operator's data_shape (N_Omega, My, N_eta
 mu = A x with them. It is given to a solver together with the operator (FISTA, PDHG, SPDHG, OSEM in
 diffractom.optimization.solvers), and it scores a prediction: ``loss(op.direct(x), rows=held)``::
 
-    LeastSquares(b, weights)            1/2 sum_i w_i (mu_i - b_i)^2
     Huber(b, delta, weights)            sum_i w_i h_delta(mu_i - b_i)   (quadratic below delta, linear above)
+    LeastSquares(b, weights)            1/2 sum_i w_i (mu_i - b_i)^2    (= Huber with delta = inf)
     Poisson(b, gain, weights, background)
                                         sum_i w_i / g_i [mu_i' - b_i + b_i log(b_i / mu_i')],
                                         mu_i' = max(mu_i, 0) + bg_i + eps_counts g_i
@@ -90,29 +90,15 @@ class Loss:
         return _row_index(rows, self.data_shape[0])
 
 
-class LeastSquares(Loss):
-    """1/2 sum_i w_i (mu_i - b_i)^2 (module docstring)."""
-
-    huber_delta = np.inf
-
-    def __call__(self, prediction, rows="fitted"):
-        """The loss of a prediction (data shape) over `rows` ("fitted", "all", a bool mask or indices)."""
-        b, mu = _host(self.b), _host(prediction).reshape(self.data_shape)
-        w = None if self.weights is None else _broadcast(_host(self.weights), self.data_shape, "weights")
-        total = 0.0
-        for a in self._rows_for(rows):
-            r = (mu[a] - b[a]).astype(np.float64)
-            total += 0.5 * float(np.sum(r * r if w is None else w[a] * r * r))
-        return total
-
-
 class Huber(Loss):
     """sum_i w_i h_delta(mu_i - b_i): h(r) = r^2 / 2 for |r| <= delta, delta (|r| - delta / 2) above (module
-    docstring). delta in data units; np.inf is LeastSquares."""
+    docstring). delta in data units; the default np.inf is least squares (LeastSquares)."""
 
-    def __init__(self, b, delta, weights=None, rows=None):
+    def __init__(self, b, delta=np.inf, weights=None, rows=None):
         super().__init__(b, weights, rows)
         self.huber_delta = float(delta)
+        if not self.huber_delta > 0:
+            raise ValueError("Huber: delta must be > 0 (np.inf: least squares)")
 
     def __call__(self, prediction, rows="fitted"):
         b, mu = _host(self.b), _host(prediction).reshape(self.data_shape)
@@ -123,6 +109,23 @@ class Huber(Loss):
             r = np.abs((mu[a] - b[a]).astype(np.float64))
             h = np.where(r <= d, 0.5 * r * r, d * (r - 0.5 * d))
             total += float(np.sum(h if w is None else w[a] * h))
+        return total
+
+
+class LeastSquares(Huber):
+    """1/2 sum_i w_i (mu_i - b_i)^2: Huber with delta = inf (module docstring)."""
+
+    def __init__(self, b, weights=None, rows=None):
+        super().__init__(b, np.inf, weights, rows)
+
+    def __call__(self, prediction, rows="fitted"):
+        """The loss of a prediction (data shape) over `rows` ("fitted", "all", a bool mask or indices)."""
+        b, mu = _host(self.b), _host(prediction).reshape(self.data_shape)
+        w = None if self.weights is None else _broadcast(_host(self.weights), self.data_shape, "weights")
+        total = 0.0
+        for a in self._rows_for(rows):
+            r = (mu[a] - b[a]).astype(np.float64)
+            total += 0.5 * float(np.sum(r * r if w is None else w[a] * r * r))
         return total
 
 

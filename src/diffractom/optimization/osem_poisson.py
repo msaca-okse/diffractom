@@ -22,6 +22,24 @@ remains the default. Without regularization EM (as every maximum-likelihood fit)
 constrain it (basalt: into the vesicles); lam > 0 (an l1 penalty, as prox_kind="nonneg_l1" in the other solvers)
 damps it. (A one-step-late TV, tried on the phyllite, did not change the held-out deviance; not included.)
 
+Regularization: lam sum(x) + tv sum_k TV(x_k), the same objective as the other solvers. With M subsets every
+subset update treats its data as 1 / M of the problem, so the weights enter per subset as lam / M and tv / M (with
+lam alone per subset, as before diffractom 0.4 and still in the deprecated name OSEMPoisson, OSEM's fixed point
+had M x lam). TV (Sawatzky et al. 2008, EM-TV):
+after the EM step x_EM, the proximal step of tv / M TV in the EM surrogate's metric (weights (s + lam / M) / x),
+solved as in optimization.tv_metric (warm-started dual, tv_niter inner iterations). The metric takes x at no less
+than 1e-3 x the mean of the start, so that a coefficient the TV step has set to zero can grow again (EM alone cannot
+move a zero).
+
+Least squares and Huber (loss="least_squares" / "huber"): the multiplicative update of nonnegative least squares
+(ISRA; Daube-Witherspoon & Muehllehner 1986, De Pierro 1987),
+
+    x <- max(0, x A_m^T(om (b - bg)) / (A_m^T(om A_m x) + lam / M)),   om = w (least squares)
+                                                                        or w min(1, delta / |A x + bg - b|) (Huber)
+
+(the Huber weights om are those of iteratively reweighted least squares: the quadratic through the current residual
+majorizes the Huber function). Two subset adjoints per update instead of one; no step size; the same start.
+
 Memory: x and the back-projection (coefficient-sized, on the GPU), one sensitivity A_m^T(w / g) per subset
 (store_sensitivities=True; False recomputes it in every iteration: an extra subset adjoint), and three data-sized
 arrays. The coefficients are not streamed: they must fit on the GPU with these arrays.
@@ -40,15 +58,29 @@ from ..utils.arrays import as_host, check_device
 class OSEMPoisson:
     """Ordered-subsets EM for the Poisson deviance (module docstring)."""
 
+    _legacy = False      # True in the deprecated public name (diffractom.OSEMPoisson): lam per subset
+
     def __init__(self, operator, *, subsets=8, lam=0.0, support="fov", eps_counts=1e-3, seed=0,
-                 store_sensitivities=True):
+                 store_sensitivities=True, loss="poisson", huber_delta=np.inf, tv=0.0, tv_niter=20):
         """subsets: the number of interleaved angle subsets, or a list of angle-index arrays (passed to
         operator.set_omega_subsets, as SPDHGPoisson's; evaluation.interleaved_subsets builds them from a held-out
         split; angles in no subset are not fitted), or None: MLEM over all angles (subset=None in the operator calls;
         any operator with direct_cl / adjoint_cl; hold data out with zero weights). lam: weight of the l1 penalty
         lam sum(x) (photons per coefficient unit, as the deviance). support: "fov", None or an (Ny, Nx) array (dense
         layout, as in the other solvers); the local-basis operator uses its own allowed coefficients
-        (coefficient_mask). seed: the order of the subsets within each epoch."""
+        (coefficient_mask). seed: the order of the subsets within each epoch. loss: "poisson", "least_squares" or
+        "huber" (huber_delta in data units). tv, tv_niter: the TV weight (0: none; dense layout) and the inner
+        iterations of its proximal step (module docstring)."""
+        if loss not in ("poisson", "least_squares", "huber"):
+            raise ValueError("loss must be 'poisson', 'least_squares' or 'huber'")
+        self.loss_kind = loss
+        self.huber_delta = float(huber_delta) if loss == "huber" else np.inf
+        self.tv = float(tv)
+        self.tv_niter = int(tv_niter)
+        if self.tv < 0:
+            raise ValueError("tv must be >= 0")
+        if self.tv > 0 and getattr(operator, "coefficient_layout", "dense") == "local":
+            raise NotImplementedError("OSEM with TV needs (K, Ny, Nx) coefficient images (the dense layout)")
         self.op = operator
         self.ctx, self.queue = operator.ctx, operator.queue
         if subsets is None:
@@ -76,9 +108,41 @@ class OSEMPoisson:
                       "float lam",
             "const int ok = pm ? mask[i % pm] : 1; const float s = sens[i]; "
             "x[i] = !ok ? 0.0f : (s > 0.0f ? x[i] * back[i] / (s + lam) : x[i])", "osem_update")
+        # the EM (or ISRA) step into xem and the metric E = x / (den + lam) of the TV step (0: not free)
+        self._em_metric = ElementwiseKernel(
+            self.ctx, "float *xem, float *E, const float *x, const float *num, const float *den, "
+                      "const unsigned char *mask, unsigned long pm, float lam, float xmin",
+            "const int ok = pm ? mask[i % pm] : 1; const float d = den[i] + lam; const float xi = x[i]; "
+            "xem[i] = !ok ? 0.0f : (d > 0.0f ? fmax(0.0f, xi * num[i] / d) : xi); "
+            "E[i] = (ok && d > 0.0f) ? fmax(xi, xmin) / d : 0.0f", "osem_em_metric")
+        # ISRA: x = max(0, x num / (den + lam))
+        self._isra = ElementwiseKernel(
+            self.ctx, "float *x, const float *num, const float *den, const unsigned char *mask, unsigned long pm, "
+                      "float lam",
+            "const int ok = pm ? mask[i % pm] : 1; const float d = den[i] + lam; "
+            "x[i] = !ok ? 0.0f : (d > 0.0f ? fmax(0.0f, x[i] * num[i] / d) : x[i])", "osem_isra")
+        # least squares / Huber weights om = w min(1, delta / |pred - c|): r1 = om c, r2 = om pred
+        self._irls = ElementwiseKernel(
+            self.ctx, "float *r1, float *r2, const float *pred, const float *c, const float *w, float delta",
+            "const float res = fabs(pred[i] - c[i]); "
+            "const float om = w[i] * ((res > delta) ? delta / res : 1.0f); r1[i] = om * c[i]; r2[i] = om * pred[i]",
+            "osem_irls")
+        from pyopencl.reduction import ReductionKernel
+        self._huber_value = ReductionKernel(
+            self.ctx, np.float64, neutral="0", reduce_expr="a+b",
+            map_expr="w[i] * ((fabs((double)pred[i] - (double)c[i]) <= delta) ? "
+                     "0.5 * ((double)pred[i] - (double)c[i]) * ((double)pred[i] - (double)c[i]) : "
+                     "delta * (fabs((double)pred[i] - (double)c[i]) - 0.5 * delta))",
+            arguments="const float *pred, const float *c, const float *w, const double delta")
         self.iter_stats = []
         self.final_f = None
         self.start_floor_used = None
+
+    def _tv_value(self, tvm, x):
+        """TV(x) over the allowed coefficients (support)."""
+        ok = clarray.to_device(self.queue, np.resize(self.mask.get().astype(np.float32), int(np.prod(x.shape)))
+                               .reshape(x.shape)) if self.pmask else clarray.zeros(self.queue, x.shape, np.float32) + 1
+        return tvm.value(x, ok)
 
     def _fwd(self, x, out, m):
         if self.subsets is None:
@@ -115,17 +179,48 @@ class OSEMPoisson:
             fit = np.zeros(dshape[0], bool)
             for s in self.subsets:
                 fit[np.asarray(s, np.int64)] = True
-        pt = PoissonTerm(q, dshape, b, weights, gain, background, fit, self.eps_counts)
+        poisson = self.loss_kind == "poisson"
+        # the weights per subset update (module docstring); the deprecated name keeps lam per subset (<= 0.3)
+        lam_m = np.float32(self.lam if self._legacy else self.lam / self.M)
         pred = clarray.zeros(q, dshape, np.float32)
         r = clarray.empty(q, dshape, np.float32)
-        wg = clarray.empty(q, dshape, np.float32)
-        pt.weight_over_gain(wg)
         back = clarray.empty(q, cshape, np.float32)
-        n_sens = self.M if self.store_sensitivities else 1
-        sens = [clarray.empty(q, cshape, np.float32) for _ in range(n_sens)]
-        if self.store_sensitivities:
-            for m in range(self.M):
-                self._adj(wg, sens[m], m)
+        if poisson:
+            pt = PoissonTerm(q, dshape, b, weights, gain, background, fit, self.eps_counts)
+            wg = clarray.empty(q, dshape, np.float32)
+            pt.weight_over_gain(wg)
+            n_sens = self.M if self.store_sensitivities else 1
+            sens = [clarray.empty(q, cshape, np.float32) for _ in range(n_sens)]
+            if self.store_sensitivities:
+                for m in range(self.M):
+                    self._adj(wg, sens[m], m)
+        else:  # least squares / Huber: c = b - bg, data-shaped weights (0 on the angles not fitted)
+            from ..optimization.losses import _broadcast
+            bh = np.asarray(b.get() if isinstance(b, clarray.Array) else b, np.float32).reshape(dshape)
+            ch = bh - (_broadcast(np.asarray(background.get() if hasattr(background, "get") else background,
+                                             np.float32), dshape, "background") if background is not None else 0.0)
+            wh = (np.ones(dshape, np.float32) if weights is None else
+                  np.array(_broadcast(np.asarray(weights.get() if hasattr(weights, "get") else weights, np.float32),
+                                      dshape, "weights"), np.float32))
+            if fit is not None:
+                wh = wh * fit.reshape((-1,) + (1,) * (len(dshape) - 1))
+            c_dev = clarray.to_device(q, np.ascontiguousarray(ch, np.float32))
+            w_dev = clarray.to_device(q, np.ascontiguousarray(wh, np.float32))
+            r2 = clarray.empty(q, dshape, np.float32)
+            den = clarray.empty(q, cshape, np.float32)
+            delta = np.float32(self.huber_delta if np.isfinite(self.huber_delta) else np.finfo(np.float32).max)
+
+        def data_value(p_):
+            if poisson:
+                return pt.deviance(p_)
+            return float(self._huber_value(p_, c_dev, w_dev, np.float64(self.huber_delta)).get())
+
+        tvm = None
+        if self.tv > 0:
+            from .tv_metric import MetricTV
+            tvm = MetricTV(q, cshape, self.tv / self.M, self.tv_niter)
+            xem = clarray.empty(q, cshape, np.float32)
+            E = clarray.empty(q, cshape, np.float32)
 
         # start
         n = int(np.prod(cshape))
@@ -136,6 +231,14 @@ class OSEMPoisson:
             pos = xh[xh > 0]
             if pos.size:
                 floor = float(start_floor) * float(np.median(pos))
+            elif not poisson:
+                # flat start c minimizing the weighted misfit of c A 1: c = <A 1, w (b - bg)> / <A 1, w A 1>
+                ones = clarray.to_device(q, allowed.astype(np.float32).reshape(cshape))
+                op.direct_cl(ones, pred)
+                num_ = float(clarray.dot(pred * w_dev, c_dev, dtype=np.float64).get())
+                den_ = float(clarray.dot(pred * w_dev, pred, dtype=np.float64).get())
+                floor = max(num_, 0.0) / den_ if den_ > 0 else 1.0
+                floor = floor if floor > 0 else 1.0
             else:
                 # flat start c: c sum_j (A_fit^T(w/g))_j = sum_fitted (w/g)(b - bg), the sum over the allowed j
                 st = 0.0
@@ -151,6 +254,7 @@ class OSEMPoisson:
             xh = np.where(allowed, np.maximum(xh, floor), 0.0)
             self.start_floor_used = floor
         x.set(xh.astype(np.float32).reshape(cshape))
+        xmin = np.float32(1e-3 * float(xh[allowed].mean()) if allowed.any() else 0.0)
 
         self.iter_stats = []
         f = None
@@ -159,20 +263,35 @@ class OSEMPoisson:
             for m in order:
                 m = int(m)
                 self._fwd(x, pred, m)
-                pt.em_ratio(pred, r)
-                self._adj(r, back, m)
-                if self.store_sensitivities:
-                    s = sens[m]
+                if poisson:
+                    pt.em_ratio(pred, r)
+                    self._adj(r, back, m)
+                    if self.store_sensitivities:
+                        s = sens[m]
+                    else:
+                        self._adj(wg, sens[0], m)
+                        s = sens[0]
                 else:
-                    self._adj(wg, sens[0], m)
-                    s = sens[0]
-                self._update(x, back, s, self.mask, np.uint64(self.pmask), np.float32(self.lam))
+                    self._irls(r, r2, pred, c_dev, w_dev, delta)
+                    self._adj(r, back, m)
+                    self._adj(r2, den, m)
+                    s = den
+                if tvm is None and poisson:
+                    self._update(x, back, s, self.mask, np.uint64(self.pmask), lam_m)
+                elif tvm is None:
+                    self._isra(x, back, s, self.mask, np.uint64(self.pmask), lam_m)
+                else:  # EM-TV: the EM (ISRA) step, then the TV step in its metric
+                    self._em_metric(xem, E, x, back, s, self.mask, np.uint64(self.pmask), lam_m, xmin)
+                    tvm.prox(x, xem, None, E, keep=True)
             stats = {"epoch": ep + 1, "time": time.perf_counter() - t0}
             f = None
             if diagnostics_interval and ((ep + 1) % int(diagnostics_interval) == 0 or ep + 1 == int(n_epochs)):
                 op.direct_cl(x, pred)
-                f = pt.deviance(pred)
+                f = data_value(pred)
                 stats["f"] = f
+                if self.lam or tvm is not None:
+                    stats["obj"] = f + self.lam * float(clarray.sum(x, dtype=np.float64).get()) + (
+                        self.tv * self._tv_value(tvm, x) if tvm is not None else 0.0)
                 if verbose:
                     print(f"OSEM epoch {ep + 1}: deviance {f:.6g} ({stats['time']:.1f} s)", flush=True)
             self.iter_stats.append(stats)
@@ -180,6 +299,8 @@ class OSEMPoisson:
                 break
         if f is None:
             op.direct_cl(x, pred)
-            f = pt.deviance(pred)
+            f = data_value(pred)
         self.final_f = f
+        if tvm is not None:
+            tvm.free()
         return x if on_gpu else x.get()
