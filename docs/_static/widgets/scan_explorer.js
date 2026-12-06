@@ -35,7 +35,7 @@
       d.innerHTML = `<p class="dt-panel-title">${title}</p><canvas role="img" aria-label="${label}"></canvas><p class="dt-panel-note">${note}</p>`; grid.append(d); return d.querySelector("canvas"); };
     const cI = panel("One orientation's coefficient image, x[k]", "x[k] holds, for orientation number k, one value per voxel, as rows (iy) and columns (ix) in this layout. Click to pick a voxel. The blue line is the beam's path through the slice at this rotation and translation. The arrows x, y are the sample axes of the 3D view.",
       "The image array with the chosen voxel and the beam path");
-    const cS = panel("Where this voxel appears in the data", "At each rotation the voxel is in the beam at one translation: a sine curve (a sinogram trace). The dot marks the current measurement (rotation step, translation index); the third index of the data array is the segment, one azimuth bin η of one ring. With a decreasing angle_range the steps run from the larger angle to the smaller one, so the axis reads backwards and the rotation arrow in the 3D view turns the other way.",
+    const cS = panel("Where this voxel appears in the data", "At each rotation the voxel is in the beam at one translation: a sine curve (a sinogram trace). The dot marks the current measurement (rotation step, translation index); the last two indices of the data array are the azimuth bin η and the ring. With decreasing rotation_angles the bins run from the larger angle to the smaller one, so the axis reads backwards and the rotation arrow in the 3D view turns the other way.",
       "Curve of the translation index at which the chosen voxel is in the beam against the rotation step");
     const ro = document.createElement("div"); ro.className = "dt-readout"; el.append(ro);
 
@@ -165,16 +165,20 @@
       V.line(ctx, [[x, box.y], [x, box.y + box.h]], C.accent, 1); V.line(ctx, [[box.x, y], [box.x + box.w, y]], C.accent, 1); V.dot(ctx, x, y, 4.5, C.accent, C.surface, 1.5);
       const r = RANGES[st.range], xt = [[0, r[0] + "°"], [NOM, r[1] + "°"]];
       V.frame(ctx, box, [0, NOM], [0, MY], xt, [[0.5, "0"], [MY - 0.5, String(MY - 1)]], "rotation ω (from the first step to the last)", "translation index", C);
-      V.text(ctx, box.x + box.w, box.y - 7, "data[rotation bin, translation, η bin, ring]", C.muted, "right", "11px " + V.MONO);
+      V.text(ctx, box.x + box.w, box.y - 7, "data[rotation, translation, η, ring]", C.muted, "right", "11px " + V.MONO);
     }
     function drawRO() {
       const t = G.pixelBin(st.ix, st.iy, omega() * D2R, geo());
       const th111 = Math.asin(0.2479 * Math.sqrt(3) / (2 * 4.05)), v = G.probedDir(omega() * D2R, st.eta * D2R, th111, cfg());
       if (full) ro.textContent =
 `cfg = {
-    "Nx": ${N},  "Ny": ${N},  "translations": np.arange(${MY}),  "rotation_axis_position": ${(AXIS0 - st.cor).toFixed(1)},
-    "rotation_angles": ${ANGLES_PY[st.range]},  "rotation_motion": "continuous",
-    "eta_0_direction": ${vstr(DETS[st.det].d0)},  "eta_90_direction": ${vstr(DETS[st.det].d90)},
+    "Nx": ${N},  "Ny": ${N},
+    "translations": np.arange(${MY}),
+    "rotation_axis_position": ${(AXIS0 - st.cor).toFixed(1)},
+    "rotation_angles": ${ANGLES_PY[st.range]},
+    "rotation_motion": "continuous",
+    "eta_0_direction": ${vstr(DETS[st.det].d0)},
+    "eta_90_direction": ${vstr(DETS[st.det].d90)},
     ...  # and eta_angles, wavelength
 }
 The voxel x[k, iy=${st.iy}, ix=${st.ix}] is in the beam at translation index
