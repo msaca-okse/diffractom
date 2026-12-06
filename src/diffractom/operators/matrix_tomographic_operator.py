@@ -8,6 +8,7 @@ from .parallel_radon import ParallelRadon
 from .power import estimate_L_power
 from ..utils.arrays import as_host, check_device
 from ..utils.support import fov_support_mask
+from ..utils.context import context_and_queue
 
 
 def gap_angle_weights(angles):
@@ -93,7 +94,8 @@ class MatrixTomographicOperator:
         verbose : bool
             Print the buffer allocation summary.
         ctx, queue : optional
-            Existing OpenCL context/queue; created automatically if None.
+            OpenCL context/queue. None: the process's default context and queue (utils/context.py), shared by
+            all operators built without them.
         radon_kernel : "trapezoid" (default) or "hat"
             How a pixel is spread over the detector bins (see ParallelRadon). Default:
             "trapezoid", the pixel's footprint on the detector. "hat" is gratopy's kernel: when the voxels are as
@@ -127,12 +129,7 @@ class MatrixTomographicOperator:
         self.angles = angles
 
         # --- context / queue ---
-        if ctx is not None and queue is not None:
-            self.ctx = ctx
-            self.queue = queue
-        else:
-            self.ctx = cl.create_some_context(interactive=False)
-            self.queue = cl.CommandQueue(self.ctx)
+        self.ctx, self.queue = context_and_queue(ctx, queue)
 
         if isinstance(angle_weights, str):
             if angle_weights != "uniform":

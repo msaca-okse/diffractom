@@ -13,12 +13,13 @@ Available combinations (others raise NotImplementedError):
     algorithm  loss                         regularizers        notes
     FISTA      LeastSquares, Huber          L1 or TV            step 1 / L, L = 1.1 x ||A||^2 x max(w) by power iteration
     FISTA      Poisson                      L1                  diagonal majorizer (SQS) metric with backtracking
-    PDHG       Poisson                      L1                  diagonal preconditioning, rho = sigma / tau
+    PDHG       Poisson, LeastSquares        L1                  diagonal preconditioning, rho = sigma / tau
     SPDHG      Poisson                      L1, TV, TreeTV      angle subsets; held-out angles in no subset
     OSEM       Poisson                      L1                  multiplicative EM updates: no step size
 
 Coefficients x0 (or the returned x): a NumPy array (streamed from host memory through the GPU for operators with
 orientation batches: build the operator with reserve_coefficient_arrays=0) or a pyopencl array (everything on the GPU).
+FISTA with TV cannot stream: a NumPy x0 is copied to the GPU and the result returned as a NumPy array.
 
 The algorithms are the engines FISTAHuber, FISTAPoisson, PDHGPoisson, SPDHGPoisson and OSEMPoisson (same results).
 """
@@ -145,24 +146,36 @@ class FISTA(_Solver):
         if isinstance(self.loss, Poisson):
             return self.engine.run(x0, self.loss.b, n_iter, weights=w, gain=self.loss.gain,
                                    background=self.loss.background, **run_options)
+        import pyopencl.array as clarray
+        if not self.engine.fused and not isinstance(x0, clarray.Array):
+            # TV (or fused=False) cannot stream the coefficients: run on the GPU, NumPy in and out (x0 unchanged)
+            xd = clarray.to_device(self.op.queue, np.ascontiguousarray(x0, np.float32).reshape(self.op.coeff_shape))
+            x = self.engine.run(xd, self.loss.b, n_iter, weights=w, **run_options)
+            return x.get() if isinstance(x, clarray.Array) else x
         return self.engine.run(x0, self.loss.b, n_iter, weights=w, **run_options)
 
 
 class PDHG(_Solver):
-    """Primal-dual hybrid gradient (Chambolle-Pock, diagonal preconditioning) for the Poisson loss (with L1).
+    """Primal-dual hybrid gradient (Chambolle-Pock, diagonal preconditioning) for the Poisson or the least-squares loss
+    (with L1). No step size to choose and no power iteration.
 
-    rho : "auto" (3e4 / mean(b)^2, the mean over the counted data) or sigma / tau.
+    rho : "auto" or sigma / tau. Poisson: 3e4 / mean(b)^2 (the mean over the counted data); least squares: 1e-4 x (the
+        mean over the counted data of w (A 1))^2.
     run(n_iter, x0=None) -> x
     """
     algorithm = "PDHG"
 
     def __init__(self, operator, loss, regularizer=None, *, support="fov", rho="auto"):
         super().__init__(operator, loss, regularizer, support=support)
-        _check_loss(loss, (Poisson,), "PDHG")
+        _check_loss(loss, (Poisson, LeastSquares), "PDHG")
         prox_kind, lam = _prox(self.regularizers, (L1,), "PDHG", loss)
         from .pdhg_poisson import PDHGPoisson
-        self.engine = PDHGPoisson(operator, prox_kind=prox_kind, lam=lam, support=support, eps_counts=loss.eps_counts,
-                                  rho=rho)
+        if isinstance(loss, Poisson):
+            self.engine = PDHGPoisson(operator, prox_kind=prox_kind, lam=lam, support=support,
+                                      eps_counts=loss.eps_counts, rho=rho)
+        else:
+            self.engine = PDHGPoisson(operator, prox_kind=prox_kind, lam=lam, support=support, rho=rho,
+                                      loss="least_squares")
 
     @property
     def rho(self):
@@ -175,8 +188,9 @@ class PDHG(_Solver):
         """n_iter iterations from x0 (default zeros); returns x. run_options: verbose, diagnostics_interval, callback,
         state."""
         x0 = _zeros(self.op) if x0 is None else x0
-        return self.engine.run(x0, self.loss.b, n_iter, weights=self.loss.solver_weights(), gain=self.loss.gain,
-                               background=self.loss.background, **run_options)
+        return self.engine.run(x0, self.loss.b, n_iter, weights=self.loss.solver_weights(),
+                               gain=getattr(self.loss, "gain", None), background=getattr(self.loss, "background", None),
+                               **run_options)
 
 
 def _subsets(loss, subsets):

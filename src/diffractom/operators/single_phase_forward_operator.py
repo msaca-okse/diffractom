@@ -24,6 +24,25 @@ from .single_phase.constants import AUTO_FFT_PIXELS, SPARSE_BATCH_MAX, SPMM_TY
 from .single_phase.geometry import GeometryMixin
 from .single_phase.pf_matrix import PFMatrixMixin
 from .single_phase.subsets import SubsetMixin
+from ..utils.context import context_and_queue
+from ..utils.device_memory import free_device_bytes
+
+
+def default_batch_gb(device):
+    """The default max_gb of the operators: 2 GB (the value the examples and benchmarks used), or a quarter of the
+    device memory on devices with less than 8 GB. From the total memory, not the free one, so that the batches (and
+    with them the order of the floating-point sums) are the same in every run on a device."""
+    return min(2.0, 0.25 * device.global_mem_size / 1024**3)
+
+
+def auto_reserve_coefficient_arrays(op):
+    """reserve_coefficient_arrays="auto": 3 when three coefficient-sized (K, Ny, Nx) float32 arrays take at most a
+    quarter of the free device memory (the total where the driver does not report it), else 0."""
+    available = op.queue.device.global_mem_size
+    free_now = free_device_bytes(op.queue.device)
+    if free_now is not None:
+        available = min(available, free_now)
+    return 3 if 3 * 4 * op.Nx * op.Ny * op.K <= 0.25 * available else 0
 
 
 class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, ApplyMixin):
@@ -42,7 +61,7 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         cfg: Mapping[str, Any],
         material: Material,
         grid: OrientationSet,
-        max_gb: float,
+        max_gb: float | None = None,
         verbose: bool = False,
         normalized: bool = False,
         ctx: cl.Context | None = None,
@@ -54,7 +73,7 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         projector: str = "auto",
         radon_kernel: str = "trapezoid",
         fft_max_gb: float = 1.5,
-        reserve_coefficient_arrays: int = 3,
+        reserve_coefficient_arrays: int | str = "auto",
         pf_cutoff_sigma: float | None = 4.0,
         quadrature="auto",
         quadrature_tol: float = DEFAULT_TOL,
@@ -81,8 +100,9 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
             Crystallographic material with reflections and symmetry.
         grid : OrientationSet
             The orientations and kernel widths of the basis functions.
-        max_gb : float
-            GPU memory budget (GB) for K-batching.
+        max_gb : float, optional
+            GPU memory budget (GB) for K-batching (one batch of orientations). Default (None): 2 GB, or a quarter
+            of the device memory on devices with less than 8 GB (default_batch_gb).
         verbose : bool
             Print buffer allocation summary.
         normalized : bool
@@ -126,7 +146,8 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
             weights should then be the reflections' full intensities (overlap 1): the window fraction replaces them.
             Needs a sparse PF mode ("sparse", "generated", "auto" without the dense fallback).
         ctx, queue : optional
-            Existing OpenCL context/queue; created automatically if None.
+            OpenCL context/queue. None: the process's default context and queue (utils/context.py), shared by
+            all operators built without them.
         pf_mode : {"auto", "sparse", "generated", "dense"}
             How the pole-figure (PF) matrix is applied.
 
@@ -219,27 +240,24 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         quadrature_tol : float
             Tolerance of "auto": bound on the error of a PF entry relative to the peak of a pole's
             density, including the cut of the Gaussian (exp(-pf_cutoff_sigma^2 / 2)). Default 0.05.
-        reserve_coefficient_arrays : int
+        reserve_coefficient_arrays : int or "auto"
             Coefficient-sized (K, Ny, Nx) arrays the default sparse-PF budget leaves room for
-            on the GPU: 3 (default) for FISTA with the fused update (2 arrays and a margin),
-            0 when the solver streams the coefficients from host memory.
+            on the GPU: 3 for FISTA with the fused update on GPU arrays (2 arrays and a margin),
+            0 when the solver streams the coefficients from host memory (NumPy coefficients).
+            "auto" (default): 3 when three such arrays take at most a quarter of the free device
+            memory, else 0 (coefficients that large are streamed). Before 0.4: 3.
         **kwargs
             Override any cfg key (e.g. ``N_Omega=50``).
         """
 
-        self.reserve_coefficient_arrays = int(reserve_coefficient_arrays)
+        self.reserve_coefficient_arrays = reserve_coefficient_arrays    # "auto" is resolved below (needs K)
         self.pf_cutoff_sigma = pf_cutoff_sigma
         self.sparse_batch_max = int(sparse_batch_max)
         # compile option of the PF kernels (none by default: their built-in threshold 6.0f)
         self.pf_cut_options = [] if pf_cutoff_sigma is None else [f"-DPF_CUT={float(pf_cutoff_sigma) ** 2 / 2!r}f"]
 
         # --- context / queue ---
-        if ctx is not None and queue is not None:
-            self.ctx = ctx
-            self.queue = queue
-        else:
-            self.ctx = cl.create_some_context(interactive=False)
-            self.queue = cl.CommandQueue(self.ctx)
+        self.ctx, self.queue = context_and_queue(ctx, queue)
 
         
         # Keyword arguments override cfg values (e.g. N_Omega=50 overrides cfg['N_Omega'])
@@ -288,7 +306,7 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         self.quad_weights_gpu = clarray.to_device(
             self.queue, self.quad_weights_cpu if self.quad_weights_cpu is not None else np.ones(1, np.float32))
 
-        self.pf_batch_max_gb = float(max_gb)
+        self.pf_batch_max_gb = float(default_batch_gb(self.queue.device) if max_gb is None else max_gb)
 
 
         # --- build kernels ---
@@ -372,6 +390,14 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         self.sparse_batches = None
         self.pf_gen = None  # generator (batches not stored, or stored without the forward CSR)
         self.pf_storage = None
+        # an automatic budget is measured again at every rebuild (differentiable.set_pf_parameters): wider kernels
+        # make the matrix larger while solvers and refiners hold more of the device memory than at construction
+        self._pf_budget_auto = sparse_max_gb is None
+        if isinstance(self.reserve_coefficient_arrays, str):
+            if self.reserve_coefficient_arrays != "auto":
+                raise ValueError(f"reserve_coefficient_arrays: an int or 'auto', not {self.reserve_coefficient_arrays!r}")
+            self.reserve_coefficient_arrays = auto_reserve_coefficient_arrays(self)
+        self.reserve_coefficient_arrays = int(self.reserve_coefficient_arrays)
         if sparse_max_gb is None:
             sparse_max_gb = self.default_sparse_budget_gb()
         # how the PF matrix was set up (differentiable.set_pf_parameters rebuilds it the same way)

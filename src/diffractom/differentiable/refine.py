@@ -13,8 +13,8 @@ Then the coefficients are refit (solve(x), e.g. some SPDHG or OSEM epochs; start
 variable of an earlier SPDHG run diverged after the spots had moved, see optimization.spdhg_poisson).
 
 Measured (docs/differentiable_model.md): simulated 1 deg mosaicity, median misorientation to the truth 0.216 -> 0.097
-deg; Al1050 held-out relative residual 2.3 % lower than an equally long fit without it (widths settle at a median
-0.28 deg). The rock fits (DanMAX 2026) used max_rot_deg 0.2, max_dsigma 0.3, width floors 0.05-0.3 deg, 4-12 steps
+deg; Al1050 (basis from the bulk ODF, the refiner's defaults, run() until it stops: 10 steps) held-out Poisson
+deviance 97.0 -> 72.5 photons per data point, 23.5 % below an equally long fit with the kernels fixed. The rock fits (DanMAX 2026) used max_rot_deg 0.2, max_dsigma 0.3, width floors 0.05-0.3 deg, 4-12 steps
 between SPDHG or OSEM epochs.
 
 The operator needs pf_mode "sparse" or "generated" (PFGradient), dense or local coefficient layout.
@@ -25,32 +25,87 @@ import numpy as np
 import pyopencl.array as clarray
 
 from .gradients import PFGradient
-from .update import rotate_orientations, set_pf_parameters
+from .update import rotate_orientations, set_pf_parameters, set_quadrature
 from ..optimization.poisson_term import PoissonTerm
 from ..utils.arrays import as_host
+
+
+def width_floor(op):
+    """The default smallest kernel width of a refinement (radians): a quarter of the smaller bin width (rotation or
+    azimuth). Much narrower kernels put all their intensity into one bin, where the data no longer tell their width
+    (the bin integral hardly changes with it). On Al1050 (bins 1.44 x 1 deg, ODF basis at 0.6 deg) the floor 0.25 deg
+    predicted the held-out angles better than 0.52 deg (held-out deviance 74.2 vs 75.5 after 8 steps)."""
+    d_omega = abs(float(op.angle_range[1]) - float(op.angle_range[0])) / op.N_Omega
+    d_eta = abs(float(op.eta_angle_range[1]) - float(op.eta_angle_range[0])) / op.N_eta
+    return 0.25 * min(d_omega, d_eta)
+
+
+def quadrature_sigma_min(op):
+    """The smallest kernel width (radians) that op's quadrature rule integrates within op.quadrature_tol (the bound
+    of operators/quadrature.py, with the cut): narrower kernels need an operator built with a finer rule."""
+    from ..operators.quadrature import cut_share
+    rule = op.quadrature
+    d_omega = (float(op.angle_range[1]) - float(op.angle_range[0])) / op.N_Omega
+    d_eta = (float(op.eta_angle_range[1]) - float(op.eta_angle_range[0])) / op.N_eta
+    share = cut_share(getattr(op, "pf_cutoff_sigma", None))
+    tol = float(getattr(op, "quadrature_tol", 0.05))
+    lo, hi = np.radians(1e-3), np.radians(30.0)
+    if rule.bound(d_omega, d_eta, hi) + share > tol:
+        return hi
+    for _ in range(60):                     # the bound falls as sigma grows: bisection on log sigma
+        mid = np.sqrt(lo * hi)
+        lo, hi = (lo, mid) if rule.bound(d_omega, d_eta, mid) + share <= tol else (mid, hi)
+    return hi
 
 
 class OrientationRefiner:
     """Gauss-Newton steps on the orientations and widths of op's basis (module docstring)."""
 
-    def __init__(self, op, b, weights=None, gain=None, background=None, fit_rows=None, eps_counts=1e-3,
-                 max_rot_deg=0.2, max_dsigma=0.3, sigma_min_deg=0.05, sigma_max_deg=5.0, damping=1e-3,
+    def __init__(self, op, loss, weights=None, gain=None, background=None, fit_rows=None, eps_counts=1e-3,
+                 max_rot_deg=0.2, max_dsigma=0.3, sigma_min_deg="auto", sigma_max_deg=5.0, damping=1e-3,
                  alphas=(1.0, 0.5, 0.25, 0.1), refine_sigma=True, curv_floor_counts=0.25):
-        """b, weights, gain, background: as in the Poisson solvers; fit_rows: bool (N_Omega,) or indices of the
-        fitted angles (None: all; the held-out angles must not steer the refinement). refine_sigma: False keeps the
-        widths and steps the rotations only."""
+        """loss: the Poisson loss of the fit (its data, gain, weights, background and fitted rows; the held-out
+        rows must not steer the refinement), or the data b, with weights, gain, background as in the Poisson
+        solvers and fit_rows (bool (N_Omega,) or indices of the fitted angles; None: all).
+        sigma_min_deg: "auto" (default): width_floor(op), a quarter of the smaller bin width (or the narrowest
+        current width, if smaller); when the operator's
+        quadrature rule does not integrate kernels that narrow within its tolerance, the refiner sets a rule that does
+        (set_quadrature: the operator then computes slightly differently, and with pf_mode "generated" more slowly).
+        A number: that floor, with the operator's rule as it is. refine_sigma: False keeps the widths and steps the
+        rotations only."""
+        from ..optimization.losses import Poisson
+        self.poisson_loss = loss if isinstance(loss, Poisson) else None   # run()'s default refit
+        if isinstance(loss, Poisson):
+            if any(v is not None for v in (weights, gain, background, fit_rows)):
+                raise ValueError("give either a Poisson loss, or the data with weights, gain, background, fit_rows")
+            b, weights, gain, background = loss.b, loss.weights, loss.gain, loss.background
+            fit_rows, eps_counts = loss.rows, loss.eps_counts
+        else:
+            b = loss
+        if isinstance(sigma_min_deg, str) and sigma_min_deg == "auto":
+            sig_lo = min(width_floor(op), float(np.min(np.asarray(op.sigma_cpu))))   # never above a current width
+            if quadrature_sigma_min(op) > sig_lo * (1 + 1e-6):
+                set_quadrature(op, sig_lo)
+            self.sig_lo = max(sig_lo, quadrature_sigma_min(op))
+        else:
+            self.sig_lo = np.radians(float(sigma_min_deg))
         self.op = op
         self.q = op.queue
         self.pt = PoissonTerm(self.q, op.data_shape, b, weights, gain, background, fit_rows, eps_counts)
         self.grad = PFGradient(op, hessian=True)
         self.max_rot = np.radians(float(max_rot_deg))
         self.max_dsigma = float(max_dsigma)
-        self.sig_lo, self.sig_hi = np.radians(float(sigma_min_deg)), np.radians(float(sigma_max_deg))
+        self.sig_hi = np.radians(float(sigma_max_deg))
+        self.sigma_min_deg = float(np.degrees(self.sig_lo))
         self.damping = float(damping)
         self.alphas = tuple(float(a) for a in alphas)
         self.refine_sigma = bool(refine_sigma)
         self.curv_floor = float(curv_floor_counts)
         self.pred = clarray.empty(self.q, tuple(op.data_shape), np.float32)
+        # df/dpred and the curvature, allocated once (data-sized: a new pair every step fragments the GPU memory
+        # while the sparse PF matrix grows with the widths)
+        self._r = clarray.empty(self.q, tuple(op.data_shape), np.float32)
+        self._c = clarray.empty(self.q, tuple(op.data_shape), np.float32)
         self.history = []
 
     def _dev(self, x):
@@ -70,8 +125,7 @@ class OrientationRefiner:
         xd, _ = self._dev(x)
         self.op.direct_cl(xd, self.pred)
         f0 = self.pt.deviance(self.pred)
-        r = clarray.empty(self.q, self.pred.shape, np.float32)
-        c = clarray.empty(self.q, self.pred.shape, np.float32)
+        r, c = self._r, self._c
         self.pt.grad_curv(self.pred, r, c, self.curv_floor)
         g = self.grad(xd, r, groups=("rot", "sigma"), curv=c)
         grad = np.concatenate([g["rot"], g["sigma"][:, None]], axis=1).astype(np.float64)
@@ -116,18 +170,44 @@ class OrientationRefiner:
                 "sigma_deg_median": float(np.degrees(np.median(op.sigma_cpu))), "time": time.perf_counter() - t0}
         return info
 
-    def run(self, x, solve, n_steps, verbose=False):
-        """n_steps of [Gauss-Newton step, then x = solve(x)] (solve: the coefficient fit, e.g. lambda x:
-        SPDHG(op, Poisson(b, gain=g, weights=w, background=bg), subsets=subs).run(20, x0=x); it returns the new x).
-        Returns x; self.history holds every step's step() dict and "f_fit" (the deviance after the refit)."""
-        for t in range(int(n_steps)):
+    def run(self, x, solve=None, n_steps=None, epochs=5, tol=5e-3, patience=2, max_steps=20, callback=None,
+            verbose=False):
+        """Refinement steps [Gauss-Newton step, then x = solve(x)] from the coefficients x; returns the new x.
+
+        solve: the coefficient refit (x -> new x). Default: `epochs` SPDHG epochs of the refiner's Poisson loss,
+        SPDHG(op, loss).run(epochs, x0=x), a new solver every step (the refiner must have been built from a Poisson
+        loss). Any other: e.g. lambda x: OSEM(op, loss).run(3, x0=x).
+        n_steps: the number of steps. Default (None): until the deviance on the fitted angles after the refit falls
+        by less than tol (relative) in `patience` steps in a row, at most max_steps. On Al1050 (3 % basis from the
+        1 deg ODF level) it stopped after 10 and 12 steps in two runs, at a held-out deviance of 72.5 and 72.4
+        photons per point (71.6 after 20 steps); a basis from the 2 deg level, which has to move further, ran to
+        step 17.
+        callback(step, x): called after every step (e.g. to score held-out angles).
+        self.history holds every step's step() dict, "f_fit" (the deviance after the refit) and "decrease" (its
+        relative decrease)."""
+        if solve is None:
+            if self.poisson_loss is None:
+                raise ValueError("run() needs solve= when the refiner was not built from a Poisson loss")
+            from ..optimization.solvers import SPDHG
+            loss = self.poisson_loss
+            solve = lambda x: SPDHG(self.op, loss).run(int(epochs), x0=x)
+        steps = int(max_steps) if n_steps is None else int(n_steps)
+        f_prev, small = self.loss(x), 0
+        for t in range(steps):
             info = self.step(x)
             x = solve(x)
             info["f_fit"] = self.loss(x)
+            info["decrease"] = (f_prev - info["f_fit"]) / f_prev
             info["step"] = t + 1
+            f_prev = info["f_fit"]
             self.history.append(info)
             if verbose:
                 print(f"GN step {t + 1}: alpha {info['alpha']}, deviance {info['f0']:.6g} -> {info['f']:.6g} "
-                      f"(refit {info['f_fit']:.6g}), rotation median {info['rot_deg_median']:.3f} deg, "
-                      f"width median {info['sigma_deg_median']:.3f} deg", flush=True)
+                      f"(refit {info['f_fit']:.6g}, {100 * info['decrease']:.2f} % lower), rotation median "
+                      f"{info['rot_deg_median']:.3f} deg, width median {info['sigma_deg_median']:.3f} deg", flush=True)
+            if callback is not None:
+                callback(t + 1, x)
+            small = small + 1 if info["decrease"] < tol else 0
+            if n_steps is None and small >= patience:
+                break
         return x

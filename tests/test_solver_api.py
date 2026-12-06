@@ -47,8 +47,8 @@ def test_solver_weights_mask_held_out_rows():
 def test_unsupported_combinations_raise():
     b, _, _ = _data()
     op = object()
-    with pytest.raises(NotImplementedError, match="PDHG with a LeastSquares loss"):
-        PDHG(op, LeastSquares(b))
+    with pytest.raises(NotImplementedError, match="PDHG with a Huber loss"):
+        PDHG(op, Huber(b, 1.0))
     with pytest.raises(NotImplementedError, match="SPDHG with a Huber loss"):
         SPDHG(op, Huber(b, 1.0))
     with pytest.raises(NotImplementedError, match="does not support TV"):
@@ -139,3 +139,47 @@ def test_describe_and_held_out_score():
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)   # the new API never warns
         FISTA(op, Poisson(b, gain=gain, weights=w)).run(2)
+
+
+def test_fista_tv_numpy_in_and_out():
+    """FISTA + TV cannot stream the coefficients: NumPy x0 (or None) runs on the GPU and returns NumPy, the same
+    iterates as a pyopencl x0."""
+    import pyopencl.array as clarray
+    op, b, gain, w = _problem()
+    solver = lambda: FISTA(op, LeastSquares(b, weights=w), TV(0.05))
+    x_none = solver().run(5)
+    x0 = np.zeros(op.coeff_shape, np.float32)
+    x_np = solver().run(5, x0=x0)
+    x_gpu = solver().run(5, x0=clarray.zeros(op.queue, op.coeff_shape, np.float32)).get()
+    assert isinstance(x_none, np.ndarray) and isinstance(x_np, np.ndarray)
+    assert not x0.any()                                  # x0 is left unchanged
+    assert np.array_equal(x_none, x_gpu) and np.array_equal(x_np, x_gpu)
+    assert x_gpu.any()
+
+
+def test_pdhg_least_squares_reaches_the_fista_minimum():
+    """PDHG with the least-squares loss (dual step in closed form, automatic rho) converges to the minimum FISTA finds."""
+    op, b, gain, w = _problem()
+    loss = LeastSquares(b, weights=w)
+    x_f = FISTA(op, loss).run(1500)
+    solver = PDHG(op, loss)
+    x_p = solver.run(1500)
+    f_f, f_p = loss(op.direct(x_f)), loss(op.direct(x_p))
+    assert "PDHG: LeastSquares loss" in solver.describe()
+    assert abs(f_p - f_f) <= 1e-3 * f_f, (f_p, f_f)
+    assert np.isclose(solver.iter_stats[-1]["f"], f_p, rtol=1e-3)   # the reported objective is the least-squares value
+
+
+def test_operators_share_the_default_context():
+    """Operators built without ctx/queue share one context and queue per process (exclusive-process GPUs allow a
+    single context per device), and that is the context the tests use; a queue alone brings its context."""
+    from diffractom import SinglePhaseForwardOperator
+    op, b, gain, w = _problem()
+    ctx, queue = op.ctx, op.queue
+    kw = dict(cfg=op.cfg, material=op.material, grid=op.grid, max_gb=0.2, normalized=True, pf_mode="sparse")
+    a = SinglePhaseForwardOperator(**kw)
+    c = SinglePhaseForwardOperator(**kw)
+    assert a.ctx is c.ctx is ctx and a.queue is c.queue is queue
+    assert SinglePhaseForwardOperator(queue=queue, **kw).ctx.int_ptr == ctx.int_ptr   # the same context, a new wrapper
+    np.testing.assert_array_equal(a.direct(np.ones(op.coeff_shape, np.float32)),
+                                  op.direct(np.ones(op.coeff_shape, np.float32)))

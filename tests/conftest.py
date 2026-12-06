@@ -8,21 +8,17 @@ import subprocess
 
 import pytest
 
-_CL = {}
-
-
 def cl_context():
-    """One OpenCL context and queue per test process: the GPU queues run in exclusive_process mode, which allows a
-    single context per process, so a test creating its own context after another test's is still alive would fail
-    (and was skipped as "no OpenCL device")."""
-    cl = pytest.importorskip("pyopencl")
-    if "ctx" not in _CL:
-        try:
-            _CL["ctx"] = cl.create_some_context(interactive=False)
-        except Exception:
-            pytest.skip("no OpenCL device")
-        _CL["queue"] = cl.CommandQueue(_CL["ctx"])
-    return _CL["ctx"], _CL["queue"]
+    """The process's default OpenCL context and queue (diffractom.utils.context), which operators built without
+    ctx/queue also use: the GPU queues run in exclusive_process mode, which allows a single context per device, so a
+    test creating a context of its own after another is still alive would fail (and was skipped as "no OpenCL
+    device")."""
+    pytest.importorskip("pyopencl")
+    from diffractom.utils.context import default_context
+    try:
+        return default_context()
+    except Exception:
+        pytest.skip("no OpenCL device")
 
 
 @pytest.fixture(autouse=True)
