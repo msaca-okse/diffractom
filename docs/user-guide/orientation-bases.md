@@ -10,7 +10,8 @@ orientations, the basis. Its choice sets the resolution in orientation space, th
   kernels of a fraction of a degree. Far fewer orientations and sharper maps where indexing works.
 - **From the bulk ODF** (`diffractom.odf_basis.reconstruct_odf`, `basis_from_odf`): the data summed
   over all translations, fitted on a uniform grid and refined level by level around the orientations that carry
-  weight; the support of the finest level is the basis. Needs no indexing ({doc}`../how-it-works/index`, step 3).
+  weight; the support of the finest level is the basis. Needs no indexing (figure below; the
+  {doc}`Al1050 tutorial <../tutorials/examples/al1050_odf_basis/al1050_odf_basis>`).
   The cubochoric start grid needs orix (`pip install ".[odf]"`).
 - **Local basis** (`LocalSinglePhaseForwardOperator`, `LocalSupport`): each orientation only in the voxels where
   it can occur, e.g. where indexing found it ({doc}`local-basis`).

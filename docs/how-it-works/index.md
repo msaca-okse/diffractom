@@ -64,23 +64,11 @@ intensities along η.
 ## 3. Choose an orientation basis
 
 The orientation distribution of each voxel is a non-negative sum of narrow Gaussian kernels centered on a set of
-orientations, the basis. Here the basis comes from the bulk texture. Summed over all translations, the data are a
-powder-like measurement of the whole slice. diffractom fits them on a uniform grid of orientations, refines the
-grid around the orientations that carry weight, and keeps the orientations of the finest level. Other choices
-(a uniform grid, orientations from indexing, a local basis per voxel) are in
-{doc}`../user-guide/orientation-bases`.
-
-:::{media}
-:light: odf_basis_light.webp
-:dark: odf_basis_dark.webp
-:alt: Animation: the bulk orientation distribution in the Rodrigues fundamental zone, from a uniform grid to the few regions where the sample's orientations lie.
-:width: 1280
-:height: 640
-
-The orientations of each level in the Rodrigues fundamental zone; brightness is the fitted weight. From a
-uniform 4° grid (11 935 orientations) to 1.59 million at 0.5°, refined only where there is weight. The basis
-keeps 34 845 of them.
-:::
+orientations, the basis. This page uses a uniform grid, the simplest basis: 82 198 orientations about 1.5° apart,
+covering all orientations of a cubic crystal, each with a kernel 2° wide. It needs no prior knowledge of the
+sample, but it is not the best choice. A basis built from the data, from indexing or from the bulk texture, has
+fewer and narrower kernels where the sample's orientations are, which makes the fit faster and the orientations
+more precise. {doc}`../user-guide/orientation-bases` compares these strategies.
 
 ## 4. Reconstruct
 
@@ -90,13 +78,14 @@ the beam at every translation. A solver fits non-negative coefficients to the da
 Poisson loss with SPDHG ({doc}`../user-guide/data-terms`).
 
 :::{media}
-:src: fitting.webp
-:alt: Animation of 200 FISTA iterations: the rod with the orientation map of the measured slice, the map in 2D, and the predicted against the measured data of one ring at one beam position.
+:src: fitting_uni.webp
+:alt: Animation of 100 SPDHG epochs: the rod with the orientation map of the measured slice, the map in 2D, and the predicted against the measured data of one ring at one beam position.
 :width: 1600
 :height: 640
 
-200 FISTA iterations (Huber loss; this run predates the Poisson default) with the basis of
-step 3: the orientation map, and the predicted and measured intensity of ring 111 at the central beam position.
+100 SPDHG epochs with the Poisson loss and the uniform grid of step 3, starting from zero: the orientation map,
+and the predicted and measured intensity of ring 111 at the central beam position. Each epoch costs about one
+forward and one adjoint pass over all the data.
 :::
 
 ```{raw} html
@@ -110,8 +99,8 @@ rather than their product. The widget uses a small toy geometry, not the Al1050 
 ## The result
 
 :::{media}
-:light: al1050_light.webp
-:dark: al1050_dark.webp
+:light: al1050_uni_light.webp
+:dark: al1050_uni_dark.webp
 :alt: Al1050 deformed 15 %: orientation map of the reconstructed slice with the lattice orientations of selected grains.
 :width: 1056
 :height: 660
@@ -123,10 +112,10 @@ selected grains.
 
 | Step | Size or time |
 |---|---|
-| Scan | 151 translations of 10 µm, 3000 frames over 360° (binned to 500), 360 azimuthal bins |
-| Reconstruction | 115 × 115 voxels of 10 µm (the rod is narrower than the scan), 34 845 orientations |
-| Bulk ODF, 4 levels from 4° to 0.5° | 26.5 min on one L40S |
-| 200 FISTA iterations | 4 min on one L40S |
+| Scan | 151 translations of 10 µm, 3000 frames over 360° (binned to 500), 360 azimuthal bins, 14 rings |
+| Reconstruction | 115 × 115 voxels of 10 µm (the rod is narrower than the scan), 82 198 orientations |
+| 100 SPDHG epochs | 2.4 h on one V100 (with a snapshot after every epoch for the animation) |
 
-The {doc}`Al1050 tutorial <../tutorials/examples/al1050_odf_basis/al1050_odf_basis>` runs these steps with the
-data reduction scripts in `examples/al1050_odf_basis`.
+The uniform grid needs the most orientations and the widest kernels of the bases in step 3. The
+{doc}`Al1050 tutorial <../tutorials/examples/al1050_odf_basis/al1050_odf_basis>` fits the same scan with a basis
+from the bulk texture: fewer, narrower kernels where the sample's orientations are.
