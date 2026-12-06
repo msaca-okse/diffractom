@@ -24,12 +24,25 @@ Orientations between the kernels, a Gram-form solver, the L-curve (ideas from te
     the corner of the L-curve (largest Menger curvature of the normalized log-log curve; Hansen 1992). On the
     simulated samples with TV the corner over-regularized (maps 6-12 % worse than the best weight): check a weight
     chosen this way on held-out data.
+
+Raw detector counts (diffractom.detector, diffractom.optimization.listmode)
+    The model fitted to the detector counts themselves instead of integrated ring data: the expected counts of a
+    pixel are its solid angle and polarization factor x a scale per ring x the ring's radial profile at the pixel's
+    two-theta x the operator's prediction at the pixel's azimuth; the data term is the Poisson likelihood of the raw
+    counts (list mode: only pixels with counts are stored). DetectorPixels, RadialProfiles, DetectorCells,
+    EventList, RawDetectorModel, powder_ring_scales, DetectorRefinement (Levenberg-Marquardt on profiles, lattice,
+    geometry, scales, B and parallax, with depth slabs for the sample-position parallax), ListModeSPDHG,
+    ListModeMLEM.
 """
 from ..analysis.orientations import mean_shift_orientations
+from ..detector import (DetectorCells, DetectorPixels, DetectorRefinement, EventList, RadialProfiles, RawDetectorModel,
+                        powder_ring_scales)
 from ..operators.local_forward_operator import LocalSinglePhaseForwardOperator
 from ..operators.local_support import LocalSupport
 from ..optimization.fista_gram import FISTAGram
 from ..optimization.lcurve import lcurve_corner, lcurve_scan
+from ..optimization.listmode import ListModeMLEM, ListModeSPDHG
 
 __all__ = ["LocalSinglePhaseForwardOperator", "LocalSupport", "mean_shift_orientations", "FISTAGram",
-           "lcurve_corner", "lcurve_scan"]
+           "lcurve_corner", "lcurve_scan", "DetectorPixels", "RadialProfiles", "DetectorCells", "EventList",
+           "RawDetectorModel", "powder_ring_scales", "DetectorRefinement", "ListModeSPDHG", "ListModeMLEM"]
