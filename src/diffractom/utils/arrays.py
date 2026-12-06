@@ -15,6 +15,28 @@ import numpy as np
 import pyopencl.array as clarray
 
 
+_FLAT_DATA = False
+
+
+def use_flat_data(flag=True):
+    """Transition aid for scripts written for diffractom <= 0.3: with use_flat_data(), the operators' data_shape and
+    outputs keep the flat form (N_Omega, My, N_eta * N_rings), as before, and flat inputs give no warning. It holds
+    for the whole process. It will be removed together with the old cfg keys; new code uses the 4D shape."""
+    global _FLAT_DATA
+    if flag:
+        warnings.warn("use_flat_data() is a transition aid for scripts written for diffractom <= 0.3 and will be "
+                      "removed; data are shaped (N_Omega, My, N_eta, N_rings)", DeprecationWarning, stacklevel=2)
+    _FLAT_DATA = bool(flag)
+
+
+def data_shape_of(n_omega, my, n_eta, n_rings):
+    """The data shape of an operator: (N_Omega, My, N_eta, N_rings), or (N_Omega, My, N_eta * N_rings) after
+    use_flat_data(). my may be -1 (for reshapes)."""
+    if _FLAT_DATA:
+        return (int(n_omega), int(my), int(n_eta) * int(n_rings))
+    return (int(n_omega), int(my), int(n_eta), int(n_rings))
+
+
 def flat_data_shape(shape):
     """(N_Omega, My, N_seg) of a data shape (N_Omega, My, N_eta, N_rings); other shapes as they are."""
     t = tuple(int(v) for v in shape)
@@ -22,7 +44,10 @@ def flat_data_shape(shape):
 
 
 def _accepts_flat(got, shape):
-    return len(shape) == 4 and tuple(got) == flat_data_shape(shape)
+    """got is the other form of the data shape: flat for a 4D shape, or (after use_flat_data) 4D for a flat one."""
+    if len(shape) == 4:
+        return tuple(got) == flat_data_shape(shape)
+    return _FLAT_DATA and len(shape) == 3 and len(got) == 4 and flat_data_shape(got) == tuple(shape)
 
 
 def _flat_warning(name, shape):
@@ -59,7 +84,8 @@ def check_device(a, shape, name):
     if tuple(a.shape) != tuple(shape):
         if not _accepts_flat(a.shape, shape):
             raise ValueError(f"{name} must have shape {tuple(shape)}, not {tuple(a.shape)}")
-        _flat_warning(name, shape)
+        if len(shape) == 4:
+            _flat_warning(name, shape)
         a = a.reshape(tuple(shape))                         # a view of the same buffer
     return a
 
@@ -71,7 +97,8 @@ def as_host(a, shape, name):
     if out.shape != tuple(shape):
         if not _accepts_flat(out.shape, shape):
             raise ValueError(f"{name} must have shape {tuple(shape)}, not {out.shape}")
-        _flat_warning(name, shape)
+        if len(shape) == 4:
+            _flat_warning(name, shape)
         out = out.reshape(tuple(shape))                     # a view: in-place updates reach the caller's array
     return out
 

@@ -66,3 +66,32 @@ def test_uniform_grid():
     d = nearest_misorientation_deg(Rotation.random(3000, random_state=0).as_quat(), g.rotations.as_quat(),
                                    symmetry_rotations("cubic"))
     assert d.max() <= 6.0 * 1.05                      # every orientation within about the resolution of a grid point
+
+
+def test_use_flat_data_keeps_the_old_shapes():
+    """use_flat_data(): data_shape and outputs flat as in diffractom <= 0.3 (same values), flat inputs without warning."""
+    import warnings
+    from conftest import cl_context
+    from diffractom import FISTA, Poisson
+    from diffractom.utils.arrays import use_flat_data
+    ctx, q = cl_context()
+    op = _operator(ctx, q)
+    x = np.random.default_rng(0).random(op.coeff_shape).astype(np.float32)
+    y4 = op.direct(x)
+    b = np.random.default_rng(3).poisson(y4 * 50).astype(np.float32) / 50
+    x4 = FISTA(op, Poisson(b, gain=0.02)).run(4)
+    with pytest.warns(DeprecationWarning, match="transition aid"):
+        use_flat_data()
+    try:
+        assert op.data_shape == (18, 11, 72)
+        y3 = op.direct(x)
+        assert y3.shape == (18, 11, 72) and np.array_equal(y3, y4.reshape(y3.shape))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            g3 = op.adjoint(y3)
+            x3 = FISTA(op, Poisson(b.reshape(y3.shape), gain=0.02)).run(4)
+        assert np.array_equal(g3, op.adjoint(y4))          # 4D input still accepted
+        assert np.array_equal(x3, x4)
+    finally:
+        use_flat_data(False)
+    assert op.data_shape == (18, 11, 24, 3)
