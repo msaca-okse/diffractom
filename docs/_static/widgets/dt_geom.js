@@ -51,7 +51,8 @@
   }
 
   /* Detector (translation) bin of pixel (ix, iy) at omega, as the projector computes it:
-     t = (My - 1) / 2 + sin(omega) (ix - (Nx - 1) / 2) - cos(omega) (iy - (Ny - 1) / 2) - cor_offset */
+     t = p + sin(omega) (ix - (Nx - 1) / 2) - cos(omega) (iy - (Ny - 1) / 2), p = rotation_axis_position = (My - 1) / 2 - cor
+     (translations = arange(My); cor: the axis's offset from the middle, the cor_offset of diffractom <= 0.3) */
   function pixelBin(ix, iy, omega, g) {
     return (g.My - 1) / 2 + Math.sin(omega) * (ix - (g.Nx - 1) / 2) - Math.cos(omega) * (iy - (g.Ny - 1) / 2) - g.cor;
   }

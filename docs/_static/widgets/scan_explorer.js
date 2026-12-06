@@ -7,6 +7,10 @@
   const N = 31, MY = 41, NOM = 180, TH_SHOW = 0.5 * Math.atan(0.68 * 28 / 62);      /* theta is exaggerated in the drawing only; the ring fits the detector */
   const CX = (N - 1) / 2, L = 62, DET = 31;
   const RANGES = { "0-180": [0, 180], "0-360": [0, 360], "180-0": [180, 0] };
+  /* the rotation_angles of each range (bin centers), as printed in the cfg */
+  const ANGLES_PY = { "0-180": `np.arange(${NOM}) + 0.5`, "0-360": `(np.arange(${NOM}) + 0.5) * 2`,
+                      "180-0": `180 - (np.arange(${NOM}) + 0.5)` };
+  const AXIS0 = (MY - 1) / 2;   /* rotation_axis_position with the axis in the middle (translations = np.arange(My)) */
   const DETS = {
     a: { label: "η = 0 along −y, η = 90° along −z", d0: [0, -1, 0], d90: [0, 0, -1] },
     b: { label: "η = 0 along +y, η = 90° along +z", d0: [0, 1, 0], d90: [0, 0, 1] },
@@ -42,14 +46,14 @@
     const sAxis = () => (MY - 1) / 2 - st.cor;
 
     let playBtn;
-    const iS = V.slider(ctls, "rotation step", 0, NOM - 1, 1, st.i, (v) => `${v} (ω = ${angles()[v].toFixed(1)}°)`, (v) => { st.i = v; draw(); });
+    const iS = V.slider(ctls, "rotation bin", 0, NOM - 1, 1, st.i, (v) => `${v} (ω = ${angles()[v].toFixed(1)}°)`, (v) => { st.i = v; draw(); });
     const jS = V.slider(ctls, "translation", 0, MY - 1, 1, st.j, (v) => String(v), (v) => { st.j = v; draw(); });
     playBtn = V.button(ctls, "Play", () => { st.playing = !st.playing; playBtn.textContent = st.playing ? "Pause" : "Play"; if (st.playing) tick(); });
     function tick() { if (!st.playing) return; st.i = (st.i + 1) % NOM; iS.set(st.i); draw(); setTimeout(() => requestAnimationFrame(tick), 60); }
     if (full) {
       V.slider(ctls, "azimuth η", 0, 355, 5, st.eta, (v) => v + "°", (v) => { st.eta = v; draw(); });
-      V.select(ctls, "angle_range", Object.keys(RANGES).map((k) => [k, vstr(RANGES[k])]), st.range, (v) => { st.range = v; iS.set(st.i); draw(); });
-      V.slider(ctls, "cor_offset", -6, 6, 0.5, st.cor, (v) => v.toFixed(1), (v) => { st.cor = v; draw(); });
+      V.select(ctls, "rotation range", Object.keys(RANGES).map((k) => [k, vstr(RANGES[k])]), st.range, (v) => { st.range = v; iS.set(st.i); draw(); });
+      V.slider(ctls, "rotation_axis_position", AXIS0 - 6, AXIS0 + 6, 0.5, AXIS0 - st.cor, (v) => v.toFixed(1), (v) => { st.cor = AXIS0 - v; draw(); });
       V.select(ctls, "detector", Object.keys(DETS).map((k) => [k, DETS[k].label]), st.det, (v) => { st.det = v; draw(); });
     }
 
@@ -108,7 +112,7 @@
       lab([-58, 0, 3], "beam", C.accent, "left", "500 12px " + V.FONT);
       /* sample-frame axes: k, x_s, y_s */
       const o = [0, Yc, 0]; a3([0, Yc, -34], [0, Yc, 34], C.muted, 1.4, 9);
-      lab([0, Yc, 37], "rotation axis (k_direction_0)  ", C.muted, "right");
+      lab([0, Yc, 37], "rotation axis (+z)  ", C.muted, "right");
       { const pts = []; const sgn = RANGES[st.range][1] > RANGES[st.range][0] ? 1 : -1, r0 = 7, z0 = 30; for (let a = -1.3; a <= 1.3; a += 0.13) pts.push(P([r0 * Math.cos(a) * 1, Yc + r0 * Math.sin(a), z0]));
         V.line(ctx, pts, C.muted, 1.4); const e = sgn > 0 ? pts[pts.length - 1] : pts[0], f = sgn > 0 ? pts[pts.length - 2] : pts[1]; V.arrow(ctx, f[0], f[1], e[0], e[1], C.muted, 1.4, 7); }
       const xa = labOf(15, 0, 0), ya = labOf(0, 15, 0); a3(o, xa, C.fg, 1.6, 7); a3(o, ya, C.fg, 1.6, 7);
@@ -161,24 +165,24 @@
       V.line(ctx, [[x, box.y], [x, box.y + box.h]], C.accent, 1); V.line(ctx, [[box.x, y], [box.x + box.w, y]], C.accent, 1); V.dot(ctx, x, y, 4.5, C.accent, C.surface, 1.5);
       const r = RANGES[st.range], xt = [[0, r[0] + "°"], [NOM, r[1] + "°"]];
       V.frame(ctx, box, [0, NOM], [0, MY], xt, [[0.5, "0"], [MY - 0.5, String(MY - 1)]], "rotation ω (from the first step to the last)", "translation index", C);
-      V.text(ctx, box.x + box.w, box.y - 7, "data[rotation step, translation, segment]", C.muted, "right", "11px " + V.MONO);
+      V.text(ctx, box.x + box.w, box.y - 7, "data[rotation bin, translation, η bin, ring]", C.muted, "right", "11px " + V.MONO);
     }
     function drawRO() {
       const t = G.pixelBin(st.ix, st.iy, omega() * D2R, geo());
       const th111 = Math.asin(0.2479 * Math.sqrt(3) / (2 * 4.05)), v = G.probedDir(omega() * D2R, st.eta * D2R, th111, cfg());
       if (full) ro.textContent =
 `cfg = {
-    "k_direction_0": [0, 0, 1],  "p_direction_0": [1, 0, 0],  "N_Omega": ${NOM},
-    "angle_range": ${vstr(RANGES[st.range])},  "cor_offset": ${st.cor},  "My": ${MY},  "Nx": ${N},  "Ny": ${N},
-    "detector_direction_origin": ${vstr(DETS[st.det].d0)},
-    "detector_direction_positive_90": ${vstr(DETS[st.det].d90)},
+    "Nx": ${N},  "Ny": ${N},  "translations": np.arange(${MY}),  "rotation_axis_position": ${(AXIS0 - st.cor).toFixed(1)},
+    "rotation_angles": ${ANGLES_PY[st.range]},  "rotation_motion": "continuous",
+    "eta_0_direction": ${vstr(DETS[st.det].d0)},  "eta_90_direction": ${vstr(DETS[st.det].d90)},
+    ...  # and eta_angles, wavelength
 }
 The voxel x[k, iy=${st.iy}, ix=${st.ix}] is in the beam at translation index
-t = (My - 1)/2 + sin ω (ix - (Nx - 1)/2) - cos ω (iy - (Ny - 1)/2) - cor_offset = ${t.toFixed(2)}   (now at ${st.j}: ${Math.abs(t - st.j) < 0.5 ? "in the beam" : "not in the beam"}).
+t = p + sin ω (ix - (Nx - 1)/2) - cos ω (iy - (Ny - 1)/2) = ${t.toFixed(2)}   (now at ${st.j}: ${Math.abs(t - st.j) < 0.5 ? "in the beam" : "not in the beam"}).
 At this (ω, η) the detector ring of the 111 reflection probes the sample direction v = R(ω)ᵀ [cos θ (cos η d₀ + sin η d₉₀) − sin θ p₀] = (${v.map((c) => c.toFixed(3)).join(", ")}),
-  with d₀ = detector_direction_origin, d₉₀ = detector_direction_positive_90, p₀ = p_direction_0, R(ω) the rotation by ω about k_direction_0
+  with d₀ = eta_0_direction, d₉₀ = eta_90_direction, p₀ = +x (the beam), R(ω) the rotation by ω about +z
   (right-handed), θ = ${(th111 / D2R).toFixed(3)}° (aluminium 111 at 0.2479 Å; the 3D view exaggerates it).
-My = number of translations; cor_offset = shift of the rotation axis from the centre of the scan, in translation steps (positive: the axis sits at a smaller translation index).`;
+p = rotation_axis_position: where the beam crosses the rotation axis, in the unit of translations (here the translation index, translations = np.arange(My)).`;
       else ro.textContent = `The voxel x[k, iy=${st.iy}, ix=${st.ix}] is in the beam at this ω for translation index ${t.toFixed(1)}. (Translation now: ${st.j}.)`;
     }
     function draw() { draw3(); drawI(); drawS(); drawRO(); }
