@@ -39,7 +39,7 @@ The rod turns and steps across the pencil beam; the detector shows measured fram
 
 A voxel is measured whenever the beam passes through it, so every frame mixes all voxels on one line, and every
 voxel traces a sine curve in the data. Move the sliders to see this. The axes and angles are defined in
-{doc}`../user-guide/conventions`.
+{doc}`../user-guide/geometry`.
 
 ## 2. Reduce
 

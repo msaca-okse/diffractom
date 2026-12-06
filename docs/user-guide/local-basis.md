@@ -36,9 +36,17 @@ voxels) it gives the maps of the global basis with 2-5 % of its coefficients; wi
 boundaries lose their orientation. The restricted problem also allows a 4-7× larger FISTA step. On synthetic grain
 maps (A40, 360 × 360 × 14 rings, 4 orientations per grain) a FISTA iteration was 4-13× faster than with the global
 basis, and the coefficients took megabytes instead of gigabytes (numbers in `LocalSinglePhaseForwardOperator`'s
-docstring). The data array and the PF matrix are as large as with the global basis. All solvers run on it except
-the TV prox; `SumOperator` combines it with global operators (e.g. a coarse basis for a fine-grained phase). Not
-supported: streaming (not needed), projectors other than the native one.
+docstring). The data array and the PF matrix are as large as with the global basis. All solvers run on it, with
+the L1 regularizer; TV needs coefficient images and is replaced by `TreeTV` (below). `SumOperator` combines it with
+global operators (e.g. a coarse basis for a fine-grained phase). Not supported: streaming (not needed), projectors
+other than the native one.
+
+## Hierarchical total variation (`TreeTV`)
+
+`TreeTV(tree, weight)` with an `OrientationTree` (`diffractom.optimization.orientation_tree`) penalizes the mass that
+moves in orientation space between neighboring voxels, over nested cells of the basis, instead of every
+orientation's image on its own: a smooth change of orientation inside a grain costs little, a grain boundary much.
+It is available with SPDHG on the local basis.
 
 Without indexing results, a first fit with a global basis (a uniform grid or a bulk-ODF basis) gives the support:
 `LocalSupport.from_coefficients(x_global, top=3, dilate=2)` keeps the largest orientations of every voxel, grown

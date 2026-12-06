@@ -1,4 +1,34 @@
-# GPU memory and speed
+# Operator options, GPU memory and speed
+
+The defaults of `SinglePhaseForwardOperator` suit most problems. This page is for problems that are large, or for
+results that must match earlier versions.
+
+## Options of `SinglePhaseForwardOperator`
+
+The main keyword arguments; the {doc}`API reference <../api/index>` has all of them.
+
+| Option | Default | What it sets |
+|---|---|---|
+| `normalized` | `False` | `True`: every ring has the same weight (data normalized per ring). `False`: each ring scaled by its intensity predicted from structure factors ({doc}`structure-factors`). |
+| `max_gb` | 2 GB (a quarter of the device memory below 8 GB) | GPU memory budget in GB for the batches of orientations processed together. |
+| `pf_mode` | `"auto"` | How the pole-figure matrix is applied: `"sparse"` (stored), `"generated"` (the same sparse matrix, generated again in every call), `"dense"` (batched GEMM); `"auto"` picks from the fill fraction and the memory. |
+| `projector` | `"auto"` | Parallel-beam projection: `"native"` or `"fft"` (Fourier slice, needs pyvkfft); `"auto"` uses `"fft"` above 400 × 400 pixels if pyvkfft is installed. |
+| `radon_kernel` | `"trapezoid"` | Native projector only: the pixel footprint, or `"hat"` (linear interpolation, the discretization until version 0.2.0). |
+| `quadrature` | `"auto"` | How a pole-figure entry is integrated over its (ω, η) bin: Gauss-Legendre with the fewest nodes that keep every entry within 5 % of its exact bin integral, or `"midpoint"` (the rule before version 0.3, with the cfg keys `N_Omega_subdivisions`, `N_eta_subdivisions`), or a `QuadratureRule`. |
+| `pf_cutoff_sigma` | `4.0` | Where each pole's Gaussian is cut to zero, in units of its width. |
+| `reserve_coefficient_arrays` | `"auto"` | Coefficient-sized arrays left room for on the GPU: 3 when three take at most a quarter of the free memory, else 0 (the solvers then stream the coefficients from host memory). |
+| `ctx`, `queue` | `None` | An existing OpenCL context and queue, to share one context between several operators. |
+
+When to change them:
+
+- **`max_gb`**: leave room for the solver's arrays and for other processes on a shared GPU; with `verbose=True`
+  the operator prints what it allocated.
+- **`pf_mode`**: keep `"auto"`. `"generated"` gives the same results with little memory when the stored matrix
+  does not fit; the derivatives of the forward model (orientation refinement) need `"sparse"` or `"generated"`.
+- **`projector`**: the Fourier-slice projector repeats its 2D FFTs for every subset of the angles, so with many
+  SPDHG subsets on a large grid compare it with `"native"`.
+- **`quadrature`**: kernels much narrower than a rotation or azimuth bin need more nodes, which `"auto"` adds.
+  `"midpoint"` reproduces results from before version 0.3.
 
 The size of a problem that fits on one GPU, and the time per iteration, depend on how the pole-figure (PF) matrix is
 applied (`pf_mode`), on the projector, and on whether the coefficient arrays are kept on the GPU or in host memory.
@@ -45,6 +75,18 @@ x = SPDHG(op, Poisson(b), subsets=8).run(30)     # NumPy x: streamed
 
 `estimate_L_power_streamed(op, niter, seed)` is `estimate_L_power` with its two coefficient-sized vectors in host
 memory, for the FISTA solvers.
+
+## Arrays on the GPU
+
+The operators and solvers also take `pyopencl.array.Array` objects on the operator's queue (`op.queue`), C-contiguous
+float32 of the right shape: `solver.run(n, x0=x_gpu)` then keeps everything on the GPU. With TV, FISTA and PDHG
+work on the GPU: a NumPy `x0` is copied there and the result copied back. `op.direct_cl(x, data)` and
+`op.adjoint_cl(data, x)` are the GPU forms of `op.direct` and `op.adjoint`.
+
+Angle subsets, for writing your own stochastic solver: `op.set_omega_subsets(M)` splits the angles into `M`
+interleaved subsets (or takes a list of index arrays); `op.direct_cl(x, data, subset=m)` and
+`op.adjoint_cl(data, x, subset=m)` then compute only the data rows of subset `m`. With the native projector a
+subset costs its share of the angles; the FFT projector repeats its 2D FFTs for every subset.
 
 ## Speed and memory by version
 

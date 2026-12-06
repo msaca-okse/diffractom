@@ -1,24 +1,22 @@
 # User guide
 
-## Setting up a reconstruction
+## The basics
 
-- {doc}`conventions`: axes, angles, the crystal frame and array layouts.
-- {doc}`configuration`: every key of `cfg` and the options of the forward operator.
-- {doc}`preparing-data`: from detector frames to ring intensities.
-- {doc}`orientation-bases`: uniform grids, orientations from indexing, a basis from the bulk texture.
+A reconstruction takes four choices, one page each:
 
-## Fitting
+1. {doc}`geometry`: the scan, as a dictionary `cfg`.
+2. {doc}`preparing-data`: from detector frames to ring intensities, with weights for missing data.
+3. {doc}`orientation-bases`: which orientations the fit may use.
+4. {doc}`data-terms`: a loss, optional regularizers and a solver.
 
-- {doc}`data-terms`: the Poisson loss with SPDHG, least squares and Huber with FISTA, L1 and TV, OSEM.
-- {doc}`subsets`: stochastic solvers over subsets of the rotation angles.
-- {doc}`held-out`: scoring a fit on rotation angles it did not see, scale factors, orientation refinement.
+## Going further
 
-## Larger and harder problems
-
+- {doc}`held-out`: scoring a fit on rotation angles it did not see, and choosing the regularization weight.
+- {doc}`refinement`: refining the orientations of the basis, and scale factors of phases or windows.
 - {doc}`structure-factors`: ring intensities predicted from a CIF file.
 - {doc}`multi-phase`: several phases, and integration windows that hold several reflections.
 - {doc}`residual-search`: finding crystals that the basis misses.
-- {doc}`memory`: how much fits on one GPU and how fast an iteration is.
+- {doc}`memory`: the operator's options, how much fits on one GPU, and how fast an iteration is.
 - {doc}`differentiable`: derivatives with respect to orientations, widths and geometry.
 
 ## Other modalities
@@ -27,37 +25,30 @@
 
 ## Experimental
 
-The interface of these parts (`diffractom.experimental`) may change between versions.
+These parts (`diffractom.experimental`) are being tested; their interface may change between versions.
 
-- {doc}`local-basis`: orientations only in the voxels where they occur.
+- {doc}`local-basis`: orientations only in the voxels where they occur, and the hierarchical total variation.
 - In the {doc}`API reference <../api/index>` (section Experimental): the orientation of each voxel between the basis
-  orientations (`mean_shift_orientations`), least squares with FISTA in Gram form for small bases (`FISTAGram`),
-  a regularization weight from the L-curve (`lcurve_scan`, `lcurve_corner`) and a model of the raw detector counts
+  orientations (`mean_shift_orientations`), least squares in Gram form for small bases (`FISTAGram`), a
+  regularization weight from the L-curve (`lcurve_scan`, `lcurve_corner`) and a model of the raw detector counts
   (`RawDetectorModel`, `ListModeSPDHG`, `DetectorRefinement`).
 
 ```{toctree}
 :hidden:
-:caption: Setting up
+:caption: The basics
 
-conventions
-configuration
+geometry
 preparing-data
 orientation-bases
-```
-
-```{toctree}
-:hidden:
-:caption: Fitting
-
 data-terms
-subsets
-held-out
 ```
 
 ```{toctree}
 :hidden:
-:caption: Larger and harder problems
+:caption: Going further
 
+held-out
+refinement
 structure-factors
 multi-phase
 residual-search

@@ -2,7 +2,8 @@
 
 The orientation distribution of every voxel is a non-negative sum of Gaussian kernels centered on a set of
 orientations, the basis. Its choice sets the resolution in orientation space, the number of unknowns
-(K × Ny × Nx) and the cost of every iteration.
+(K × Ny × Nx) and the cost of every iteration. Start with a uniform grid when nothing is known about the sample;
+use the orientations from indexing when you have them, or a basis from the bulk ODF for a textured sample.
 
 - **Uniform** (`OrientationSet.uniform(resolution_deg, symmetry, sigma)`): a cubochoric grid of the fundamental
   zone (needs orix, `pip install ".[odf]"`); every orientation lies within about `resolution_deg` of a grid point.

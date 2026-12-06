@@ -1,41 +1,54 @@
-# Held-out evaluation, scale factors and orientation refinement
+# Held-out angles and the regularization weight
 
-Model choices are compared on rotation angles the fit did not see.
-`diffractom.evaluation.block_split(N_Omega)` holds out every fifth block of 5
-angles; a loss with `rows=fitted` fits the rest only (SPDHG and OSEM take
-interleaved subsets of them, `evaluation.interleaved_subsets`), and
-`loss(A x, rows=~fitted, per_point=True)` (`evaluation.poisson_deviance`) is the
-held-out deviance per data point (lower is better; a perfect model gives about
-0.5 at high counts).
+A fit can be scored on rotation angles it did not see: hold some angles out, fit the rest, and compare the
+prediction of the held-out angles with their data. This is how the regularization weight is chosen and how two
+models (bases, options) are compared.
+
+`diffractom.evaluation.block_split(N_Omega)` holds out every fifth block of 5 rotation steps. A loss with
+`rows=fitted` fits only the other angles (SPDHG and OSEM split them into subsets), and
+`loss(op.direct(x), rows=~fitted, per_point=True)` is the held-out deviance per data point: lower is better, and a
+perfect model gives about 0.5 at high counts.
+
+(choosing-tv)=
+## Choosing the TV weight
+
+Write the weight as `weight = c * D / TV`, where D is the deviance and TV the total variation of an unregularized
+fit; c is then the share of the loss that the regularizer adds at that fit. Fit with several values of c on the
+same split and keep the lowest held-out deviance. On the example data that was c = 0.03, in all five placements
+of the held-out blocks.
+
+:::{media}
+:light: holdout_light.webp
+:dark: holdout_dark.webp
+:alt: Left: the measured intensity over rotation angle and translation, with hatched stripes marking the held-out angles. Middle: change of the held-out deviance against the total-variation weight for five splits, lowest at 0.03. Right: density maps of fits without TV, at 0.03 and at 0.3.
+:width: 1920
+:height: 735
+
+Choosing the TV weight on held-out angles. Left: one ring of the example data; hatched stripes are the held-out
+blocks of rotation steps. Middle: change in held-out deviance against the TV weight, for five placements of the
+blocks; lowest at c = 0.03 in all five (0.8 % below no regularization). Right: density maps without TV, at 0.03
+and at 0.3. The held-out deviance changes by less than 1 % while the speckle disappears, so look at the images
+too.
+:::
 
 ```python
-from diffractom import Poisson, SPDHG, em_scales
-from diffractom.experimental import LocalSupport
-from diffractom.differentiable import OrientationRefiner
+import numpy as np
+from diffractom import Poisson, SPDHG, TV
 from diffractom.evaluation import block_split
 
+# isotropic TV with forward differences, summed over orientations
+def total_variation(x):
+    dy = np.diff(x, axis=1, append=x[:, -1:, :])
+    dx = np.diff(x, axis=2, append=x[:, :, -1:])
+    return float(np.sum(np.hypot(dx, dy)))
+
+# hold out every fifth block of 5 rotation steps
 fitted = block_split(N_Omega)
-loss = Poisson(b, gain=gain, weights=weights, rows=fitted)
-x = SPDHG(op, loss, subsets=8).run(30)
-# Gauss-Newton steps on the rotation and kernel width of every
-# orientation, each followed by a refit (5 SPDHG epochs), until the
-# deviance on the fitted angles stops falling
-ref = OrientationRefiner(op, loss)
-x = ref.run(x)
-held_out = loss(op.direct(x), rows=~fitted, per_point=True)
+loss = Poisson(b, gain=gain, rows=fitted)
+x0 = SPDHG(op, loss, subsets=8).run(100)    # unregularized fit
+D, tv = loss(op.direct(x0)), total_variation(x0)
+
+for c in [0.003, 0.01, 0.03, 0.1, 0.3]:
+    x = SPDHG(op, loss, TV(c * D / tv), subsets=8).run(100)
+    print(c, loss(op.direct(x), rows=~fitted, per_point=True))
 ```
-
-- `OrientationRefiner` takes damped Gauss-Newton steps per orientation (rotation and width, from the
-  `PFGradient` blocks), limited to a trust region, with a line search at fixed coefficients. It needs
-  `pf_mode` "sparse" or "generated". On Al1050 it predicted the held-out angles 2.3 % better than an
-  equally long fit without it ({doc}`differentiable`).
-- `em_scales(queue, [A_1 x_1, A_2 x_2, ...], b, channels=window_of_segment, ties=...)` fits a scale per
-  component and channel by EM, with the components fixed: phase intensity shares, window scales shared
-  by all phases (`ties`), per-phase window scales, a background level. Fit them on the fitted angles
-  (`rows=fitted`).
-- `LocalSupport.from_coefficients(x_global, top=3, dilate=2)` (experimental) turns a fit with a global basis (a
-  uniform 10-15 degree grid or a bulk-ODF basis) into a local basis: the largest orientations of every voxel,
-  grown by 2 voxels.
-
-Worked examples: {doc}`../tutorials/examples/orientation_refinement/orientation_refinement` (Gauss-Newton steps on a uniform grid) and
-{doc}`../tutorials/examples/local_basis/local_basis` (a local basis from a first fit), both scored on held-out angles.

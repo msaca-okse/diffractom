@@ -1,45 +1,48 @@
 # Losses, regularizers and solvers
 
-A reconstruction is a **loss** (the data, their noise model and weights), optional **regularizers** and a
-**solver**:
+A reconstruction minimizes a **loss** (the misfit to the data) plus optional **regularizers**, over non-negative
+coefficients; a **solver** does the minimization. Pick one of each: every solver works with every loss and every
+regularizer, and they all reach the same result; they differ in speed.
 
 ```python
 from diffractom import Poisson, SPDHG, TV
 
 loss = Poisson(b, gain=gain, weights=weights)
-# weight: see "Choosing the TV weight"
 solver = SPDHG(op, loss, TV(weight), subsets=8)
-# 30 epochs from x = 0; run(n, x0=x) continues
-x = solver.run(30)
-# the solver, loss and step parameters
-print(solver.describe())
+x = solver.run(30)          # 30 epochs from x = 0; run(n, x0=x) continues
+print(solver.describe())    # what runs, with which steps
 ```
 
 For measured data: the Poisson loss with the counting `gain` ({ref}`gain-and-background`), weight 0 for segments
-behind detector gaps ({doc}`preparing-data`), SPDHG with 8 subsets for 30–50 epochs, and TV with a weight chosen
-on held-out angles ({ref}`choosing-tv`).
+behind detector gaps ({doc}`preparing-data`), SPDHG with 8 subsets for 30–50 epochs, and TV.
 
-The combinations that work (others raise an error):
+| Losses | |
+|---|---|
+| `Poisson(b, gain=, weights=, background=)` | Photon-counting data: every data point weighted by its own counting statistics. The choice for measured diffraction data. |
+| `Huber(b, delta, weights=)` | Quadratic misfit up to `delta` (data units), linear beyond: robust against outliers. `Huber(b)` (`delta` = ∞) is least squares; `LeastSquares(b, weights=)` is the same. |
 
-| solver | loss | regularizers | step parameters |
-|---|---|---|---|
-| `SPDHG(op, loss, reg, subsets=M)`, recommended | Poisson | L1, TV, TreeTV | `rho="auto"` |
-| `PDHG(op, loss, reg)` | Poisson, LeastSquares | L1 | `rho="auto"` |
-| `FISTA(op, loss, reg)` | LeastSquares, Huber | L1, TV | `L="auto"` (power iteration) |
-| | Poisson | L1 | none (backtracking) |
-| `OSEM(op, loss, reg, subsets=M)` | Poisson | L1 | none |
+| Regularizers | |
+|---|---|
+| `L1(weight)` | The sum of the coefficients: favors few orientations per voxel. |
+| `TV(weight)` | The total variation of every orientation's image: favors grains with sharp boundaries and removes the speckle of unregularized fits. |
 
-The coefficients are non-negative, and zero outside the field of view (`support="fov"`,
-{doc}`../getting-started/first-reconstruction`). `L1(weight)` penalizes the sum of the coefficients and favors few
-orientations per voxel; `TV(weight)` penalizes the total variation of every orientation's image; `TreeTV` also
-couples the images of neighboring orientations (for a local basis built as a tree). A loss also scores a
-prediction: `loss(op.direct(x), rows=held_out, per_point=True)` ({doc}`held-out`).
+Give several as a list, e.g. `[L1(a), TV(c)]`. The coefficients are always non-negative and zero outside the field
+of view (`support="fov"`, {doc}`../getting-started/first-reconstruction`).
 
-## Poisson loss
+| Solvers | | |
+|---|---|---|
+| `SPDHG(op, loss, reg, subsets=8)` | Stochastic primal-dual over subsets of the rotation angles. | The default: the fewest passes over the data. |
+| `PDHG(op, loss, reg)` | The deterministic primal-dual method (Chambolle-Pock). | When a run must not depend on a random order. |
+| `FISTA(op, loss, reg)` | Accelerated proximal gradient. | Least squares; comparisons with earlier fits. |
+| `OSEM(op, loss, reg, subsets=8)` | Multiplicative updates over subsets (EM for Poisson; `subsets=None`: MLEM). | Dense problems where many orientations overlap in every data point. |
 
-Photon-counting data are Poisson distributed, so the Poisson loss (the deviance in photons) is the default
-choice: every data point is weighted by its own counting statistics, which matters most for the many low-count and
-empty bins of a scan.
+None of them needs a step size: the steps are set from the operator and the data.
+
+## The Poisson loss
+
+Photon-counting data are Poisson distributed, so the Poisson loss (the deviance in photons) is the default choice:
+every data point is weighted by its own counting statistics, which matters most for the many low-count and empty
+bins of a scan.
 
 :::{media}
 :light: dataterm_light.webp
@@ -54,25 +57,39 @@ quarter of the voxels are more than 5° off. The Poisson loss (SPDHG) stays at 4
 The held-out misfit keeps falling for both, so it cannot tell when to stop least squares. Bottom: error maps.
 :::
 
-The solvers for the Poisson loss:
+(gain-and-background)=
+### Gain and background
 
-- `SPDHG(op, loss, subsets=M)` (recommended): stochastic primal-dual hybrid gradient over `M` interleaved subsets
-  of the rotation angles ({doc}`subsets`). One epoch costs about one forward and one adjoint of the full operator;
-  good fits took 20–50 epochs.
-- `PDHG`: the deterministic Chambolle-Pock method, diagonally preconditioned. With `LeastSquares` it needs no
-  Lipschitz constant; on the Al1050 bulk ODF it reached a 5 % lower objective than `FISTA` in the same 50
-  iterations and the same time.
-- `FISTA` with the Poisson loss: a diagonal (separable quadratic surrogate) metric with backtracking, since the
-  Poisson loss has no global Lipschitz constant.
-- `OSEM(op, loss, subsets=M)`: expectation maximization over ordered subsets (`subsets=None` is MLEM). The update
-  is multiplicative, so it has no step size but cannot move a coefficient away from zero (`start_floor` lifts the
-  start). It can beat SPDHG on dense problems, where many orientations overlap in every data point.
+The `gain` is the counting gain of the data (variance / mean, in data units per detected photon). `pyfai_gain`
+computes it from the integration's pyFAI geometry and settings, and `gain_from_pairs` estimates it from data
+recorded twice ({doc}`../tutorials/examples/poisson_gain/poisson_gain`):
 
-Unregularized Poisson fits get speckled: on the example data, voxels inside grains become nearly empty (67 after
-30 epochs, 107 after 100). `TV(weight)` penalizes the total variation of every orientation's image. With a weight
-of 1–3 % of the loss at an unregularized fit (`weight = c * D / TV`), 11–36 such voxels were left after 100
-epochs, and the held-out angles were predicted slightly better ({doc}`subsets` shows how to choose c). `TreeTV`
-also couples the images of neighboring orientations.
+```python
+from diffractom import pyfai_gain
+
+# gain per (eta bin, ring) for ring-window sums of pyFAI integrate2d bins,
+# with the same settings as the integration
+gain, _ = pyfai_gain(ai, mask, npt_rad, N_eta, ring_windows, unit="q_nm^-1",
+                     radial_range=radial_range,
+                     polarization_factor=polarization_factor)
+# if you scaled the data per ring by ring_scale, scale the gain the same way
+gain = gain * ring_scale
+x = SPDHG(op, Poisson(b, gain=gain, weights=weights), subsets=8).run(30)
+```
+
+Data that are not counts (e.g. simulations) need no gain. A known `background` is added to the prediction; at low
+counts diffuse scattering under the rings should be modeled this way, or removed in the reduction, rather than
+left to the orientations.
+
+## Regularization
+
+Unregularized fits get speckled: on the example data, voxels inside grains become nearly empty (67 after 30
+epochs, 107 after 100). With a TV weight of 1–3 % of the loss at an unregularized fit (`weight = c * D / TV`, D the
+loss and TV the total variation of that fit, c = 0.01–0.03), 11–36 such voxels were left after 100 epochs, and the
+held-out angles were predicted slightly better. {doc}`held-out` shows how to choose c. The weights are in the units
+of the loss (photons for Poisson) per coefficient unit, the same for every solver.
+
+## The solvers compared
 
 :::{media}
 :light: solvers_light.webp
@@ -86,56 +103,17 @@ angles. All three minimize the same objective and end at the same held-out devia
 fewest passes over the data. One SPDHG epoch (8 subsets) costs about one PDHG iteration, here 0.3 s.
 :::
 
-(gain-and-background)=
-### Gain and background
-
-`Poisson(b, gain=..., weights=..., background=..., rows=...)`. The `gain` is the counting gain of the data
-(variance / mean, in data units per detected photon); `pyfai_gain` computes it from the integration's pyFAI
-geometry and settings, and `gain_from_pairs` estimates it from data recorded twice
-({doc}`../tutorials/examples/poisson_gain/poisson_gain`):
-
-```python
-from diffractom import pyfai_gain
-
-# gain per (eta bin, ring) for ring-window sums of pyFAI integrate2d bins,
-# with the same settings as the integration
-gain, _ = pyfai_gain(ai, mask, npt_rad, N_eta, ring_windows, unit="q_nm^-1",
-                     radial_range=radial_range,
-                     polarization_factor=polarization_factor)
-# if you scaled the data per ring by ring_scale, scale the gain the same way
-# (averaging n repeats: divide by n)
-gain = gain * ring_scale
-x = SPDHG(op, Poisson(b, gain=gain, weights=weights), subsets=8).run(30)
-```
-
-The gain may be given per segment, per (translation, segment) or per data point; data that are not counts (e.g.
-simulations) need none, since a constant gain does not change the minimizer. A known `background` is added to the
-prediction. At low counts it matters: the likelihood penalizes a prediction of nearly zero where photons were
-detected, so diffuse scattering under the rings should be modeled (or removed in the reduction) rather than left
-to the orientations. The primal-dual step balance `rho` (`"auto"` by default) is discussed in the docstring of
-`diffractom.optimization.spdhg_poisson`.
-
-## Least squares and Huber loss
-
-`FISTA` with `LeastSquares(b, weights=...)` or `Huber(b, delta, weights=...)` minimizes a weighted least-squares
-or Huber misfit instead, with the regularizers `L1` and `TV`. The step is 1/L, with `L="auto"` (1.1 times a
-6-step power iteration of the operator, times the largest weight) or a given `L`:
-
-```python
-from diffractom import FISTA, Huber, TV
-
-x = FISTA(op, Huber(b, 30.0, weights=weights), TV(0.05)).run(100, verbose=1)
-```
-
-The `weights` are one per segment (eta bin, ring), one per (translation, segment) or one per data point; zero
-excludes the data point.
-
-## Coefficients on the GPU or in host memory
-
-`solver.run(n, x0=...)`: a NumPy `x0` (or none) keeps the coefficient arrays in host memory and streams them
-through the GPU; a pyopencl `x0` keeps everything on the GPU ({doc}`memory`).
-
-## Deprecated names
+- **SPDHG** (Chambolle, Ehrhardt, Richtárik and Schönlieb, 2018) updates the fit from one subset of the rotation
+  angles at a time; an epoch over all subsets costs about one forward and one adjoint of the full operator. Good
+  fits took 20–50 epochs.
+- **PDHG** (Chambolle and Pock, 2011, with diagonal preconditioning) updates from all angles at once. On the Al1050
+  bulk ODF with least squares it reached a 5 % lower objective than FISTA in the same 50 iterations.
+- **FISTA** takes gradient steps with momentum: with least squares and Huber the step is 1 / L (L from a few power
+  iterations); with the Poisson loss, which has no fixed L, it uses a diagonal metric with backtracking.
+- **OSEM** multiplies the coefficients by a correction from one subset at a time: EM for the Poisson loss, its
+  least-squares counterpart (ISRA) for Huber. It has no step size, but cannot move a coefficient away from zero
+  (`run(n, start_floor=0.01)` lifts the start), and with subsets it ends near, not at, the minimum. It can beat
+  SPDHG on dense problems, where many orientations overlap in every data point.
 
 The solver classes of diffractom 0.3 (`SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`, `OSEMPoisson`, `FISTAHuber`)
-still work, warn that they are deprecated, and compute the same iterates as the new classes.
+still work, with a warning.

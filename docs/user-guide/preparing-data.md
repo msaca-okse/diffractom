@@ -9,7 +9,7 @@ diffractom fits one number per rotation step ω, translation y, azimuthal bin η
    reflections, {doc}`multi-phase`).
 2. **Sort by translation and rotation.** Bin rotation steps if the scan is finer than needed, and average repeated
    translations. Half turns (0–180°) and full turns both work; `rotation_angles` holds the center of every
-   rotation bin ({doc}`conventions`). `diffractom.rotation_angles_from_frames(omega, label, frames_per_bin)` gives
+   rotation bin ({doc}`geometry`). `diffractom.rotation_angles_from_frames(omega, label, frames_per_bin)` gives
    them from the frames' recorded angles (`label`: which point of the exposure was recorded), and
    `diffractom.geometry_from_pyfai(poni, rotation_axis)` gives the azimuth directions and the wavelength, with
    `eta_angles` = the χ bin centers of `integrate2d`.

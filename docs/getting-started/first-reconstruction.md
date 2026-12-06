@@ -10,7 +10,7 @@ V100.
 
 The script has five parts:
 
-1. The scan geometry, a dictionary ({doc}`../user-guide/configuration` lists every key). Any key can also be
+1. The scan geometry, a dictionary ({doc}`../user-guide/geometry` lists every key). Any key can also be
    passed as a keyword argument of the operator, which overrides the dictionary.
 2. The material, from lattice parameters (`Material.from_lattice_parameters`) or a CIF file (`Material.from_cif`).
 3. The orientation basis ({doc}`../user-guide/orientation-bases`).

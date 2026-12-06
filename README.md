@@ -193,11 +193,11 @@ mat = Material.from_lattice_parameters(
 grid = OrientationSet.from_matrices(np.load("examples/simulated/apriori_grid.npy"),
                                     np.deg2rad(0.5))
 
-op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=0.5,
-                                normalized=True, reserve_coefficient_arrays=0)
+op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid,
+                                normalized=True)   # the rings of the data are normalized
 
 b = data                 # (N_Omega, My, N_eta, N_rings)
-loss = Poisson(b)        # measured data also need gain=, see "Losses and solvers"
+loss = Poisson(b)        # measured data also need gain=, see "Losses, regularizers and solvers"
 
 solver = SPDHG(op, loss, subsets=8)  # 8 subsets of the rotation angles
 x = solver.run(30, verbose=1, diagnostics_interval=10)   # (K, Ny, Nx)
@@ -206,7 +206,7 @@ prediction = op.direct(x)            # (N_Omega, My, N_eta, N_rings)
 ```
 <!-- basic-usage:end -->
 
-Every key of `cfg` is listed in the [configuration reference](https://msaca-okse.github.io/diffractom/user-guide/configuration.html); any key can
+Every key of `cfg` is listed in the [configuration reference](https://msaca-okse.github.io/diffractom/user-guide/geometry.html); any key can
 also be passed as a keyword argument of the operator. The solvers constrain the reconstruction to the field of
 view by default (`support="fov"`: the pixels whose center projects onto the detector at every angle; for a full
 rotation, the disk about the rotation axis that stays inside the translation range); `support=None`
@@ -246,7 +246,7 @@ More in the [user guide](https://msaca-okse.github.io/diffractom/user-guide/orie
 ## Documentation
 
 The documentation at **[msaca-okse.github.io/diffractom](https://msaca-okse.github.io/diffractom/)** has the
-[user guide](https://msaca-okse.github.io/diffractom/user-guide/index.html) (geometry and conventions, every option, the solvers, held-out evaluation,
+[user guide](https://msaca-okse.github.io/diffractom/user-guide/index.html) (the geometry and the scan, losses, regularizers and solvers, held-out evaluation,
 the local basis, structure factors, several phases, GPU memory, the derivatives of the forward model), the
 [tutorials](https://msaca-okse.github.io/diffractom/tutorials/index.html) (the notebooks of [`examples/`](examples/) with their outputs) and the
 [API reference](https://msaca-okse.github.io/diffractom/api/index.html). It is built from this repository at every push to `main`.

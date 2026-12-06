@@ -95,7 +95,7 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         Parameters
         ----------
         cfg : dict
-            The scan (keys and units: https://msaca-okse.github.io/diffractom/user-guide/configuration.html): Nx, Ny, translations
+            The scan (keys and units: https://msaca-okse.github.io/diffractom/user-guide/geometry.html): Nx, Ny, translations
             (rotation_axis_position, voxel_size), rotation_angles, rotation_motion (rotation_bin_width),
             eta_angles, eta_0_direction, eta_90_direction, wavelength or energy. The keys of diffractom <= 0.3
             (My, N_Omega, angle_range, cor_offset, detector_direction_origin, ...) still work, with a

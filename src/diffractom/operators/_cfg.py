@@ -1,7 +1,7 @@
 """Experiment configuration (cfg) shared by the operators: its keys, their checks, and the names of diffractom <= 0.3.
 
 The frame is fixed: the beam runs along +x and the sample turns about +z (a positive rotation angle turns it
-counterclockwise seen from +z); the translation index runs along the image's y (docs: conventions). The cfg describes
+counterclockwise seen from +z); the translation index runs along the image's y (docs: Geometry and the scan). The cfg describes
 the scan in that frame and can be written before any data are loaded:
 
     Nx, Ny                  reconstruction grid (voxels)
@@ -208,7 +208,7 @@ def _resolve_new(cfg):
     missing = [k for k in ("Nx", "Ny", "translations", "rotation_angles", "rotation_motion", "eta_angles",
                            "eta_0_direction", "eta_90_direction") if k not in cfg]
     if missing:
-        raise KeyError(f"cfg misses {', '.join(missing)} (the keys: docs, configuration; or the docstring of "
+        raise KeyError(f"cfg misses {', '.join(missing)} (the keys: docs, Geometry and the scan; or the docstring of "
                        f"diffractom.operators._cfg)")
     # translations
     t = np.asarray(cfg["translations"], np.float64).reshape(-1)
@@ -284,7 +284,7 @@ def resolve_cfg(cfg, warn=True) -> Scan:
     if warn:
         names = "; ".join(f"{k} -> {OLD_KEYS[k]}" for k in old)
         extra = f"; ignored: {', '.join(unknown)}" if unknown else ""
-        warnings.warn(f"cfg keys of diffractom <= 0.3 are deprecated and will be removed in a future version: {names}{extra} (docs: configuration; "
+        warnings.warn(f"cfg keys of diffractom <= 0.3 are deprecated and will be removed in a future version: {names}{extra} (docs: Geometry and the scan; "
                       f"diffractom.upgrade_cfg(cfg) converts a cfg). Results are unchanged.", DeprecationWarning,
                       stacklevel=_package_stacklevel())
     return _resolve_old(cfg)

@@ -4,7 +4,7 @@ The documentation is at **https://msaca-okse.github.io/diffractom/**:
 
 - [Getting started](https://msaca-okse.github.io/diffractom/getting-started/index.html): installation and a first reconstruction.
 - [How it works](https://msaca-okse.github.io/diffractom/how-it-works/index.html): the measurement, the model and the reconstruction.
-- [User guide](https://msaca-okse.github.io/diffractom/user-guide/index.html): geometry and conventions, every configuration key and operator
+- [User guide](https://msaca-okse.github.io/diffractom/user-guide/index.html): the geometry and the scan, every configuration key and operator
   option, orientation bases, losses, regularizers and solvers, subsets of the rotation angles, held-out
   evaluation and refinement, the local basis, structure factors, several phases, residual search, GPU memory,
   the derivatives of the forward model.

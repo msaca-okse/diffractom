@@ -1,7 +1,7 @@
 """Helpers that fill the cfg from what an experiment records: the pyFAI geometry and the frames' rotation angles.
 
 diffractom's frame is fixed: the beam runs along +x, the sample turns about +z (a positive rotation angle turns it
-counterclockwise seen from +z), and the translation index runs along the image's y (docs: conventions).
+counterclockwise seen from +z), and the translation index runs along the image's y (docs: Geometry and the scan).
 """
 from __future__ import annotations
 
