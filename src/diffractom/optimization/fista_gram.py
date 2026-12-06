@@ -28,7 +28,7 @@ from pyclblast import gemmStridedBatched
 from .fista_huber import build_fista_program
 from .launch import elementwise
 from .prox import ProxKernels, apply_support, prox_l1, prox_nonneg, prox_nonneg_l1, support_mask_to_gpu
-from ..utils.arrays import as_host, check_device
+from ..utils.arrays import as_host, check_device, per_point_host
 
 _KERNELS = r"""
 // v[i] *= w[i % period] (rows of a PF chunk (R, Kc, N_seg), or data (R, My, N_seg), by the segment weights)
@@ -52,14 +52,16 @@ __kernel void mirror_upper(__global float *G, const int Kp, const int K, const u
 
 
 def _segment_weights(op, weights):
-    """W = w^2 per segment (N_seg,) float32, or None. Per-point weights cannot enter G."""
+    """W = w^2 per segment (N_seg,) float32, or None. One weight per ring (N_rings,) is repeated over the azimuthal
+    bins; per-point weights cannot enter G."""
     if weights is None:
         return None
-    w = np.asarray(weights.get() if isinstance(weights, clarray.Array) else weights, np.float32)
+    w = per_point_host(weights.get() if isinstance(weights, clarray.Array) else weights, op.data_shape, "weights")
     if w.size != op.N_seg:
-        raise ValueError(f"FISTAGram needs one weight per segment ({op.N_seg} values, e.g. shaped (N_eta, N_rings)); "
-                         f"got {w.shape}. Weights per data point cannot enter the Gram matrices.")
-    return np.ascontiguousarray((w.ravel() ** 2).astype(np.float32))
+        raise ValueError(f"FISTAGram needs one weight per ring ({op.N_rings} values) or per segment ({op.N_seg} "
+                         f"values, shaped (N_eta, N_rings)); got {np.shape(weights)}. Weights per translation or per "
+                         f"data point cannot enter the Gram matrices.")
+    return np.ascontiguousarray(w ** 2)
 
 
 class FISTAGram:
@@ -129,8 +131,8 @@ class FISTAGram:
     def prepare(self, b, weights=None):
         """Form G (R, Kp, Kp), -B (R, My, Kp) and the constant 0.5 ||w b||^2 (G, B times the adjoint's angle weight).
 
-        b : the data (N_Omega, My, N_seg), NumPy or a C-contiguous float32 pyopencl array
-        weights : None, or one weight per segment (N_seg values)
+        b : the data (N_Omega, My, N_eta, N_rings), NumPy or a C-contiguous float32 pyopencl array
+        weights : None, one weight per ring (N_rings,) or per segment (N_eta, N_rings)
         """
         q, op = self.queue, self.op
         R, My, CP, K, Kp = self.R, self.My, self.CP, self.K, self.Kp

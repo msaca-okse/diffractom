@@ -44,6 +44,7 @@ def _check_gradient(op, weights, build_gb=1.0):
     grad = clarray.empty_like(yd)
     f = g.gradient(yd, grad)
     W = np.ones(op.N_seg) if weights is None else np.asarray(weights, np.float64).ravel() ** 2
+    W = W.reshape(op.data_shape[2:])                         # (N_eta, N_rings), broadcast over the data
     r = (op.direct(y).astype(np.float64) - b) * W
     ref = op.adjoint(r.astype(np.float32))
     f_ref = 0.5 * np.sum((op.direct(y).astype(np.float64) - b) ** 2 * W)
@@ -100,6 +101,25 @@ def test_iterates_equal_fista_huber():
     assert err < 1e-3, err
     f = [s["f"] for s in g.iter_stats]
     assert f[-1] < f[0]
+
+
+def test_per_ring_weights():
+    """One weight per ring = the same weight in every azimuthal bin of that ring."""
+    import pyopencl.array as clarray
+    from diffractom.experimental import FISTAGram
+    ctx, queue = _context()
+    op = _operator(ctx, queue, "dense")
+    b, _ = _data(op)
+    w_ring = np.array([1.0, 0.5, 2.0], np.float32)
+    y = clarray.to_device(queue, np.random.default_rng(4).random(op.coeff_shape).astype(np.float32))
+    out = []
+    for w in (w_ring, np.broadcast_to(w_ring, op.data_shape[2:]).copy()):
+        g = FISTAGram(op)
+        g.prepare(b, w)
+        grad = clarray.empty_like(y)
+        out.append((g.gradient(y, grad), grad.get()))
+        g.free()
+    assert out[0][0] == out[1][0] and np.array_equal(out[0][1], out[1][1])
 
 
 def test_rejects_unsupported_inputs():
