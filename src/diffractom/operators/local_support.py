@@ -45,7 +45,9 @@ class LocalSupport:
         if not ok.all():
             raise ValueError(f"{int((~ok).sum())} pairs outside the basis (K = {self.K}) or the grid "
                              f"({self.Ny} x {self.Nx})")
-        lin = np.unique((k * self.Ny + iy) * self.Nx + ix)
+        lin = (k * self.Ny + iy) * self.Nx + ix
+        if not (len(lin) < 2 or bool(np.all(lin[1:] > lin[:-1]))):   # already sorted and unique (e.g. built as K x a mask): as is
+            lin = np.unique(lin)
         self.k, rem = np.divmod(lin, self.Ny * self.Nx)
         self.iy, self.ix = np.divmod(rem, self.Nx)
 
@@ -175,7 +177,9 @@ class LocalSupport:
         return self.n_pairs / float(self.K * self.Ny * self.Nx)
 
     def orientations_used(self):
-        return np.unique(self.k)
+        """the orientations with at least one pair (sorted): the pairs are sorted by k, so the first of every run."""
+        k = self.k
+        return k[np.r_[True, k[1:] != k[:-1]]] if len(k) else k.copy()
 
     def per_voxel(self):
         """(Ny, Nx) number of allowed orientations per voxel."""
