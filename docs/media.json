@@ -250,6 +250,26 @@
    "bytes": 82906,
    "sha256": "4a303cbe31c3f3d47b6fd385293a12d146a2c03c559a6ed1ec4998f8e15a14f3",
    "about": "The same, dark."
+  },
+  "fitting_odfs.webp": {
+   "bytes": 5038932,
+   "sha256": "6f92e928ceeda857285677add65ad52742bc2eb6aa512802a3fefc547a6fcea6",
+   "about": "100 SPDHG epochs (Poisson loss) on Al1050 with the bulk-ODF basis (34 845 orientations, 0.4 deg kernels): rod, map, predicted vs measured ring 111 (README, How it works step 4). Lossless (lossy WebP drew dark seams between voxels)."
+  },
+  "fitting_odfs.poster.webp": {
+   "bytes": 365312,
+   "sha256": "4d772a0b35fd0eb084ca470dede7c5519287c104b3180d17c9b8609454f8a853",
+   "about": "Last frame of fitting_odfs.webp."
+  },
+  "al1050_odfs_light.webp": {
+   "bytes": 89212,
+   "sha256": "b62eab0ef8eb49920d3f76f94aafaff1a99570b61a6911965948370a01c4fe39",
+   "about": "Al1050 orientation map from the bulk-ODF SPDHG fit (Poisson loss, 100 epochs), with lattice cells of selected grains, light (README example)."
+  },
+  "al1050_odfs_dark.webp": {
+   "bytes": 88618,
+   "sha256": "2c5bbbe0fe14f3cee9479c94c23425237cd778bd7684f0f1add95990278445ce",
+   "about": "The same, dark."
   }
  }
 }

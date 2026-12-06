@@ -73,27 +73,27 @@ basis per voxel work as well.
 
 A forward operator predicts every measurement from the coefficients: a pole-figure transform gives, for every
 kernel, the intensity it diffracts into each (ω, η, ring) bin, and a parallel-beam projection sums the voxels along
-the beam at every translation. A solver then fits non-negative coefficients to the data; here 200 FISTA iterations
-with a Huber loss (for measured data the default is the Poisson loss with SPDHG, below).
+the beam at every translation. A solver then fits non-negative coefficients to the data; here 100 epochs of SPDHG
+with the Poisson loss, the default for measured data.
 
 <p align="center">
-  <img alt="Animation of 200 FISTA iterations: the rod with the orientation map of the measured slice, the map in 2D, and the predicted against the measured data of one ring at one beam position" src="https://github.com/msaca-okse/diffractom/releases/download/docs-media/fitting.webp" width="860">
+  <img alt="Animation of 100 SPDHG epochs: the rod with the orientation map of the measured slice, the map in 2D, and the predicted against the measured data of one ring at one beam position" src="https://github.com/msaca-okse/diffractom/releases/download/docs-media/fitting_odfs.webp" width="860">
 </p>
 
 ## Example: deformed aluminum
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://github.com/msaca-okse/diffractom/releases/download/docs-media/al1050_dark.webp">
-    <img alt="Al1050 deformed 15 %: orientation map of the reconstructed slice with the lattice orientations of selected grains" src="https://github.com/msaca-okse/diffractom/releases/download/docs-media/al1050_light.webp" width="760">
+    <source media="(prefers-color-scheme: dark)" srcset="https://github.com/msaca-okse/diffractom/releases/download/docs-media/al1050_odfs_dark.webp">
+    <img alt="Al1050 deformed 15 %: orientation map of the reconstructed slice with the lattice orientations of selected grains" src="https://github.com/msaca-okse/diffractom/releases/download/docs-media/al1050_odfs_light.webp" width="760">
   </picture>
 </p>
 
 Aluminum 1050, deformed by 15 %, measured at the DanMAX beamline (MAX IV): 151 translations of 10 µm, a full turn
 in 3000 frames (binned to 500 rotation steps), 360 azimuthal bins and 14 rings, reconstructed on 115 × 115 voxels.
 The basis comes from the bulk ODF (4 levels from 4° to 0.5°): its support above 3 % of the maximum, thinned to
-0.4°, gives 34 845 orientations, each a Gaussian of width 0.4°. The map above comes from 200 FISTA iterations with a Huber loss (4 minutes on one
-L40S); the example fits with the Poisson loss and SPDHG.
+0.4°, gives 34 845 orientations, each a Gaussian with a standard deviation of 0.4°. 100 SPDHG epochs with the Poisson
+loss took 39 minutes on one V100 (with a snapshot after every epoch for the animation).
 [`examples/al1050_odf_basis`](examples/al1050_odf_basis) runs the same pipeline from the published data (download,
 integration, bulk ODF, basis, reconstruction with the Poisson loss).
 
