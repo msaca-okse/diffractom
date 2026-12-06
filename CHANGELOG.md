@@ -14,6 +14,19 @@ Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3
 - The local basis (`LocalSinglePhaseForwardOperator`, `LocalSupport`) moved to `diffractom.experimental`; the
   top-level names still work, with a `DeprecationWarning`.
 - Every cfg key can be given as a keyword argument of the operator, by the same name (tested).
+- `use_flat_data()` (`diffractom.utils.arrays`): a transition aid for scripts written for the flat data shape.
+  The old cfg keys, the flat data shape and `use_flat_data` will be removed in a future version.
+
+### Experimental (`diffractom.experimental`; the interface may change)
+- `mean_shift_orientations`: the orientation of each voxel as the maximum of its ODF next to its strongest kernel
+  (mean shift), between the basis orientations.
+- `FISTAGram`: weighted least squares with FISTA in Gram form (G = P W P^T per rotation), for bases of up to a few
+  thousand orientations.
+- `lcurve_scan`, `lcurve_corner`: a regularization weight from the corner of the L-curve.
+- Raw detector counts as data (`diffractom.detector`, `ListModeSPDHG`, `ListModeMLEM`, `DetectorRefinement`).
+- `SinglePhaseForwardOperator.set_ring_factors(factors)`: per-orientation ring factors in the sparse and generated
+  PF modes. Faster operator setup (kernels built once per process; local operators skip the projector timing).
+- `prototypes/fiber_search`: a fiber orientation search prototype (not in the package).
 
 ### Solvers: losses, regularizers and algorithms
 - A reconstruction is now a loss, optional regularizers and a solver: `LeastSquares(b, weights)`, `Huber(b, delta,

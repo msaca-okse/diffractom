@@ -51,7 +51,8 @@ def _accepts_flat(got, shape):
 
 
 def _flat_warning(name, shape):
-    warnings.warn(f"{name}: data shaped (N_Omega, My, N_eta * N_rings) are deprecated; pass them shaped "
+    warnings.warn(f"{name}: data shaped (N_Omega, My, N_eta * N_rings) are deprecated and will be removed in a future "
+                  f"version; pass them shaped "
                   f"{tuple(shape)} = (N_Omega, My, N_eta, N_rings) (the same array, reshaped)", DeprecationWarning,
                   stacklevel=4)
 

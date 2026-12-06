@@ -54,6 +54,10 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
     All heavy computation runs on OpenCL.
     """
 
+    # projector modes of the native ParallelRadon: "auto" times the tiled and plain kernels once per operator. Subclasses
+    # that project with their own kernels (the local operator) set False: no timing, no tiled build.
+    _RADON_TILED = "auto"
+
     coefficient_layout = "dense"   # coefficients (K, Ny, Nx); "local": LocalSinglePhaseForwardOperator's patches
     _pf_forward_csr = True         # the sparse modes keep (or transpose to) the forward CSR for the PF products
 
@@ -384,6 +388,7 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
                 angle_weights=angle_weight,
                 bins_per_item=3,
                 kernel=radon_kernel,
+                tiled=self._RADON_TILED,
             )
         assert self.queue.context.int_ptr == self.ctx.int_ptr
 
@@ -391,6 +396,8 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         # Allocate buffers
         self.allocate_coefficient_buffer()
 
+        self.ring_factors = None     # (K, N_peaks) per-orientation ring factors (set_ring_factors), None = off
+        self._kfac_gpu = None
         # --- PF matrix mode ---
         if pf_mode not in ("dense", "sparse", "generated", "auto"):
             raise ValueError(f"pf_mode must be 'dense', 'sparse', 'generated' or 'auto', not {pf_mode!r}")
