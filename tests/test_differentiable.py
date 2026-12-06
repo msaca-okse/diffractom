@@ -300,7 +300,6 @@ def test_windowed_operator_unnormalized():
     assert np.abs(wo.forward(c) - d).max() < 2e-6 * np.abs(d).max()
     keep = np.ones((1, 1, 12, 5), np.float32)
     keep[..., 2] = 0                                      # the reference needs a family per window: compare the rest
-    keep = keep.reshape(1, 1, -1)
     r = r * keep
     opr = SinglePhaseForwardOperator(material=mat, rings=windows_to_rings(mat, windows, sig, families=[
         f if len(f) else np.array([1]) for f in fams]), **kw)
@@ -358,7 +357,8 @@ def test_absorption_operator_gpu():
 def test_local_basis_gradients():
     """PFGradient on LocalSinglePhaseForwardOperator == on the global operator with the coefficients zero outside the
     support (also the Gauss-Newton blocks and after set_pf_parameters); split_regions gives one copy per region."""
-    from diffractom import LocalSinglePhaseForwardOperator, LocalSupport, OrientationSet, SinglePhaseForwardOperator
+    from diffractom import OrientationSet, SinglePhaseForwardOperator
+    from diffractom.experimental import LocalSinglePhaseForwardOperator, LocalSupport
     from diffractom.differentiable import PFGradient, rotate_orientations, set_pf_parameters
     from diffractom.differentiable.local_basis import split_regions
     ctx, queue = _context()
@@ -394,3 +394,50 @@ def test_local_basis_gradients():
             set_pf_parameters(gop, rotations=rg)
             d1, d2 = lop.direct(x), gop.direct(xd)
             assert np.abs(d1 - d2).max() < 1e-5 * np.abs(d2).max()
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_rebuild_with_wide_kernels(local):
+    """set_pf_parameters rebuilds the PF matrix. With a kernel of 20 deg or more that build goes through the dense-based
+    builder, which frees its batch buffer when done: a second build (every refinement step) has to allocate it again
+    (branch wide-kernel-rebuild 76830f7, ported)."""
+    import pyopencl.array as clarray
+    from scipy.spatial.transform import Rotation
+    from diffractom import Material, OrientationSet, SinglePhaseForwardOperator
+    from diffractom.experimental import LocalSinglePhaseForwardOperator, LocalSupport
+    from diffractom.differentiable import set_pf_parameters
+    ctx, queue = _context()
+    mat = Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, crystal_system="cubic",
+                                           wavelength_A=0.35, hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))
+    cfg = {"Nx": 14, "Ny": 12, "translations": np.arange(17), "rotation_axis_position": 8 - 0.7,
+           "rotation_angles": (np.arange(16) + 0.5) * 22.5, "rotation_motion": "continuous",
+           "eta_angles": (np.arange(24) + 0.5) * 15, "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0],
+           "eta_90_direction": [0, 0, -1]}
+    mats = np.concatenate([Rotation.random(6, random_state=6).as_matrix(), np.eye(3)[None]])
+    sig = np.r_[np.full(len(mats) - 1, np.deg2rad(6.0)), np.deg2rad(30.0)]          # the last one: a powder-like kernel
+    grid = OrientationSet.from_matrices(mats, sig)
+    kw = dict(normalized=True, pf_mode="sparse", projector="native", ctx=ctx, queue=queue)
+    if local:
+        K = len(mats)
+        kk, yy, xx = np.meshgrid(np.arange(K), np.arange(cfg["Ny"]), np.arange(cfg["Nx"]), indexing="ij")
+        sup = LocalSupport(kk.ravel(), yy.ravel(), xx.ravel(), K, (cfg["Ny"], cfg["Nx"]))
+        op = LocalSinglePhaseForwardOperator(cfg, mat, grid, 1e-4, support=sup, **kw)
+    else:
+        op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=1e-4, **kw)
+    assert op.pf_mode == "sparse"
+    x = clarray.to_device(queue, np.random.default_rng(0).random(op.coeff_shape).astype(np.float32))
+    y = clarray.empty(queue, op.data_shape, np.float32)
+
+    def forward():
+        op.direct_cl(x, y)
+        return y.get()
+
+    y0 = forward()
+    for _ in range(2):                              # rebuilds at the same parameters reproduce the operator
+        set_pf_parameters(op, rotations=op.grid_rot_cpu.copy(), sigma=op.sigma_cpu.astype(np.float64).copy())
+        np.testing.assert_allclose(forward(), y0, rtol=1e-5, atol=1e-6 * float(np.abs(y0).max()))
+    s2 = op.sigma_cpu.astype(np.float64).copy()
+    s2[:-1] *= 1.2                                   # and a real change still rebuilds
+    set_pf_parameters(op, sigma=s2)
+    assert not np.allclose(forward(), y0)
+

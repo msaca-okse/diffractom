@@ -13,6 +13,7 @@ import pyopencl.array as clarray
 from ..crystallography.intensity import as_intensity_model, group_reflections_into_rings
 from ..crystallography.material import Material
 from ..utils.orientations import OrientationSet
+from ..utils.arrays import data_shape_of
 from . import fourier_radon
 from ._cfg import merge_cfg, resolve_cfg, BEAM_DIRECTION, ROTATION_AXIS
 from .pf_eval import build_pf_program
@@ -248,7 +249,9 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
             "auto" (default): 3 when three such arrays take at most a quarter of the free device
             memory, else 0 (coefficients that large are streamed). Before 0.4: 3.
         **kwargs
-            Override any cfg key (e.g. ``Nx=64``).
+            Any cfg key, by the same name, replacing that cfg entry (e.g. ``Nx=64`` or
+            ``rotation_angles=...``): every key of the cfg can be given here instead. Other names raise a
+            TypeError. A cfg with the keys of diffractom <= 0.3 takes overrides by those names.
         """
 
         self.reserve_coefficient_arrays = reserve_coefficient_arrays    # "auto" is resolved below (needs K)
@@ -578,5 +581,11 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
 
     @property
     def data_shape(self):
-        """Shape of a data array, (N_Omega, My, N_seg), N_seg = N_eta * N_rings."""
-        return (self.N_Omega, self.My, self.N_seg)
+        """Shape of a data array, (N_Omega, My, N_eta, N_rings): rotation bin, translation, azimuthal bin, ring.
+        (The flat form (N_Omega, My, N_seg), N_seg = N_eta * N_rings, is accepted with a DeprecationWarning.)"""
+        return data_shape_of(self.N_Omega, self.My, self.N_eta, self.N_peaks)
+
+    @property
+    def N_rings(self):
+        """Number of rings (data channels per azimuthal bin)."""
+        return self.N_peaks

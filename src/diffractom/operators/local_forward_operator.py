@@ -396,11 +396,11 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
     # ------------------------------------------------------------------ operator
 
     def direct_cl(self, coeffs, data, subset=None):
-        """data = PF @ Radon(coeffs) in place. coeffs: (n_coef,) float32; data: (N_Omega, My, N_seg), overwritten
+        """data = PF @ Radon(coeffs) in place. coeffs: (n_coef,) float32; data: (N_Omega, My, N_eta, N_rings), overwritten
         (with subset=m only the rows of the angles of subset m, see set_omega_subsets; the other rows are left as
         they are)."""
         check_device(coeffs, self.coeff_shape, "coeffs")
-        check_device(data, self.data_shape, "data")
+        data = check_device(data, self.data_shape, "data")
         if subset is None:
             data.fill(0.0)
         else:
@@ -415,7 +415,7 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
     def adjoint_cl(self, data, coeffs, subset=None):
         """coeffs = A^T data in place (zero outside the support); subset=m: A_m^T (only the rows of the angles of
         subset m are read)."""
-        check_device(data, self.data_shape, "data")
+        data = check_device(data, self.data_shape, "data")
         check_device(coeffs, self.coeff_shape, "coeffs")
         for ib, lb in enumerate(self.local_batches):
             if lb is None:
@@ -427,7 +427,7 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
             self._radon_backward(coeffs, lb, subset)
 
     def direct(self, coeffs):
-        """The forward operator, allocating its output: NumPy (n_coef,) -> NumPy (N_Omega, My, N_seg), or pyopencl
+        """The forward operator, allocating its output: NumPy (n_coef,) -> NumPy (N_Omega, My, N_eta, N_rings), or pyopencl
         -> pyopencl."""
         if isinstance(coeffs, clarray.Array):
             data = clarray.empty(self.queue, self.data_shape, np.float32)
@@ -442,7 +442,7 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
         return out
 
     def adjoint(self, data):
-        """The adjoint, allocating its output: NumPy (N_Omega, My, N_seg) -> NumPy (n_coef,), or pyopencl ->
+        """The adjoint, allocating its output: NumPy (N_Omega, My, N_eta, N_rings) -> NumPy (n_coef,), or pyopencl ->
         pyopencl."""
         if isinstance(data, clarray.Array):
             coeffs = clarray.empty(self.queue, self.coeff_shape, np.float32)

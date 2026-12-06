@@ -68,14 +68,17 @@ def poisson_score_inputs(b, mu, gain, weights, floor=0.25):
 
 
 def scramble_eta(a, n_eta, n_channels, block=12, seed=1, margin=10, mask=None):
-    """The null of the search: a (N_Omega, My, n_eta * n_channels) array (segment = eta * n_channels + channel) with
+    """The null of the search: a (N_Omega, My, n_eta, n_channels) array (or its flat form) with
     the azimuth of every channel turned by a random number of bins (margin .. n_eta - margin) per block of ``block``
     rotation angles. Breaks the link between orientation and pattern, keeps the counting statistics. mask: optional
     array multiplied in (e.g. the segment weights > 0)."""
     from concurrent.futures import ThreadPoolExecutor
+    shape = a.shape                    # (N_Omega, My, N_eta, N_channels) or the flat form
+    a = a.reshape(shape[0], shape[1], -1)
     No = a.shape[0]
     shifts = np.random.default_rng(seed).integers(margin, n_eta - margin, size=(No // block + 1, n_channels))
     out = np.empty_like(a)
+    mask = None if mask is None else np.broadcast_to(mask, shape).reshape(a.shape)
 
     def run(b_):                      # every block of rows is its own permutation copy (blocks in threads: same values)
         s = shifts[b_ // block]
@@ -87,7 +90,7 @@ def scramble_eta(a, n_eta, n_channels, block=12, seed=1, margin=10, mask=None):
             out[b_:b_ + block] *= mask
     with ThreadPoolExecutor(8) as ex:
         list(ex.map(run, range(0, No, block)))
-    return out
+    return out.reshape(shape)
 
 
 def score_candidates(make_operator, rotations, inputs, row_masks, pixels, top_k=64, chunk=30000, verbose=False,
@@ -372,7 +375,7 @@ def refine_candidates(make_local_operator, candidates, e, d, row_mask, tile_size
     normalised by A^T d, not (A^2)^T d): start the added orientations narrow and let the fit's Gauss-Newton steps set the width.
 
     make_local_operator(rotations, sigmas (radians), k, iy, ix) -> a LocalSinglePhaseForwardOperator (possibly wrapped) with
-    these orientations on the pairs (k, iy, ix). e, d: (N_Omega, My, N_seg) NumPy arrays in that operator's data space.
+    these orientations on the pairs (k, iy, ix). e, d: (N_Omega, My, N_eta, N_rings) NumPy arrays in that operator's data space.
     row_mask: (N_Omega,) bool, the fitted angles. tile_size: voxels per tile edge of the scoring image; shape (Ny, Nx) of the
     image. Returns new Candidates (same tiles, refined rotations).
     """
@@ -380,7 +383,7 @@ def refine_candidates(make_local_operator, candidates, e, d, row_mask, tile_size
         return candidates
     n = len(candidates)
     R = np.asarray(candidates.rotations, np.float64).copy()
-    mask = np.asarray(row_mask, np.float32)[:, None, None]
+    mask = np.asarray(row_mask, np.float32).reshape((-1,) + (1,) * (np.ndim(e) - 1))
     em, dm = (np.ascontiguousarray(a * mask, np.float32) for a in (e, d))
     vox = [_tile_voxels(t, candidates.tile_shape, tile_size, shape) for t in candidates.tiles]
 

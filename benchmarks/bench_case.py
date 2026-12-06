@@ -109,7 +109,8 @@ def main():
         cshape = (op.K, op.Ny, op.Nx) if new_layout else (op.Nx, op.Ny, op.K)
         corder = "C" if new_layout else "F"
         rng = np.random.default_rng(1)
-        b_host = rng.random((op.N_Omega, op.My, op.N_seg), dtype=np.float32)
+        dshape = tuple(op.data_shape) if hasattr(op, "data_shape") else (op.N_Omega, op.My, op.N_seg)
+        b_host = rng.random(dshape, dtype=np.float32)          # same values in the flat (older trees) and 4D shapes
 
         if mode == "stream":
             if not new_layout:

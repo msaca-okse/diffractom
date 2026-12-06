@@ -51,6 +51,17 @@ class OrientationSet:
         return cls.from_rotations(Rotation.from_matrix(m), sigma, symmetry)
 
     @classmethod
+    def uniform(cls, resolution_deg: float, symmetry: str, sigma) -> "OrientationSet":
+        """A uniform grid of the fundamental zone of the crystal system's point group: the cubochoric sampling
+        (Rosca et al. 2014, through orix.sampling.get_sample_fundamental; needs orix). Every orientation lies
+        within about resolution_deg of a grid point; neighbors are about 0.7 resolution_deg apart. The number of
+        orientations grows as resolution_deg**-3 (cubic: 30 443 at 3 degrees, 100 347 at 2 degrees). sigma: the
+        kernel width (radians), one value or one per orientation."""
+        from ..odf_basis import uniform_fundamental_zone
+        q = uniform_fundamental_zone(resolution_deg, symmetry, method="cubochoric")
+        return cls.from_rotations(Rotation.from_quat(q), sigma, symmetry)
+
+    @classmethod
     def random_fundamental_zone(cls, n: int, symmetry: str, sigma, seed=None) -> "OrientationSet":
         """n uniformly random orientations, each mapped into the fundamental zone of the crystal system's point group
         (the symmetry equivalent U S closest to the identity). seed: an int or numpy RandomState (None: numpy's global

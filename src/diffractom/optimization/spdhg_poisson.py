@@ -405,7 +405,7 @@ class SPDHGPoisson:
 
     def _dual(self, m):
         """Dual update on the rows of subset m (A_m x in D there; afterwards the dual change)."""
-        row = int(self.op.data_shape[1] * self.op.data_shape[2])
+        row = int(np.prod(self.op.data_shape[1:]))
         n_sub = len(self.subsets[m]) * row
         self.k.dual_update_sub(self.queue, (min(n_sub, 1 << 24),), None, self.y.data, self.D.data, self.sig.data,
                                self.b.data, self.w.data, np.uint64(self.pw), self.g.data, np.uint64(self.pg),

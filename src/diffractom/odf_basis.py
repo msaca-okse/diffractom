@@ -167,7 +167,7 @@ def _orix_groups(order):
 # --------------------------------------------------------------------------- the bulk problem
 
 def bulk_data(data):
-    """The data summed over translations: (N_Omega, My, N_seg) -> (N_Omega, 1, N_seg)."""
+    """The data summed over translations: (N_Omega, My, N_eta, N_rings) -> (N_Omega, 1, N_eta, N_rings)."""
     return np.ascontiguousarray(np.asarray(data, dtype=np.float32).sum(axis=1, keepdims=True))
 
 
@@ -273,7 +273,7 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing_deg=4.0, levels=5
     support=None).run(niter). The same loop written out with these pieces
     (uniform_fundamental_zone, bulk_operator, a solver, refine_orientations) is in examples/al1050_odf_basis.
 
-    data: (N_Omega, My, N_seg) as for SinglePhaseForwardOperator (or already summed, My = 1);
+    data: (N_Omega, My, N_eta, N_rings) as for SinglePhaseForwardOperator (or already summed, My = 1);
     weights: one per segment, as the losses' weights. Returns a list of ODFLevel, coarse to fine.
     """
     sym = symmetry_rotations(material)

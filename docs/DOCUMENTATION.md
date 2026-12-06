@@ -25,21 +25,22 @@ diffractom/
 ```
 
 The top-level package exports (`diffractom.__all__`) `Material`, `IntensityModel`, `OrientationSet`,
-`fov_support_mask`, `pyfai_gain`, `gain_from_pairs`, `SinglePhaseForwardOperator`,
-`LocalSinglePhaseForwardOperator`, `LocalSupport`, `QuadratureRule`, `estimate_L_power`, `MatrixTomographicOperator`, `BraggEdgeTomographicOperator`, `bragg_edge_matrix`,
+`fov_support_mask`, `pyfai_gain`, `gain_from_pairs`, `SinglePhaseForwardOperator`, `QuadratureRule`, `estimate_L_power`, `MatrixTomographicOperator`, `BraggEdgeTomographicOperator`, `bragg_edge_matrix`,
 the losses `LeastSquares`, `Huber`, `Poisson`, the regularizers `L1`, `TV`, `TreeTV`, the solvers `FISTA`, `PDHG`,
 `SPDHG`, `OSEM`, `FISTASum` (and the deprecated solver classes `SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`,
 `OSEMPoisson`, `FISTAHuber`),
 `em_scales`, `OrientationTree`, `estimate_L_sum`, `estimate_L_power_streamed` and the reinterpolation functions (`build_so3_interpolation_kernel`, `interpolate_so3`,
 `build_s2_interpolation_kernel`, `interpolate_s2`, `project_rotations_to_s2`).
+Experimental (the interface may change): `diffractom.experimental` exports the local basis,
+`LocalSinglePhaseForwardOperator` and `LocalSupport` (their old top-level names still work, with a DeprecationWarning).
 
 ## Array conventions
 
 | Array | Shape | Memory order |
 |-------|-------|--------------|
 | Coefficients `x` | `(K, Ny, Nx)`: `x[k]` is the image of orientation k (rows y, columns x) | C |
-| Data `b` (single-phase operator) | `(N_Omega, My, N_eta * N_rings)`, i.e. `(N_Omega, My, N_eta, N_rings)` flattened with rings fastest | C |
-| Weights (losses) | `N_eta * N_rings` elements, e.g. `(N_eta, N_rings)` | C |
+| Data `b` (single-phase operator) | `(N_Omega, My, N_eta, N_rings)` (the flat form `(N_Omega, My, N_eta * N_rings)` still works, with a DeprecationWarning) | C |
+| Weights, gain, background (losses) | per ring `(N_rings,)`, per segment `(N_eta, N_rings)`, per (translation, segment) or data-shaped | C |
 | Support mask | `(Ny, Nx)`, boolean | C |
 
 All arrays are float32 and C-contiguous; `op.coeff_shape` and `op.data_shape`
@@ -172,7 +173,7 @@ passed; select the device with the `PYOPENCL_CTX` environment variable.
 | Module | Contents |
 |--------|----------|
 | `single_phase_forward_operator.py`, `single_phase/` | `SinglePhaseForwardOperator`: the class and its parts (geometry, PF matrix, omega subsets, products). |
-| `local_forward_operator.py`, `local_support.py` | `LocalSinglePhaseForwardOperator` and `LocalSupport` (the local basis). |
+| `local_forward_operator.py`, `local_support.py` | `LocalSinglePhaseForwardOperator` and `LocalSupport` (the local basis; exported from `diffractom.experimental`). |
 | `sum_operator.py` | `SumOperator`: several phases predicting the same data. |
 | `power.py` | `estimate_L_power`. |
 | `matrix_tomographic_operator.py` | `MatrixTomographicOperator`. |
@@ -308,8 +309,8 @@ copy is updated and returned); a pyopencl `x` keeps everything on the GPU and
 is updated in place. `b` may be a NumPy array (uploaded for the run) or a
 pyopencl array.
 
-- The loss's `weights` hold one weight per segment, i.e. per
-  (eta bin, ring): `N_eta * N_rings` elements, e.g. shaped `(N_eta, N_rings)`,
+- The loss's `weights` hold one weight per ring `(N_rings,)` or per segment, i.e. per
+  (eta bin, ring): shaped `(N_eta, N_rings)`,
   a NumPy or a C-contiguous float32 pyopencl array. The same weights apply to every
   rotation and translation, so the array is small. Zero weights exclude
   segments, e.g. the eta bins along the rotation axis or gaps between

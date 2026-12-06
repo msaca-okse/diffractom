@@ -166,7 +166,8 @@ def test_spdhg_tv_streamed_resident_and_resume():
 
 
 def test_spdhg_tv_local_full_support_equals_dense():
-    from diffractom import LocalSinglePhaseForwardOperator, LocalSupport, SPDHG, Poisson, TV
+    from diffractom import SPDHG, Poisson, TV
+    from diffractom.experimental import LocalSinglePhaseForwardOperator, LocalSupport
     ctx, queue = _context()
     op, b, gain = _problem(ctx, queue, K=6)
     K, n = op.K, op.Nx

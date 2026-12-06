@@ -26,6 +26,8 @@ data, e.g. with left/right intensity ratios, before using absorption on measurem
 """
 import numpy as np
 
+from ..utils.arrays import data_shape_of
+
 
 def frame_size(shape):
     return int(np.ceil(np.sqrt(2.0) * max(shape))) + 3
@@ -151,7 +153,7 @@ class AbsorptionReference:
         A = self.attenuation(prm["mu"])
         cf = np.asarray(c, np.float64).reshape(K, -1)
         S = np.einsum("asx,kx,axj->askj", Pm, cf, A)                                      # attenuated projections
-        return np.einsum("akj,askj->asj", PF, S)
+        return np.einsum("akj,askj->asj", PF, S).reshape(data_shape_of(R, -1, ref.C, ref.P))
 
     def vjp(self, c, prm, r, groups=("c", "mu", "rot", "sigma", "two_theta", "eta_offset", "axis_tilt")):
         ref = self.ref

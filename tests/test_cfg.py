@@ -71,6 +71,23 @@ def test_cfg_errors():
         assert resolve_cfg({**OLD, "N_theta": 4}).N_Omega == 24
 
 
+def test_cfg_keys_as_overrides():
+    """Every cfg key can be given as a keyword argument of the operator instead, by the same name."""
+    from diffractom.operators._cfg import CFG_KEYS, merge_cfg, resolve_cfg
+    full = {**NEW, "voxel_size": 0.005, "N_Omega_subdivisions": 1, "N_eta_subdivisions": 1}
+    assert set(full) | {"wavelength", "rotation_bin_width"} == set(CFG_KEYS)
+    for key in full:
+        rest = {k: v for k, v in full.items() if k != key}
+        a, b = resolve_cfg(merge_cfg(rest, {key: full[key]}, "op")), resolve_cfg(full)
+        for f in ("Nx", "Ny", "My", "angles", "rotation_widths", "eta_angles", "cor_offset", "voxel_size",
+                  "wavelength", "eta_0_direction"):
+            assert np.array_equal(getattr(a, f), getattr(b, f)), (key, f)
+    with pytest.raises(TypeError, match="unknown argument"):
+        merge_cfg(NEW, {"rotation_angle": [0.0]}, "op")
+    with pytest.raises(ValueError, match="mixes"):
+        resolve_cfg(merge_cfg(NEW, {"N_Omega": 24}, "op"))
+
+
 def test_translations_units():
     """Lengths in the unit of translations: voxel size and axis position become translation steps."""
     from diffractom.operators._cfg import resolve_cfg

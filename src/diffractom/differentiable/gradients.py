@@ -107,7 +107,7 @@ class PFGradient:
         return op.coeffs_sino_C
 
     def __call__(self, c, r, groups=PF_GROUPS, curv=None):
-        """c: coefficients (K, Ny, Nx), r: dL/d data (N_Omega, My, N_seg) (NumPy arrays are uploaded); curv: the
+        """c: coefficients (K, Ny, Nx), r: dL/d data (N_Omega, My, N_eta, N_rings) (NumPy arrays are uploaded); curv: the
         loss's curvature per data point (data shape) for the Gauss-Newton blocks (hessian=True; default 1).
         Returns a dict with the requested groups ("rot" (K, 3), "sigma" (K,), "eta_offset", "axis_tilt" (2,),
         "two_theta" (P,)) and "hess" (K, 4, 4) with hessian=True."""
@@ -125,7 +125,7 @@ class PFGradient:
             r = clarray.to_device(q, as_host(r, op.data_shape, "r"))
             up.append(r)
         else:
-            check_device(r, op.data_shape, "r")
+            r = check_device(r, op.data_shape, "r")
         if self.hessian:
             if curv is None:
                 curv = clarray.empty(q, op.data_shape, np.float32)

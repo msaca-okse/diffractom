@@ -86,8 +86,8 @@ def _problem():
     x_true = rng.uniform(0.5, 1.5, op.coeff_shape).astype(np.float32) * op.support_mask()[None]
     gain = 0.02
     b = (rng.poisson(op.direct(x_true) / gain) * gain).astype(np.float32)
-    w = np.ones(op.data_shape[2], np.float32)
-    w[:3] = 0
+    w = np.ones(op.data_shape[2:], np.float32)     # per segment (N_eta, N_rings)
+    w.flat[:3] = 0
     return op, b, gain, w
 
 

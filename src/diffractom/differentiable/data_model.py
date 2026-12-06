@@ -21,7 +21,9 @@ class IntensityLayer:
     """d = f_a t_s r_p u + b_j for data shaped (N_Omega, My, N_eta * N_rings)."""
 
     def __init__(self, data_shape, n_rings):
-        self.R, self.My, self.N_seg = (int(v) for v in data_shape)
+        self.dshape = tuple(int(v) for v in data_shape)          # (R, My, N_eta, N_rings) or flat
+        self.R, self.My = self.dshape[:2]
+        self.N_seg = int(np.prod(self.dshape[2:]))
         self.P = int(n_rings)
         self.C = self.N_seg // self.P
         assert self.C * self.P == self.N_seg
@@ -40,7 +42,7 @@ class IntensityLayer:
     def forward(self, u, prm):
         u4 = _np(u).astype(np.float64).reshape(self.R, self.My, self.C, self.P)
         d = self._factor(prm) * u4 + np.asarray(prm["background"], np.float64).reshape(1, 1, self.C, self.P)
-        return d.reshape(self.R, self.My, self.N_seg)
+        return d.reshape(self.dshape)
 
     def vjp(self, u, prm, r, groups=GROUPS):
         """Gradients of <r, d> with respect to the layer's parameters, and "u" = dL/du (= r f t r_p) for the
@@ -60,7 +62,7 @@ class IntensityLayer:
             out["ring_scale"] = np.einsum("ascp,a,s->p", ru, f, t)
         if "background" in groups:
             out["background"] = r4.sum(axis=(0, 1)).reshape(self.N_seg)
-        out["u"] = (r4 * self._factor(prm)).reshape(self.R, self.My, self.N_seg)
+        out["u"] = (r4 * self._factor(prm)).reshape(self.dshape)
         return out
 
     def fit_linear(self, u, b, w, prm, groups=GROUPS, sweeps=3):
@@ -110,7 +112,9 @@ class BeamBlur:
     it acts on the whole prediction u = A(c). width in detector bins (> 0)."""
 
     def __init__(self, data_shape):
-        self.R, self.My, self.N_seg = (int(v) for v in data_shape)
+        self.dshape = tuple(int(v) for v in data_shape)          # (R, My, N_eta, N_rings) or flat
+        self.R, self.My = self.dshape[:2]
+        self.N_seg = int(np.prod(self.dshape[2:]))
 
     def kernel(self, width):
         w = float(width)
@@ -133,11 +137,11 @@ class BeamBlur:
     def forward(self, u, width):
         u = _np(u).astype(np.float64).reshape(self.R, self.My, self.N_seg)
         D, B, _ = self.kernel(width)
-        return self._conv(u, D, B)
+        return self._conv(u, D, B).reshape(self.dshape)
 
     def vjp(self, u, width, r):
         """{"beam_width": d<r, d>/d width, "u": B^T r (for the operator's gradients)}."""
         u = _np(u).astype(np.float64).reshape(self.R, self.My, self.N_seg)
         r = _np(r).astype(np.float64).reshape(self.R, self.My, self.N_seg)
         D, B, dB = self.kernel(width)
-        return {"beam_width": float((r * self._conv(u, D, dB)).sum()), "u": self._conv(r, -D, B)}
+        return {"beam_width": float((r * self._conv(u, D, dB)).sum()), "u": self._conv(r, -D, B).reshape(self.dshape)}

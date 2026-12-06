@@ -50,7 +50,8 @@ def test_voxel_size(projector, F):
 
 
 def test_voxel_size_local():
-    from diffractom import LocalSinglePhaseForwardOperator, LocalSupport, SinglePhaseForwardOperator
+    from diffractom import SinglePhaseForwardOperator
+    from diffractom.experimental import LocalSinglePhaseForwardOperator, LocalSupport
     ctx, q = _context()
     mat, cfg, grid = _setup()
     cf = dict(cfg, Nx=32, Ny=32, voxel_size=0.5)
