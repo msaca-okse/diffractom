@@ -22,14 +22,18 @@ diffractom fits one number per rotation step ω, translation y, azimuthal bin η
    ```
 3. **Mark missing data.** Segments behind detector gaps or the beamstop, or partly off the detector, get weight 0
    in the loss: `Poisson(b, weights=w)` with one weight per ring, per (η, ring), per (translation, segment) or per
-   data point (`diffractom.utils.segment_coverage(two_theta, eta, solid_angle, valid, ring_edges, eta_edges)`
-   gives the covered fraction of every segment from the detector's pixel maps).
+   data point. `diffractom.utils.segment_coverage(two_theta, eta, solid_angle, valid, ring_edges, eta_edges)`
+   gives the covered fraction of every segment from the detector's pixel maps; give weight 0 to segments that are
+   not fully covered, e.g. `weights = (coverage > 0.99).astype(np.float32)`.
 4. **The counting gain.** The Poisson loss needs the gain: data units per detected photon. Get it with
    `pyfai_gain` from the integration settings, or with `gain_from_pairs` from translations measured twice
    ({ref}`gain-and-background`). Whatever factor the data are multiplied by (ring normalization, averaging
    repeats), multiply the gain by the same factor.
-5. **Normalize the rings.** With `normalized=True` every ring is predicted up to a scale, so divide each ring by
-   its total over all data points, `b / b.sum(axis=(0, 1, 2))`, and the gain by the same factor. (With a material
+5. **Background.** Diffuse scattering under the rings is not part of the model: subtract it in the reduction
+   (before normalizing), or give it to the Poisson loss as `background=` ({ref}`gain-and-background`).
+6. **Normalize the rings.** With `normalized=True` every ring is predicted up to a scale, so divide each ring by
+   its total over all data points, `ring_totals = b.sum(axis=(0, 1, 2))`, `b = b / ring_totals`, and the gain by
+   the same factor. (With a material
    from a CIF file the ring intensities can be predicted from structure factors instead, {doc}`structure-factors`.)
 
 The Al1050 example does all of this for DanMAX HDF5 files: `examples/al1050_odf_basis/integrate.py` (pyFAI

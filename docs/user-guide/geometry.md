@@ -13,7 +13,7 @@ follow. The operators evaluate the same formulas.
 
 | Key | Type | Description |
 |---|---|---|
-| `Nx`, `Ny` | int | Reconstruction grid in voxels. |
+| `Nx`, `Ny` | int | Reconstruction grid in voxels; usually `Nx = Ny = My` (one voxel per translation step). |
 | `translations` | (My,) array | Positions of the translation scan, equally spaced, in any length unit (`My` = their number). |
 | `rotation_angles` | (N_Omega,) array | Rotation angle of every data bin (its center), degrees, any spacing. Decreasing angles describe the opposite rotation sense. |
 | `rotation_motion` | str | `"continuous"`: the sample turns during the exposure of a bin; `"step"`: it stands still. |
@@ -32,7 +32,8 @@ Every key can also be passed to the operator as a keyword argument of the same n
 dictionary: `SinglePhaseForwardOperator(cfg, mat, grid, Nx=64)`. An unknown key raises an error.
 
 Set `normalized=True` in the operator: the data are divided by their ring totals ({doc}`preparing-data`). The
-default `False` is for ring intensities predicted from a CIF file ({doc}`structure-factors`). The other options can
+default `False` makes the operator predict every ring's intensity from structure factors, with a material from a
+CIF file ({doc}`structure-factors`). The other options can
 stay at their defaults ({doc}`memory`).
 
 ## From the scan to the image

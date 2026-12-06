@@ -90,6 +90,7 @@ computes it from the integration's pyFAI geometry and settings, and `gain_from_p
 recorded twice ({doc}`../tutorials/examples/poisson_gain/poisson_gain`):
 
 ```python
+import numpy as np
 from diffractom import pyfai_gain
 
 # gain per (eta bin, ring) of ring-window sums of pyFAI integrate2d bins, with
@@ -99,8 +100,11 @@ from diffractom import pyfai_gain
 gain, _ = pyfai_gain(ai, mask, npt_rad, N_eta, ring_windows, unit="q_nm^-1",
                      radial_range=radial_range,
                      polarization_factor=polarization_factor)
-# if you scaled the data per ring by ring_scale, scale the gain the same way
-gain = gain * ring_scale
+# NaN where a window has no pixels: give those segments weight 0
+weights[np.isnan(gain)] = 0
+gain = np.nan_to_num(gain, nan=1.0)
+# the data were divided by their ring totals: divide the gain the same way
+gain = gain / ring_totals
 x = SPDHG(op, Poisson(b, gain=gain, weights=weights), subsets=8).run(30)
 ```
 

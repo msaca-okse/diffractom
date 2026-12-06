@@ -221,9 +221,9 @@ subsets ends close to it:
 | solver | when |
 |---|---|
 | `SPDHG(op, loss, reg, subsets=M)` | the default: the fewest passes over the data |
-| `PDHG(op, loss, reg)` | deterministic primal-dual |
-| `FISTA(op, loss, reg)` | accelerated proximal gradient |
-| `OSEM(op, loss, reg, subsets=M)` | multiplicative updates (EM; `subsets=None`: MLEM) |
+| `PDHG(op, loss, reg)` | when a run must not depend on a random order |
+| `FISTA(op, loss, reg)` | least squares; comparisons with fits of earlier versions |
+| `OSEM(op, loss, reg, subsets=M)` | dense problems where many orientations overlap (EM; `subsets=None`: MLEM) |
 
 `Poisson(b, gain=..., weights=..., background=..., rows=...)` is the likelihood of photon-counting data, the
 default choice; `Huber(b, delta, weights=...)` is the robust alternative, and without `delta` it is least squares
@@ -237,10 +237,11 @@ the fit: `loss(op.direct(x), rows=~fitted, per_point=True)`. Details:
   of orientations grows with the inverse cube of the spacing.
 - **From indexing** (`OrientationSet.from_matrices`): the orientations of point-by-point indexing (e.g. ImageD11),
   kernels of a fraction of a degree. Far fewer orientations and sharper maps where indexing works.
-- **From the bulk ODF** (`odf_basis.reconstruct_odf`, `basis_from_odf`): the data summed over all translations,
-  fitted coarse to fine; the support of the finest level is the basis. Needs no indexing (the example above).
-- **Local basis** (experimental, `diffractom.experimental`): each orientation only in the voxels where it occurs;
-  2-5 % of the coefficients of a basis over the whole slice, and faster iterations.
+- **From the bulk ODF** (`odf_basis.reconstruct_odf`, `basis_from_odf`): the orientation distribution of the whole
+  slice (the data summed over all translations), fitted coarse to fine; the orientations it finds are the basis.
+  Needs no indexing (the example above).
+
+An experimental local basis (`diffractom.experimental`) keeps each orientation only in the voxels where it occurs.
 
 More in the [user guide](https://msaca-okse.github.io/diffractom/user-guide/orientation-bases.html).
 

@@ -7,6 +7,9 @@ resolution; start with it. Orientations from indexing, or a basis from the bulk 
 of the whole slice), are finer and need fewer orientations: use them when the orientations cluster (few grains, or
 a sharp texture).
 
+The crystal symmetry is named by its crystal system: `"cubic"`, `"hexagonal"`, `"trigonal"`, `"tetragonal"`,
+`"orthorhombic"`, `"monoclinic"` or `"triclinic"` (as in `Material.from_lattice_parameters(crystal_system=...)`).
+
 The kernel width `sigma` (radians) is the standard deviation of each kernel's Gaussian. On a uniform grid, use about
 0.5–0.7 times the grid spacing, so that neighboring kernels overlap (4° grid: 2°); for orientations from indexing,
 about the orientation spread inside a grain (a fraction of a degree).
@@ -15,8 +18,8 @@ about the orientation spread inside a grain (a fraction of a degree).
   (the orientations that are distinct under the crystal symmetry); needs orix, which `pip install ".[examples]"`
   or `".[odf]"` installs. Every orientation lies within about `resolution_deg` of a grid point.
   Needs no prior knowledge; K grows with the inverse cube of the resolution (cubic: 11 935 orientations at 4°,
-  30 443 at 3°). `OrientationSet.random_fundamental_zone` followed by `prune` gives a random grid with a set
-  spacing instead (used in the examples).
+  30 443 at 3°). The examples use `OrientationSet.random_fundamental_zone` followed by `prune` instead, a random
+  grid with a set spacing that needs no orix; either works.
 - **From indexing** (`OrientationSet.from_matrices`): the orientations of point-by-point indexing (e.g. ImageD11),
   kernels of a fraction of a degree. Far fewer orientations and sharper maps where indexing works.
 - **From the bulk ODF** (`diffractom.odf_basis.reconstruct_odf`, `basis_from_odf`): the data summed
@@ -29,8 +32,9 @@ about the orientation spread inside a grain (a fraction of a degree).
 import numpy as np
 from diffractom import OrientationSet
 
-# uniform: an even grid of the cubic fundamental zone, every
-# orientation within 4 degrees of a grid point (11 935 orientations)
+# uniform: an even grid of the cubic fundamental zone, every orientation
+# within 4 degrees of a grid point (11 935 orientations); spacing in
+# degrees, kernel width sigma in radians
 grid = OrientationSet.uniform(4.0, "cubic", np.deg2rad(2.0))
 
 # from indexing: (N, 3, 3) orientation matrices, crystal -> sample

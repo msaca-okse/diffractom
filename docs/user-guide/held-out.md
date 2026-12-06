@@ -39,7 +39,7 @@ from diffractom.evaluation import block_split
 # hold out every fifth block of 5 rotation steps
 fitted = block_split(N_Omega)
 loss = Poisson(b, gain=gain, rows=fitted)
-x0 = SPDHG(op, loss, subsets=8).run(100)    # unregularized fit
+x0 = SPDHG(op, loss, subsets=8).run(100)    # unregularized fit (100 epochs, as in the figure)
 D, tv = loss(op.direct(x0)), total_variation(x0)
 
 for c in [0.003, 0.01, 0.03, 0.1, 0.3]:
