@@ -31,16 +31,15 @@ For data integrated with pyFAI, `diffractom.geometry_from_pyfai(poni, rotation_a
 Every key can also be passed to the operator as a keyword argument of the same name, which overrides the
 dictionary: `SinglePhaseForwardOperator(cfg, mat, grid, Nx=64)`. An unknown key raises an error.
 
-The operator's other options have defaults that suit most problems ({doc}`memory`). The one to choose is
-`normalized`: `True` when every ring of the data is normalized to the same total ({doc}`preparing-data`), `False`
-to predict the ring intensities from structure factors ({doc}`structure-factors`).
+Of the operator's other options, the one to set is `normalized=True`: every ring of the data divided by its total
+({doc}`preparing-data`). Its default, `False`, predicts the ring intensities from structure factors and needs a
+material from a CIF file ({doc}`structure-factors`). The other options can stay at their defaults ({doc}`memory`).
 
 ## From the scan to the image
 
-The translation index of a voxel follows from the formula in the figure. It assumes that a larger translation
-(the order of `translations`) moves the sample towards +y in the lab frame; the sample axes are then
-x = −(ix − c) and y = iy − c, with c = (Nx − 1)/2. If your translation motor runs the other way, the reconstruction
-comes out turned by 180° about the rotation axis.
+diffractom assumes that a larger translation (the order of `translations`) moves the sample towards +y in the lab
+frame. If your translation motor runs the other way, the map comes out turned by 180° about the rotation axis. The
+voxel `x[k, iy, ix]` sits at the sample coordinates x = −(ix − c), y = iy − c, with c = (Nx − 1)/2.
 
 - k numbers the orientations of the basis; `x[k]` is the coefficient image of orientation k.
 - A *segment* is one azimuthal bin η of one ring.
@@ -65,8 +64,5 @@ Orientation matrices U map the crystal Cartesian frame to the sample frame, with
 
 ## Scripts written for diffractom 0.3
 
-The keys of diffractom ≤ 0.3 (`My`, `N_Omega`, `angle_range`, `cor_offset`, `N_eta`, `eta_angle_range`,
-`detector_direction_origin`, `detector_direction_positive_90`, `k_direction_0`, `p_direction_0`) and data shaped
-`(N_Omega, My, N_eta * N_rings)` still work, with a warning; both will be removed in a future version.
-`diffractom.upgrade_cfg(cfg)` converts an old `cfg`. Before version 0.3 diffractom put the crystal axis a along x,
-which differs for hexagonal, trigonal, monoclinic and triclinic cells.
+The old cfg keys (`N_Omega`, `angle_range`, ...) and the flat data shape still work, with a warning;
+`diffractom.upgrade_cfg(cfg)` converts an old `cfg` (CHANGELOG: the full list).

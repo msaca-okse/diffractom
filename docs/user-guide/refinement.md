@@ -20,8 +20,9 @@ held_out = loss(op.direct(x), rows=~fitted, per_point=True)
 ```
 
 - `OrientationRefiner` takes damped Gauss-Newton steps per orientation (rotation and width), limited to a trust
-  region, with a line search at fixed coefficients. It needs `pf_mode` "sparse" or "generated". On Al1050 it
-  predicted the held-out angles 2.3 % better than an equally long fit without it ({doc}`differentiable`).
+  region, with a line search at fixed coefficients. It needs the operator option `pf_mode="sparse"` or
+  `"generated"` (`"auto"` may choose `"dense"`). On Al1050 it predicted the held-out angles 2.3 % better than an
+  equally long fit without it (the model: {doc}`differentiable`).
 - `em_scales(queue, [A_1 x_1, A_2 x_2, ...], b, channels=window_of_segment, ties=...)` fits a scale per
   component and channel by EM, with the components fixed: phase intensity shares, window scales shared by all
   phases (`ties`), per-phase window scales, a background level. Fit them on the fitted angles (`rows=fitted`).

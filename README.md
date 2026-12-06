@@ -74,7 +74,7 @@ basis per voxel work as well.
 A forward operator predicts every measurement from the coefficients: a pole-figure transform gives, for every
 kernel, the intensity it diffracts into each (ω, η, ring) bin, and a parallel-beam projection sums the voxels along
 the beam at every translation. A solver then fits non-negative coefficients to the data; here 200 FISTA iterations
-with a Huber loss.
+with a Huber loss (for measured data the default is the Poisson loss with SPDHG, below).
 
 <p align="center">
   <img alt="Animation of 200 FISTA iterations: the rod with the orientation map of the measured slice, the map in 2D, and the predicted against the measured data of one ring at one beam position" src="https://github.com/msaca-okse/diffractom/releases/download/docs-media/fitting.webp" width="860">
@@ -92,7 +92,8 @@ with a Huber loss.
 Aluminum 1050, deformed by 15 %, measured at the DanMAX beamline (MAX IV): 151 translations of 10 µm, a full turn
 in 3000 frames (binned to 500 rotation steps), 360 azimuthal bins and 14 rings, reconstructed on 115 × 115 voxels.
 The basis comes from the bulk ODF (4 levels from 4° to 0.5°): its support above 3 % of the maximum, thinned to
-0.4°, gives 34 845 orientations, each a Gaussian of width 0.4°. 200 FISTA iterations took 4 minutes on one L40S.
+0.4°, gives 34 845 orientations, each a Gaussian of width 0.4°. The map above comes from 200 FISTA iterations with a Huber loss (4 minutes on one
+L40S); the example fits with the Poisson loss and SPDHG.
 [`examples/al1050_odf_basis`](examples/al1050_odf_basis) runs the same pipeline from the published data (download,
 integration, bulk ODF, basis, reconstruction with the Poisson loss).
 
@@ -200,7 +201,7 @@ b = data                 # (N_Omega, My, N_eta, N_rings)
 loss = Poisson(b)        # measured data also need gain=, see "Losses, regularizers and solvers"
 
 solver = SPDHG(op, loss, subsets=8)  # 8 subsets of the rotation angles
-x = solver.run(30, verbose=1, diagnostics_interval=10)   # (K, Ny, Nx)
+x = solver.run(30)                   # 30 epochs; x: (K, Ny, Nx)
 print(solver.describe())
 prediction = op.direct(x)            # (N_Omega, My, N_eta, N_rings)
 ```
@@ -208,8 +209,8 @@ prediction = op.direct(x)            # (N_Omega, My, N_eta, N_rings)
 
 Every key of `cfg` is listed on the [geometry page](https://msaca-okse.github.io/diffractom/user-guide/geometry.html); any key can
 also be passed as a keyword argument of the operator. The solvers constrain the reconstruction to the field of
-view by default (`support="fov"`: the pixels whose center projects onto the detector at every angle; for a full
-rotation, the disk about the rotation axis that stays inside the translation range); `support=None`
+view by default (`support="fov"`: the voxels that stay inside the translation range at every rotation angle; for a
+full rotation, a disk about the rotation axis); `support=None`
 disables it, and an `(Ny, Nx)` boolean array gives a custom support.
 
 ### Losses, regularizers and solvers
@@ -232,15 +233,14 @@ the fit: `loss(op.direct(x), rows=~fitted, per_point=True)`. The solver classes 
 
 ### Orientation bases
 
-- **Uniform** (`OrientationSet.random_fundamental_zone`, then `prune`; `odf_basis.uniform_fundamental_zone`): needs
-  no prior knowledge; the number of orientations grows with the inverse cube of the spacing. The differentiable
-  model can then move every kernel onto the sample's orientations (`differentiable.OrientationRefiner`).
+- **Uniform** (`OrientationSet.uniform(resolution_deg, symmetry, sigma)`): needs no prior knowledge; the number
+  of orientations grows with the inverse cube of the spacing.
 - **From indexing** (`OrientationSet.from_matrices`): the orientations of point-by-point indexing (e.g. ImageD11),
   kernels of a fraction of a degree. Far fewer orientations and sharper maps where indexing works.
 - **From the bulk ODF** (`odf_basis.reconstruct_odf`, `basis_from_odf`): the data summed over all translations,
   fitted coarse to fine; the support of the finest level is the basis. Needs no indexing (the example above).
 - **Local basis** (experimental, `diffractom.experimental`): each orientation only in the voxels where it occurs;
-  2-5 % of the coefficients and 4-13× faster iterations.
+  2-5 % of the coefficients and 4-13× faster iterations than a basis over the whole slice.
 
 More in the [user guide](https://msaca-okse.github.io/diffractom/user-guide/orientation-bases.html).
 

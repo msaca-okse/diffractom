@@ -50,7 +50,8 @@ wavelength, so every detector pixel records a spectrum with Bragg edges.
 - {doc}`getting-started/install`, then {doc}`getting-started/first-reconstruction`: a scanning-3DXRD fit of the
   example data in the repository, about 6 s on a V100.
 - {doc}`how-it-works/index`: the steps from detector frames to an orientation map, on the Al1050 data.
-- {doc}`user-guide/index`: geometry, data preparation, losses and solvers, orientation bases, Bragg-edge imaging.
+- {doc}`user-guide/index`: the basics (geometry, data preparation, orientation bases, losses, regularizers and
+  solvers), then held-out evaluation, refinement, several phases, GPU memory and Bragg-edge imaging.
 - {doc}`tutorials/index`: notebooks with measured and simulated data.
 - {doc}`api/index`: every public class and function.
 

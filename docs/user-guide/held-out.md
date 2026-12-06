@@ -6,14 +6,14 @@ models (bases, options) are compared.
 
 `diffractom.evaluation.block_split(N_Omega)` holds out every fifth block of 5 rotation steps. A loss with
 `rows=fitted` fits only the other angles (SPDHG and OSEM split them into subsets), and
-`loss(op.direct(x), rows=~fitted, per_point=True)` is the held-out deviance per data point: lower is better, and a
-perfect model gives about 0.5 at high counts.
+`loss(op.direct(x), rows=~fitted, per_point=True)` is the held-out loss per data point (for Poisson: the deviance):
+lower is better, and a perfect model gives about 0.5 at high counts.
 
 (choosing-tv)=
 ## Choosing the TV weight
 
-Write the weight as `weight = c * D / TV`, where D is the deviance and TV the total variation of an unregularized
-fit; c is then the share of the loss that the regularizer adds at that fit. Fit with several values of c on the
+Write the weight as `weight = c * D / TV` ({ref}`tv-weight`), where D is the loss and TV the total variation of an
+unregularized fit; c is then the share of the loss that the regularizer adds at that fit. Fit with several values of c on the
 same split and keep the lowest held-out deviance. On the example data that was c = 0.03, in all five placements
 of the held-out blocks.
 
@@ -32,16 +32,10 @@ too.
 :::
 
 ```python
-import numpy as np
 from diffractom import Poisson, SPDHG, TV
 from diffractom.evaluation import block_split
 
-# isotropic TV with forward differences, summed over orientations
-def total_variation(x):
-    dy = np.diff(x, axis=1, append=x[:, -1:, :])
-    dx = np.diff(x, axis=2, append=x[:, :, -1:])
-    return float(np.sum(np.hypot(dx, dy)))
-
+# total_variation(x): as in "Losses, regularizers and solvers", The TV weight
 # hold out every fifth block of 5 rotation steps
 fitted = block_split(N_Omega)
 loss = Poisson(b, gain=gain, rows=fitted)

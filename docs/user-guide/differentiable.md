@@ -25,7 +25,7 @@ median misorientation from 0.22° to 0.10°.
 
 Worked example: {doc}`../tutorials/examples/orientation_refinement/orientation_refinement` refines a uniform 4° grid on the simulated example
 (Gauss-Newton steps on every kernel's rotation and width, alternating with SPDHG epochs) and scores it on held-out
-angles and against the orientations of the sample. `OrientationRefiner` is described in {doc}`held-out`.
+angles and against the orientations of the sample. `OrientationRefiner` is described in {doc}`refinement`.
 
 ## 1. The model
 

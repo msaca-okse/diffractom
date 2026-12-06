@@ -9,7 +9,7 @@ The main keyword arguments; the {doc}`API reference <../api/index>` has all of t
 
 | Option | Default | What it sets |
 |---|---|---|
-| `normalized` | `False` | `True`: every ring has the same weight (data normalized per ring). `False`: each ring scaled by its intensity predicted from structure factors ({doc}`structure-factors`). |
+| `normalized` | `False` | `True`: every ring has the same weight (data normalized per ring; the usual setting). `False`: each ring scaled by its intensity predicted from structure factors; needs a material with atoms, from a CIF file ({doc}`structure-factors`). |
 | `max_gb` | 2 GB (a quarter of the device memory below 8 GB) | GPU memory budget in GB for the batches of orientations processed together. |
 | `pf_mode` | `"auto"` | How the pole-figure matrix is applied: `"sparse"` (stored), `"generated"` (the same sparse matrix, generated again in every call), `"dense"` (batched GEMM); `"auto"` picks from the fill fraction and the memory. |
 | `projector` | `"auto"` | Parallel-beam projection: `"native"` or `"fft"` (Fourier slice, needs pyvkfft); `"auto"` uses `"fft"` above 400 × 400 pixels if pyvkfft is installed. |
@@ -44,9 +44,9 @@ applied (`pf_mode`), on the projector, and on whether the coefficient arrays are
   would not fit.
 - `"dense"`: the PF matrix is applied with a dense batched GEMM. If all orientations fit in one batch (`max_gb`),
   it is evaluated once and reused; otherwise it is re-evaluated batch by batch in every call.
-- `"auto"` (default): sparse, unless the fill fraction of the first batch exceeds `sparse_max_fill` (30 %), or
-  exceeds `sparse_max_fill_partial` (10 %) and both CSR copies would not fit in `sparse_max_gb` (then dense). A
-  sparse matrix that does not fit is stored in part and generated in part.
+- `"auto"` (default): sparse, unless the matrix is too full (more than 30 % nonzero in the first batch, or more
+  than 10 % when it does not fit in memory); then dense. A sparse matrix that does not fit is stored in part and
+  generated in part.
 
 ## Projectors
 

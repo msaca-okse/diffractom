@@ -20,13 +20,15 @@ make_op = lambda R: SinglePhaseForwardOperator(
     cfg_coarse, material, OrientationSet(R, sigma), max_gb,
     pf_mode="generated", ctx=ctx, queue=queue)
 dev = [cl_array.to_device(queue, a) for a in (e, d, e0, d0)]
-fitted = (np.arange(N_Omega) // 5) % 5 != 2
+fitted = block_split(N_Omega)    # diffractom.evaluation
 real, null = score_candidates(make_op, grid_rotations,
                               [(dev[0], dev[1]), (dev[2], dev[3])],
                               [fitted, ~fitted], pixels)
 found = select_candidates(real, null, grid_rotations, pixels,
                           (Ny_coarse, Nx_coarse), symmetry,
                           ratio=1.5, min_tiles=1)
+# make_local_operator(rotations, sigmas, k, iy, ix): a LocalSinglePhaseForwardOperator
+# (diffractom.experimental) with these orientations on the voxels (k, iy, ix)
 found = refine_candidates(make_local_operator, found, e, d, fitted,
                           tile_size, (Ny, Nx))
 # voxels for a LocalSupport

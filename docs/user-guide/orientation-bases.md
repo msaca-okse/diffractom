@@ -3,10 +3,16 @@
 The orientation distribution of every voxel is a non-negative sum of Gaussian kernels centered on a set of
 orientations, the basis. Its choice sets the resolution in orientation space, the number of unknowns
 (K × Ny × Nx) and the cost of every iteration. Start with a uniform grid when nothing is known about the sample;
-use the orientations from indexing when you have them, or a basis from the bulk ODF for a textured sample.
+use the orientations from indexing when you have them, or a basis from the bulk ODF (the orientation distribution
+of the whole slice) for a textured sample.
 
-- **Uniform** (`OrientationSet.uniform(resolution_deg, symmetry, sigma)`): a cubochoric grid of the fundamental
-  zone (needs orix, `pip install ".[odf]"`); every orientation lies within about `resolution_deg` of a grid point.
+The kernel width `sigma` (radians) is the standard deviation of each kernel's Gaussian. On a uniform grid, use about
+0.5–0.7 times the grid spacing, so that neighboring kernels overlap (4° grid: 2°); for orientations from indexing,
+about the orientation spread inside a grain (a fraction of a degree).
+
+- **Uniform** (`OrientationSet.uniform(resolution_deg, symmetry, sigma)`): an even grid over the fundamental zone
+  (the orientations that are distinct under the crystal symmetry); needs orix, which `pip install ".[examples]"`
+  or `".[odf]"` installs. Every orientation lies within about `resolution_deg` of a grid point.
   Needs no prior knowledge; K grows with the inverse cube of the resolution (cubic: 11 935 orientations at 4°,
   30 443 at 3°). `OrientationSet.random_fundamental_zone` followed by `prune` gives a random grid with a set
   spacing instead (used in the examples).
@@ -16,10 +22,7 @@ use the orientations from indexing when you have them, or a basis from the bulk 
   over all translations, fitted on a uniform grid and refined level by level around the orientations that carry
   weight; the support of the finest level is the basis. Needs no indexing (figure below; the
   {doc}`Al1050 tutorial <../tutorials/examples/al1050_odf_basis/al1050_odf_basis>`).
-  The cubochoric start grid needs orix (`pip install ".[odf]"`).
-
-An experimental local basis, each orientation only in the voxels where it can occur, is in
-`diffractom.experimental` ({doc}`local-basis`).
+  The start grid needs orix.
 
 ```python
 import numpy as np
@@ -83,5 +86,6 @@ measured data, with the timings and the maps.
 One simulated dataset reconstructed with four bases. The uniform grid (100 260 orientations) needs 1.3° kernels
 and is about 1° off everywhere. The three bases built for the sample use 0.4° kernels and reach about 0.3°; their
 errors sit at grain boundaries. The bulk-ODF basis misses a few orientations (dark patches inside grains). The
-experimental local basis needs 4 % of the coefficients of the indexed basis and is twice as fast.
+experimental local basis ({doc}`local-basis`) needs 4 % of the coefficients of the indexed basis and is twice as
+fast as it.
 :::

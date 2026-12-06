@@ -2,7 +2,8 @@
 
 ## The basics
 
-A reconstruction takes four choices, one page each:
+A reconstruction script describes the scan, the data, the orientations and the fit, one page each
+({doc}`../getting-started/first-reconstruction` puts them together):
 
 1. {doc}`geometry`: the scan, as a dictionary `cfg`.
 2. {doc}`preparing-data`: from detector frames to ring intensities, with weights for missing data.

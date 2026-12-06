@@ -17,10 +17,38 @@ The script has five parts:
 4. The forward operator.
 5. A loss, optional regularizers and a solver ({doc}`../user-guide/data-terms`).
 
-The solvers keep the reconstruction inside the field of view by default (`support="fov"`): the pixels that the
-beam crosses at every angle; for a full rotation, the disk about the rotation axis that stays inside the
-translation range. `support=None` turns this off,
-and a boolean `(Ny, Nx)` array sets a custom support.
+The solvers keep the reconstruction inside the field of view by default (`support="fov"`): the voxels that stay
+inside the translation range at every rotation angle (for a full rotation, a disk about the rotation axis).
+`support=None` turns this off, and a boolean `(Ny, Nx)` array sets a custom support.
+
+## Reading the result
+
+`x[k]` is the image of orientation k (`grid.matrices[k]`, crystal to sample frame). Two maps cover most uses:
+
+```python
+density = x.sum(axis=0)                       # (Ny, Nx): how much material
+dominant = grid.matrices[x.argmax(axis=0)]    # (Ny, Nx, 3, 3): the strongest orientation of every voxel
+```
+
+The {doc}`example notebook <../tutorials/examples/simulated/example_diffractom_pipeline>` colors the dominant
+orientation as inverse pole figure (IPF) maps with orix (orix uses the inverse matrices: sample to crystal).
+
+## Your own data
+
+The example data come with a tailored basis (`apriori_grid.npy`). For your own measurement, go through the four
+basic pages of the {doc}`../user-guide/index`:
+
+1. {doc}`../user-guide/geometry`: write `cfg` for your scan; `geometry_from_pyfai` and
+   `rotation_angles_from_frames` give most of it.
+2. {doc}`../user-guide/preparing-data`: integrate the frames into ring intensities `(N_Omega, My, N_eta, N_rings)`,
+   with weight 0 for detector gaps, the counting gain, and every ring divided by its total.
+3. {doc}`../user-guide/orientation-bases`: a uniform grid (`OrientationSet.uniform`) needs nothing else; indexing
+   results or the bulk ODF give fewer, sharper orientations.
+4. {doc}`../user-guide/data-terms`: `Poisson(b, gain=gain, weights=weights)`, SPDHG, and a TV weight.
+
+The material: `Material.from_lattice_parameters(a=, b=, c=, alpha=, beta=, gamma=, crystal_system=, wavelength_A=,
+hkl_list=)` with one reflection family (hkl) per ring of the data, or `Material.from_cif(path, wavelength_A=,
+hkl_list=)`.
 
 :::{media}
 :light: first_result_light.webp
