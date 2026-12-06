@@ -114,12 +114,15 @@ class FISTAGram:
         the operator's own evaluation kernel (as SinglePhaseForwardOperator._eval_pf_batch) with this chunk size."""
         op = self.op
         R, C, P = self.R, int(op.N_eta), int(op.N_peaks)
+        if getattr(op, "wp_options", None):
+            raise ValueError("FISTAGram: window_parallax needs a sparse PF mode (the dense PF evaluation does not apply it)")
         op.pfpoles_kernel(
             self.queue, (R * Kc * C * P,), None,
             op.coords_gpu.data, op.poles_gpu.data, op.axis_start_gpu.data, op.axis_count_gpu.data,
             op.inv_sigma2_gpu.data, op.norm_factor_gpu.data, op.quad_weights_gpu.data, buf.data,
             np.int32(R), np.int32(Kc), np.int32(C), np.int32(P), np.int32(op.N_axes),
-            np.int32(op.N_Omega_subdivisions), np.int32(op.N_eta_subdivisions), np.int32(k0), np.int32(Kb))
+            np.int32(op.N_Omega_subdivisions), np.int32(op.N_eta_subdivisions), np.int32(k0), np.int32(Kb),
+            op.w_gpu_or_dummy.data, op.axis_sin_gpu.data, op.axis_cos_gpu.data)   # as pf_matrix._eval_pf_batch
         if not op.normalized:
             op._scale_pf_by_intensity_inplace(buf, op.intens_gpu)
 
