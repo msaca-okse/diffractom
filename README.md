@@ -190,7 +190,7 @@ mat = Material.from_lattice_parameters(
 )
 
 # 543 orientations close to the grains of the sample, as indexing would give,
-# each a Gaussian kernel 0.5 degrees wide
+# each a Gaussian kernel with a standard deviation of 0.5 degrees
 grid = OrientationSet.from_matrices(np.load("examples/simulated/apriori_grid.npy"),
                                     np.deg2rad(0.5))
 
@@ -201,7 +201,7 @@ b = data                 # (N_Omega, My, N_eta, N_rings)
 loss = Poisson(b)        # measured data also need gain=, see "Losses, regularizers and solvers"
 
 solver = SPDHG(op, loss, subsets=8)  # 8 subsets of the rotation angles
-x = solver.run(30)                   # 30 epochs; x: (K, Ny, Nx)
+x = solver.run(30)                   # 30 epochs (passes over all angles); x: (K, Ny, Nx)
 print(solver.describe())
 prediction = op.direct(x)            # (N_Omega, My, N_eta, N_rings)
 ```
@@ -215,7 +215,8 @@ disables it, and an `(Ny, Nx)` boolean array gives a custom support.
 
 ### Losses, regularizers and solvers
 
-Every solver takes every loss with `L1`, `TV` or both, and they reach the same minimum:
+Every solver takes every loss with `L1`, `TV` or both. FISTA, PDHG and SPDHG reach the same minimum; OSEM with
+subsets ends close to it:
 
 | solver | when |
 |---|---|
@@ -227,8 +228,7 @@ Every solver takes every loss with `L1`, `TV` or both, and they reach the same m
 `Poisson(b, gain=..., weights=..., background=..., rows=...)` is the likelihood of photon-counting data, the
 default choice; `Huber(b, delta, weights=...)` is the robust alternative, and without `delta` it is least squares
 (`LeastSquares(b, weights=...)` is the same). A loss also scores a prediction, e.g. on rotation angles held out of
-the fit: `loss(op.direct(x), rows=~fitted, per_point=True)`. The solver classes of diffractom 0.3 (`SPDHGPoisson`,
-`PDHGPoisson`, `FISTAPoisson`, `OSEMPoisson`, `FISTAHuber`) still work and warn that they are deprecated. Details:
+the fit: `loss(op.direct(x), rows=~fitted, per_point=True)`. Details:
 [losses, regularizers and solvers](https://msaca-okse.github.io/diffractom/user-guide/data-terms.html).
 
 ### Orientation bases
@@ -240,7 +240,7 @@ the fit: `loss(op.direct(x), rows=~fitted, per_point=True)`. The solver classes 
 - **From the bulk ODF** (`odf_basis.reconstruct_odf`, `basis_from_odf`): the data summed over all translations,
   fitted coarse to fine; the support of the finest level is the basis. Needs no indexing (the example above).
 - **Local basis** (experimental, `diffractom.experimental`): each orientation only in the voxels where it occurs;
-  2-5 % of the coefficients and 4-13× faster iterations than a basis over the whole slice.
+  2-5 % of the coefficients of a basis over the whole slice, and faster iterations.
 
 More in the [user guide](https://msaca-okse.github.io/diffractom/user-guide/orientation-bases.html).
 

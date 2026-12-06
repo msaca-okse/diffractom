@@ -4,8 +4,8 @@ With `normalized=True` the operator predicts every ring up to a scale, so the da
 ring totals. A material built from a CIF file (any space group; `Material.from_cif`, or `Material.from_sites` for a
 list of atoms) also predicts the ring intensities: m |F|² with the Debye-Waller factor, the Lorentz factor of a
 rotation scan and a factor for how the data were reduced (`IntensityModel`; the theory is in the docstring of
-`diffractom.crystallography.intensity`). For one phase, multiply the data by `ring_scale_factors` and keep
-`normalized=True`:
+`diffractom.crystallography.intensity`). For one phase, multiply the data by `ring_scale_factors` instead of dividing them by
+their ring totals, and keep `normalized=True`:
 
 ```python
 from diffractom import IntensityModel

@@ -73,9 +73,6 @@ op = SinglePhaseForwardOperator(cfg, mat, grid, max_gb=1.0, normalized=True,
 x = SPDHG(op, Poisson(b), subsets=8).run(30)     # NumPy x: streamed
 ```
 
-`estimate_L_power_streamed(op, niter, seed)` is `estimate_L_power` with its two coefficient-sized vectors in host
-memory, for the FISTA solvers.
-
 ## Arrays on the GPU
 
 The operators and solvers also take `pyopencl.array.Array` objects on the operator's queue (`op.queue`), C-contiguous

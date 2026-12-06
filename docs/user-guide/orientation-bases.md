@@ -2,9 +2,10 @@
 
 The orientation distribution of every voxel is a non-negative sum of Gaussian kernels centered on a set of
 orientations, the basis. Its choice sets the resolution in orientation space, the number of unknowns
-(K × Ny × Nx) and the cost of every iteration. Start with a uniform grid when nothing is known about the sample;
-use the orientations from indexing when you have them, or a basis from the bulk ODF (the orientation distribution
-of the whole slice) for a textured sample.
+(K × Ny × Nx) and the cost of every iteration. A uniform grid works for any sample, at a coarser orientation
+resolution; start with it. Orientations from indexing, or a basis from the bulk ODF (the orientation distribution
+of the whole slice), are finer and need fewer orientations: use them when the orientations cluster (few grains, or
+a sharp texture).
 
 The kernel width `sigma` (radians) is the standard deviation of each kernel's Gaussian. On a uniform grid, use about
 0.5–0.7 times the grid spacing, so that neighboring kernels overlap (4° grid: 2°); for orientations from indexing,
@@ -28,7 +29,7 @@ about the orientation spread inside a grain (a fraction of a degree).
 import numpy as np
 from diffractom import OrientationSet
 
-# uniform: a cubochoric grid of the cubic fundamental zone, every
+# uniform: an even grid of the cubic fundamental zone, every
 # orientation within 4 degrees of a grid point (11 935 orientations)
 grid = OrientationSet.uniform(4.0, "cubic", np.deg2rad(2.0))
 
@@ -63,12 +64,11 @@ from diffractom import (OrientationSet, Poisson, SPDHG,
                         SinglePhaseForwardOperator)
 from diffractom.odf_basis import basis_from_odf, reconstruct_odf
 
-odf_levels = reconstruct_odf(cfg, mat, b, weights=weights, spacing_deg=4.0,
-                             levels=3, sigma_factor=0.6, niter_first=50,
-                             niter_between=50, niter=60, keep_mass=0.99)
+# grid levels 4°, 2°, 1° and 0.5° (the figure); iterations per level: see the docstring
+odf_levels = reconstruct_odf(cfg, mat, b, weights=weights, spacing_deg=4.0, levels=4)
 # rotation matrices (K, 3, 3)
 basis = basis_from_odf(odf_levels[-1], mat, rel=0.03, min_distance_deg=0.4)
-grid = OrientationSet.from_matrices(basis, np.deg2rad(0.6))
+grid = OrientationSet.from_matrices(basis, np.deg2rad(0.4))
 op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, normalized=True)
 x = SPDHG(op, Poisson(b, gain=gain, weights=weights), subsets=8).run(30)
 ```

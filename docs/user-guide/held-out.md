@@ -5,9 +5,9 @@ prediction of the held-out angles with their data. This is how the regularizatio
 models (bases, options) are compared.
 
 `diffractom.evaluation.block_split(N_Omega)` holds out every fifth block of 5 rotation steps. A loss with
-`rows=fitted` fits only the other angles (SPDHG and OSEM split them into subsets), and
-`loss(op.direct(x), rows=~fitted, per_point=True)` is the held-out loss per data point (for Poisson: the deviance):
-lower is better, and a perfect model gives about 0.5 at high counts.
+`rows=fitted` fits only the other angles. `loss(op.direct(x), rows=~fitted, per_point=True)` then scores the fit on
+the held-out angles, per data point (for Poisson: the deviance). Lower is better; a perfect model gives about 0.5 at
+high counts.
 
 (choosing-tv)=
 ## Choosing the TV weight

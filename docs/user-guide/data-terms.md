@@ -30,8 +30,7 @@ behind detector gaps ({doc}`preparing-data`), SPDHG with 8 subsets for 30–50 e
 
 Give several as a list, e.g. `[L1(a), TV(c)]`. The coefficients are always non-negative and zero outside the field
 of view (`support="fov"`, {doc}`../getting-started/first-reconstruction`). The weights are in the units of the loss
-(photons for Poisson) per coefficient unit, the same for every solver. (The experimental local basis takes `L1`
-and its own `TreeTV`, {doc}`local-basis`.)
+(photons for Poisson) per coefficient unit, the same for every solver.
 
 | Solvers | | |
 |---|---|---|
@@ -131,14 +130,10 @@ fewest passes over the data. One SPDHG epoch (8 subsets) costs about one PDHG it
 
 - **SPDHG** (Chambolle, Ehrhardt, Richtárik and Schönlieb, 2018) updates the fit from one subset of the rotation
   angles at a time; an epoch over all subsets costs about one forward and one adjoint of the full operator. Good
-  fits took 20–50 epochs.
-- **PDHG** (Chambolle and Pock, 2011, with diagonal preconditioning) updates from all angles at once. On the Al1050
-  bulk ODF with least squares it reached a 5 % lower objective than FISTA in the same 50 iterations.
+  fits took 30–50 epochs.
+- **PDHG** (Chambolle and Pock, 2011, with diagonal preconditioning) updates from all angles at once.
 - **FISTA** takes gradient steps with momentum: with least squares and Huber the step is 1 / L (L from a few power
   iterations); with the Poisson loss, which has no fixed L, it uses a diagonal metric with backtracking.
 - **OSEM** multiplies the coefficients by a correction from one subset at a time (EM for the Poisson loss). It has
   no step size, but a coefficient at zero stays at zero, and with subsets it ends near, not at, the minimum. It can
   beat SPDHG on dense problems, where many orientations overlap in every data point.
-
-Scripts written for diffractom 0.3 use the solver classes `SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`,
-`OSEMPoisson` and `FISTAHuber`; they still work, with a warning.

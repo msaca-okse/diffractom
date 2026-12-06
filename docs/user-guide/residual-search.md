@@ -5,8 +5,8 @@ looks for them in the residual of a fit. For every candidate orientation (e.g. a
 fundamental zone) and every pixel of a coarse image grid it computes the Poisson score test
 z = (A^T e) / sqrt(A^T d), with e = w/g (b/mu - 1) and d = w/(g mu) from the data b, the fit's
 prediction mu, the gain g and the weights w (`poisson_score_inputs`). A real crystal scores high on
-the fitted angles and on held-out angles; the same residual with its azimuths scrambled (`scramble_eta`)
-gives the size of z that structure without an orientation reaches.
+the fitted angles and on held-out angles. Scrambling the azimuths (`scramble_eta`) gives a null: the score that
+residual structure reaches without a real crystal.
 
 ```python
 import pyopencl.array as cl_array

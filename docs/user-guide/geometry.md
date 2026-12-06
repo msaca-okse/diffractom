@@ -31,9 +31,9 @@ For data integrated with pyFAI, `diffractom.geometry_from_pyfai(poni, rotation_a
 Every key can also be passed to the operator as a keyword argument of the same name, which overrides the
 dictionary: `SinglePhaseForwardOperator(cfg, mat, grid, Nx=64)`. An unknown key raises an error.
 
-Of the operator's other options, the one to set is `normalized=True`: every ring of the data divided by its total
-({doc}`preparing-data`). Its default, `False`, predicts the ring intensities from structure factors and needs a
-material from a CIF file ({doc}`structure-factors`). The other options can stay at their defaults ({doc}`memory`).
+Set `normalized=True` in the operator: the data are divided by their ring totals ({doc}`preparing-data`). The
+default `False` is for ring intensities predicted from a CIF file ({doc}`structure-factors`). The other options can
+stay at their defaults ({doc}`memory`).
 
 ## From the scan to the image
 
@@ -64,5 +64,6 @@ Orientation matrices U map the crystal Cartesian frame to the sample frame, with
 
 ## Scripts written for diffractom 0.3
 
-The old cfg keys (`N_Omega`, `angle_range`, ...) and the flat data shape still work, with a warning;
-`diffractom.upgrade_cfg(cfg)` converts an old `cfg` (CHANGELOG: the full list).
+The old cfg keys (`N_Omega`, `angle_range`, ...), the flat data shape and the solver classes (`SPDHGPoisson`,
+`FISTAHuber`, ...) still work, with a warning; `diffractom.upgrade_cfg(cfg)` converts an old `cfg` (CHANGELOG: the
+full list).
