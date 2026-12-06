@@ -56,7 +56,7 @@ def test_adjoint_multi_equals_masked_adjoints(pf_mode):
     op.adjoint_multi_cl([clarray.to_device(q, d) for d in datas], consume, row_masks=masks)
     for i, d in enumerate(datas):
         for s, m in enumerate(masks):
-            dm = d if m is None else d * m[:, None, None].astype(np.float32)
+            dm = d if m is None else d * m.reshape(-1, 1, 1, 1).astype(np.float32)
             assert np.array_equal(got[i, s], _adjoint(op, dm)), (pf_mode, i, s)
 
 
@@ -81,7 +81,7 @@ def test_adjoint_multi_pixels_and_groupings(nrhs, rows_per_group):
                         rows_per_group=rows_per_group)
     for i, d in enumerate(datas):
         for s, m in enumerate(masks):
-            dm = d if m is None else d * m[:, None, None].astype(np.float32)
+            dm = d if m is None else d * m.reshape(-1, 1, 1, 1).astype(np.float32)
             assert np.array_equal(got[i, s], _adjoint(op, dm).reshape(op.K, -1)[:, pix]), (nrhs, i, s)
 
 
@@ -105,7 +105,7 @@ def test_score_candidates_equals_reference():
         for c0 in range(0, len(rot), chunk):
             op = _operator(ctx, q, rot[c0:c0 + chunk], "generated")
             K = op.K
-            adj = lambda a, m: _adjoint(op, a * m[:, None, None].astype(np.float32)).reshape(K, -1)[:, pix]
+            adj = lambda a, m: _adjoint(op, a * m.reshape(-1, 1, 1, 1).astype(np.float32)).reshape(K, -1)[:, pix]
             Etr, Dtr, Ete, Dte = adj(E[j], fit), adj(D[j], fit), adj(E[j], ~fit), adj(D[j], ~fit)
             ztr = Etr / np.sqrt(np.maximum(Dtr, 1e-30)); zte = Ete / np.sqrt(np.maximum(Dte, 1e-30)); ztr[Dtr <= 0] = 0; zte[Dte <= 0] = 0
             ci = np.concatenate([i0, np.tile((np.arange(K) + c0)[:, None].T, (len(pix), 1))], axis=1)

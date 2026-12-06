@@ -65,7 +65,7 @@ def test_fista_huber_streamed_equals_gpu_and_fits():
     xt = (rng.random(op.coeff_shape) * (rng.random(op.coeff_shape) < 0.3) * op.support_mask()[None]).astype(np.float32)
     b = op.direct(xt)
     L = 1.1 * estimate_L_power(op, niter=10)
-    w = np.linspace(0.5, 1.5, op.data_shape[2]).astype(np.float32)
+    w = np.linspace(0.5, 1.5, op.N_seg).astype(np.float32).reshape(op.data_shape[2:])
     x_host = np.zeros(op.coeff_shape, np.float32)
     FISTA(op, Huber(b, 10.0, weights=w), L=L).run(30, x0=x_host)
     x_dev = clarray.zeros(queue, op.coeff_shape, np.float32)

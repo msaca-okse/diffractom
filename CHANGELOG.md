@@ -4,6 +4,17 @@
 
 Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3.0.dev0 d4f7ffe) except where noted.
 
+### Data shape, orientation grids, experimental parts (round 2)
+- Data are shaped `(N_Omega, My, N_eta, N_rings)` (`op.data_shape`; `op.direct` returns that shape;
+  `op.N_rings`). The flat `(N_Omega, My, N_eta * N_rings)` of earlier versions is still accepted, with a
+  `DeprecationWarning` (the same array; an output buffer of that shape is written in place). Weights, gain and
+  background may also be given per ring `(N_rings,)`; `em_scales(channels=)` one channel per ring. Results unchanged.
+- `OrientationSet.uniform(resolution_deg, symmetry, sigma)`: a cubochoric grid of the fundamental zone (orix);
+  every orientation within about `resolution_deg` of a grid point.
+- The local basis (`LocalSinglePhaseForwardOperator`, `LocalSupport`) moved to `diffractom.experimental`; the
+  top-level names still work, with a `DeprecationWarning`.
+- Every cfg key can be given as a keyword argument of the operator, by the same name (tested).
+
 ### Solvers: losses, regularizers and algorithms
 - A reconstruction is now a loss, optional regularizers and a solver: `LeastSquares(b, weights)`, `Huber(b, delta,
   weights)`, `Poisson(b, gain, weights, background)` (with `rows=`: the fitted rotation angles; `loss(prediction,

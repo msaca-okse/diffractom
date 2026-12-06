@@ -580,5 +580,11 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
 
     @property
     def data_shape(self):
-        """Shape of a data array, (N_Omega, My, N_seg), N_seg = N_eta * N_rings."""
-        return (self.N_Omega, self.My, self.N_seg)
+        """Shape of a data array, (N_Omega, My, N_eta, N_rings): rotation bin, translation, azimuthal bin, ring.
+        (The flat form (N_Omega, My, N_seg), N_seg = N_eta * N_rings, is accepted with a DeprecationWarning.)"""
+        return (self.N_Omega, self.My, self.N_eta, self.N_peaks)
+
+    @property
+    def N_rings(self):
+        """Number of rings (data channels per azimuthal bin)."""
+        return self.N_peaks

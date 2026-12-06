@@ -155,9 +155,9 @@ grid = grid.prune(3.0, target=15000)
 op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=0.5, normalized=True,
                                 reserve_coefficient_arrays=0)
 
-# NumPy arrays in and out: data (N_Omega, My, N_eta * N_rings), coefficients (K, Ny, Nx),
+# NumPy arrays in and out: data (N_Omega, My, N_eta, N_rings), coefficients (K, Ny, Nx),
 # coefficients[k] being the image of orientation k
-b = data.reshape(N_Omega, My, N_eta * N_rings)
+b = data   # (N_Omega, My, N_eta, N_rings)
 
 # The loss: the Poisson likelihood of the data. For measured data pass the counting gain (data units
 # per detected photon, see "Losses, regularizers and solvers"); these simulated data need none.
@@ -168,7 +168,7 @@ loss = Poisson(b)
 solver = SPDHG(op, loss, subsets=8)
 x = solver.run(30, verbose=1, diagnostics_interval=10)
 print(solver.describe())   # what ran, with which step parameters
-prediction = op.direct(x)  # (N_Omega, My, N_eta * N_rings)
+prediction = op.direct(x)  # (N_Omega, My, N_eta, N_rings)
 ```
 
 [docs/DOCUMENTATION.md](docs/DOCUMENTATION.md) lists every key of `cfg`. Any
@@ -345,7 +345,7 @@ from diffractom.crystallography import ring_scale_factors
 mat = Material.from_cif("aluminum.cif", wavelength_A=wavelength, hkl_list=hkl_list)
 mat.set_displacement(B=0.85)   # only if the CIF has no displacement parameters
 model = IntensityModel(data="q_bin_mean")   # pyFAI integrate2d means in q bins, summed per ring
-b = (data * ring_scale_factors(mat, wavelength, model)).reshape(N_Omega, My, N_eta * N_rings)
+b = data * ring_scale_factors(mat, wavelength, model)   # (N_Omega, My, N_eta, N_rings)
 ```
 
 `normalized=False, intensity_model=model` instead multiplies every ring by its

@@ -238,11 +238,11 @@ class ReferenceModel:
 
     # ------------------------------------------------------------------ forward and derivatives
     def forward(self, c, prm):
-        """d (R, My, C * P) for coefficients c (K, Ny, Nx)."""
+        """d (R, My, C, P) (the operator's data shape) for coefficients c (K, Ny, Nx)."""
         PF = self.pf(prm).reshape(self.R, self.K, self.C * self.P)
         Pm, _ = self.projection_matrices(prm)
         S = np.einsum("asp,kp->ask", Pm, np.asarray(c, np.float64).reshape(self.K, -1))
-        return np.einsum("akj,ask->asj", PF, S)
+        return np.einsum("akj,ask->asj", PF, S).reshape(self.R, -1, self.C, self.P)
 
     def vjp(self, c, prm, r, groups=GROUPS):
         """Gradients of <r, d(c, prm)> with respect to the parameter groups (dict of arrays shaped as prm, plus

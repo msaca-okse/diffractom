@@ -194,7 +194,7 @@ class WindowedReference:
         PF = self.pf(prm).reshape(R, K, CP)
         Pm, _ = ref.projection_matrices(prm)
         S = np.einsum("asp,kp->ask", Pm, np.asarray(c, np.float64).reshape(K, -1))
-        return np.einsum("akj,ask->asj", PF, S)
+        return np.einsum("akj,ask->asj", PF, S).reshape(R, -1, ref.C, ref.P)
 
     def vjp(self, c, prm, r):
         """Gradients of <r, d> with respect to "lattice" (6,) and "sig_rel"."""
@@ -309,7 +309,7 @@ class WindowedOperator:
         self.op = SinglePhaseForwardOperator(**op_kwargs)
         self.q = self.op.queue
         self.C = int(self.op.N_eta)
-        self.data_shape = (int(self.op.N_Omega), int(self.op.My), self.C * self.P)
+        self.data_shape = (int(self.op.N_Omega), int(self.op.My), self.C, self.P)
         self.coeff_shape = self.op.coeff_shape
         self.nb = int(self.op.N_Omega) * int(self.op.My) * self.C
         self.family_size = self.nb * self.F

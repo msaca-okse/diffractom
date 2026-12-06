@@ -34,26 +34,23 @@ def _host(a):
 
 
 def _per_row(a, dshape, name):
-    """A per-segment, per-(translation, segment) or data-shaped array as an array broadcastable to one angle's
-    (My, N_seg) or, for the data shape, returned whole."""
+    """A per-ring, per-segment, per-(translation, segment) or data-shaped array as an array broadcastable to one
+    angle's (My, N_seg) or, for the data shape, (N_Omega, My, N_eta, N_rings)."""
     if a is None:
         return None
-    a = np.asarray(a, np.float64)
-    n_seg, n_ys, n_all = dshape[-1], dshape[-2] * dshape[-1], int(np.prod(dshape))
-    if a.size == 1:
-        return np.full(n_seg, float(a.ravel()[0]))
-    if a.size == n_seg:
-        return a.reshape(n_seg)
-    if a.size == n_ys:
-        return a.reshape(dshape[-2], n_seg)
-    if a.size == n_all:
-        return a.reshape(dshape)
-    raise ValueError(f"{name} must have N_seg, My * N_seg or {n_all} elements; got {a.shape}")
+    from .utils.arrays import flat_data_shape, per_point_host
+    h = per_point_host(a, dshape, name).astype(np.float64)
+    n_om, my, n_seg = flat_data_shape(dshape)
+    if h.size == n_seg:
+        return h
+    if h.size == my * n_seg:
+        return h.reshape(my, n_seg)
+    return h.reshape(n_om, my, n_seg)
 
 
 def poisson_deviance(b, mu, gain=None, weights=None, background=None, rows=None, eps_counts=1e-3,
                      per_point=False):
-    """The Poisson deviance of the prediction mu (= A x, data shape (N_Omega, My, N_seg)) for the data b, as the
+    """The Poisson deviance of the prediction mu (= A x, data shape (N_Omega, My, N_eta, N_rings)) for the data b, as the
     solvers' objective (optimization.losses.Poisson):
 
         sum_i w_i / g_i [ mu_i' - b_i + b_i log(b_i / mu_i') ],   mu_i' = max(mu_i, 0) + bg_i + eps_counts g_i,
@@ -63,13 +60,15 @@ def poisson_deviance(b, mu, gain=None, weights=None, background=None, rows=None,
     pyopencl arrays (copied to the host), summed in float64 one angle at a time. per_point: divided by the number of
     counted points (weight != 0) in those rows (the "held-out deviance per point" of the model comparisons).
     Returns a float."""
+    from .utils.arrays import flat_data_shape
     b, mu = _host(b), _host(mu)
-    dshape = tuple(b.shape) if b.ndim == 3 else tuple(mu.shape)
+    shape = tuple(b.shape) if b.ndim >= 3 else tuple(mu.shape)   # (N_Omega, My, N_eta, N_rings) or the flat form
+    dshape = flat_data_shape(shape)
     b = b.reshape(dshape)
     mu = mu.reshape(dshape)
-    g = _per_row(_host(gain), dshape, "gain")
-    w = _per_row(_host(weights), dshape, "weights")
-    bg = _per_row(_host(background), dshape, "background")
+    g = _per_row(_host(gain), shape, "gain")
+    w = _per_row(_host(weights), shape, "weights")
+    bg = _per_row(_host(background), shape, "background")
     if rows is None:
         idx = np.arange(dshape[0])
     else:

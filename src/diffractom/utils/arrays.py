@@ -2,12 +2,50 @@
 
 Conventions (all C-contiguous float32):
   coefficients  (K, Ny, Nx): coeffs[k] is the image of orientation k, rows y, columns x
-  data          (N_Omega, My, N_seg) with N_seg = N_eta * N_rings, segment j = eta_bin * N_rings + ring
-  weights       N_seg elements, e.g. shaped (N_eta, N_rings), or the data shape (one per data point)
+  data          (N_Omega, My, N_eta, N_rings): data[a, s, e, r] is rotation bin a, translation s, azimuthal bin e,
+                ring r. The flat form (N_Omega, My, N_seg), N_seg = N_eta * N_rings (the layout in memory: segment
+                j = eta_bin * N_rings + ring), is still accepted with a DeprecationWarning (the same array reshaped).
+  weights       per ring (N_rings,), per segment (N_eta, N_rings), per (translation, segment) (My, N_eta, N_rings)
+                or the data shape (one per data point); likewise gain and background
   support       (Ny, Nx) boolean
 """
+import warnings
+
 import numpy as np
 import pyopencl.array as clarray
+
+
+def flat_data_shape(shape):
+    """(N_Omega, My, N_seg) of a data shape (N_Omega, My, N_eta, N_rings); other shapes as they are."""
+    t = tuple(int(v) for v in shape)
+    return t if len(t) <= 3 else (t[0], t[1], int(np.prod(t[2:])))
+
+
+def _accepts_flat(got, shape):
+    return len(shape) == 4 and tuple(got) == flat_data_shape(shape)
+
+
+def _flat_warning(name, shape):
+    warnings.warn(f"{name}: data shaped (N_Omega, My, N_eta * N_rings) are deprecated; pass them shaped "
+                  f"{tuple(shape)} = (N_Omega, My, N_eta, N_rings) (the same array, reshaped)", DeprecationWarning,
+                  stacklevel=4)
+
+
+def per_point_host(a, dshape, name):
+    """A weight-like array (weights, gain, background) as a flat float32 NumPy array whose length is a period of the
+    data: N_seg (one per segment; a scalar or one value per ring (4D data shape) is repeated), My * N_seg (one per
+    translation and segment) or the data size (one per data point). Data point i then has the value a[i % len(a)]."""
+    n_om, my, n_seg = flat_data_shape(dshape)
+    h = np.ascontiguousarray(a, dtype=np.float32).ravel()
+    if h.size == 1:
+        h = np.full(n_seg, float(h[0]), np.float32)
+    elif len(dshape) == 4 and h.size == dshape[-1] and h.size != n_seg:
+        h = np.tile(h, n_seg // h.size)                     # one value per ring, the same in every azimuthal bin
+    if h.size not in (n_seg, my * n_seg, n_om * my * n_seg):
+        raise ValueError(f"{name} must have N_rings = {dshape[-1]} elements (one per ring), N_seg = {n_seg} (one per "
+                         f"segment, e.g. shaped (N_eta, N_rings)), My * N_seg = {my * n_seg} (one per translation "
+                         f"and segment) or the data size {n_om * my * n_seg}; got shape {np.shape(a)}")
+    return h
 
 
 def check_device(a, shape, name):
@@ -16,10 +54,13 @@ def check_device(a, shape, name):
         raise TypeError(f"{name} must be a pyopencl array (or a NumPy array where accepted), not {type(a).__name__}")
     if a.dtype != np.float32:
         raise TypeError(f"{name} must be float32, not {a.dtype}")
-    if tuple(a.shape) != tuple(shape):
-        raise ValueError(f"{name} must have shape {tuple(shape)}, not {tuple(a.shape)}")
     if not a.flags.c_contiguous:
         raise ValueError(f"{name} must be C-contiguous (e.g. clarray.to_device(queue, np.ascontiguousarray(a)))")
+    if tuple(a.shape) != tuple(shape):
+        if not _accepts_flat(a.shape, shape):
+            raise ValueError(f"{name} must have shape {tuple(shape)}, not {tuple(a.shape)}")
+        _flat_warning(name, shape)
+        a = a.reshape(tuple(shape))                         # a view of the same buffer
     return a
 
 
@@ -28,7 +69,10 @@ def as_host(a, shape, name):
     otherwise a converted copy."""
     out = np.ascontiguousarray(a, dtype=np.float32)
     if out.shape != tuple(shape):
-        raise ValueError(f"{name} must have shape {tuple(shape)}, not {out.shape}")
+        if not _accepts_flat(out.shape, shape):
+            raise ValueError(f"{name} must have shape {tuple(shape)}, not {out.shape}")
+        _flat_warning(name, shape)
+        out = out.reshape(tuple(shape))                     # a view: in-place updates reach the caller's array
     return out
 
 
@@ -78,16 +122,16 @@ def prepare_inputs(op, queue, x0, b, weights):
         b = clarray.to_device(queue, as_host(b, dshape, "b"))
         uploaded.append(b)
     else:
-        check_device(b, dshape, "b")
-    w_period = dshape[-1]
+        b = check_device(b, dshape, "b")
+    n_seg, n_all = flat_data_shape(dshape)[2], int(np.prod(dshape))
+    w_period = n_seg
     if weights is not None:
-        n_seg, n_all = dshape[-1], int(np.prod(dshape))
         if not isinstance(weights, clarray.Array):
-            w = np.ascontiguousarray(weights, dtype=np.float32)
+            w = per_point_host(weights, dshape, "weights")
             if w.size not in (n_seg, n_all):
-                raise ValueError(f"weights must have N_seg = {n_seg} elements (one per segment) or the data "
-                                 f"shape {tuple(dshape)} (one per data point), not shape {w.shape}")
-            weights = clarray.to_device(queue, w.ravel())
+                raise ValueError(f"weights must have N_rings, N_seg = {n_seg} elements (one per segment) or the "
+                                 f"data shape {tuple(dshape)} (one per data point), not shape {np.shape(weights)}")
+            weights = clarray.to_device(queue, w)
             uploaded.append(weights)
         elif weights.dtype != np.float32 or weights.size not in (n_seg, n_all) or not weights.flags.c_contiguous:
             raise ValueError(f"weights must be C-contiguous float32 with N_seg = {n_seg} elements (one per "

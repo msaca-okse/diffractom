@@ -38,8 +38,8 @@ the losses `LeastSquares`, `Huber`, `Poisson`, the regularizers `L1`, `TV`, `Tre
 | Array | Shape | Memory order |
 |-------|-------|--------------|
 | Coefficients `x` | `(K, Ny, Nx)`: `x[k]` is the image of orientation k (rows y, columns x) | C |
-| Data `b` (single-phase operator) | `(N_Omega, My, N_eta * N_rings)`, i.e. `(N_Omega, My, N_eta, N_rings)` flattened with rings fastest | C |
-| Weights (losses) | `N_eta * N_rings` elements, e.g. `(N_eta, N_rings)` | C |
+| Data `b` (single-phase operator) | `(N_Omega, My, N_eta, N_rings)` (the flat form `(N_Omega, My, N_eta * N_rings)` still works, with a DeprecationWarning) | C |
+| Weights, gain, background (losses) | per ring `(N_rings,)`, per segment `(N_eta, N_rings)`, per (translation, segment) or data-shaped | C |
 | Support mask | `(Ny, Nx)`, boolean | C |
 
 All arrays are float32 and C-contiguous; `op.coeff_shape` and `op.data_shape`
@@ -308,8 +308,8 @@ copy is updated and returned); a pyopencl `x` keeps everything on the GPU and
 is updated in place. `b` may be a NumPy array (uploaded for the run) or a
 pyopencl array.
 
-- The loss's `weights` hold one weight per segment, i.e. per
-  (eta bin, ring): `N_eta * N_rings` elements, e.g. shaped `(N_eta, N_rings)`,
+- The loss's `weights` hold one weight per ring `(N_rings,)` or per segment, i.e. per
+  (eta bin, ring): shaped `(N_eta, N_rings)`,
   a NumPy or a C-contiguous float32 pyopencl array. The same weights apply to every
   rotation and translation, so the array is small. Zero weights exclude
   segments, e.g. the eta bins along the rotation axis or gaps between

@@ -125,8 +125,8 @@ def test_em_scales_recovers_scales():
     x1 = (rng.random(op.coeff_shape) * (rng.random(op.coeff_shape) < 0.1) * op.support_mask()[None]).astype(np.float32)
     x2 = (rng.random(op.coeff_shape) * (rng.random(op.coeff_shape) < 0.1) * op.support_mask()[None]).astype(np.float32)
     P1, P2 = op.direct(x1), op.direct(x2)
-    n_seg = op.data_shape[2]
-    ch = np.arange(n_seg) % 3                     # 3 channels (e.g. the rings of each eta bin)
+    n_seg = op.N_seg
+    ch = (np.arange(n_seg) % 3).reshape(op.data_shape[2:])   # 3 channels (e.g. the rings), per (eta, ring)
     a_true = np.array([[1.5, 0.7, 1.0], [0.4, 2.0, 1.2]])
     gain = 0.002
     mu = a_true[0, ch] * P1 + a_true[1, ch] * P2 + 0.01

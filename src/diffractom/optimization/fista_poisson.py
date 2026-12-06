@@ -57,7 +57,7 @@ import pyopencl.array as clarray
 from .launch import elementwise, reduction
 from .prox import support_mask_to_gpu
 from .streaming import _Pinned, batch_pass, host_map, streamer_for
-from ..utils.arrays import as_host, check_device, supports_streaming
+from ..utils.arrays import as_host, check_device, supports_streaming, flat_data_shape, per_point_host
 
 KERNELS = r"""
 #pragma OPENCL EXTENSION cl_khr_fp64 : enable
@@ -301,21 +301,15 @@ def _periodic(queue, a, dshape, name, uploaded):
     None -> (None, 0)."""
     if a is None:
         return None, 0
-    n_seg, n_ys, n_all = dshape[-1], dshape[-2] * dshape[-1], int(np.prod(dshape))
+    n_om, my, n_seg = flat_data_shape(dshape)
+    n_ys, n_all = my * n_seg, n_om * my * n_seg
     if isinstance(a, clarray.Array):
         if a.dtype != np.float32 or not a.flags.c_contiguous or a.size not in (n_seg, n_ys, n_all):
             raise ValueError(f"{name} must be C-contiguous float32 with N_seg = {n_seg}, My * N_seg = {n_ys} or "
                              f"{n_all} elements; got shape {a.shape}, {a.dtype}")
         return a, int(a.size)
-    h = np.ascontiguousarray(a, dtype=np.float32)
-    if h.size == 1:
-        h = np.full(n_seg, float(h.ravel()[0]), np.float32)
-    if h.size not in (n_seg, n_ys, n_all):
-        raise ValueError(f"{name} must have N_seg = {n_seg} elements (one per segment), My * N_seg = {n_ys} (one per "
-                         f"translation and segment, e.g. shaped (My, N_eta, N_rings)) or the data shape "
-                         f"{tuple(dshape)}; "
-                         f"got shape {h.shape}")
-    d = clarray.to_device(queue, h.ravel())
+    h = per_point_host(a, dshape, name)
+    d = clarray.to_device(queue, h)
     uploaded.append(d)
     return d, int(h.size)
 
@@ -326,7 +320,7 @@ class FISTAPoisson:
     mu' = A x + bg + eps_counts g, with FISTA in the SQS metric and backtracking (module docstring).
 
     x layout: (K, Ny, Nx) C order (dense operators) or the operator's flat coefficients (local basis)
-    data layout: (N_Omega, My, N_seg) C order
+    data layout: (N_Omega, My, N_eta, N_rings) C order
     """
 
     def __init__(self, operator, *, prox_kind="nonneg", lam=0.0, support="fov", eps_counts=1e-3, floor_counts=1.0,
@@ -435,7 +429,7 @@ class FISTAPoisson:
             is updated in place if it is C-contiguous float32 (else a converted copy) and returned. For other
             operators it is uploaded and the result copied back. A pyopencl array: everything on the GPU, x0 updated
             in place and returned.
-        b : the data (N_Omega, My, N_seg), NumPy or pyopencl (in the units of the gain).
+        b : the data (N_Omega, My, N_eta, N_rings), NumPy or pyopencl (in the units of the gain).
         weights : as in FISTAHuber (N_seg, My * N_seg or the data shape); 0 excludes a data point.
         gain : counting gain g = var / mean in data units per count (N_seg, My * N_seg or the data shape; a scalar
             broadcasts); None: the data are counts (g = 1). See diffractom.utils.counting.
