@@ -25,13 +25,14 @@ diffractom/
 ```
 
 The top-level package exports (`diffractom.__all__`) `Material`, `IntensityModel`, `OrientationSet`,
-`fov_support_mask`, `pyfai_gain`, `gain_from_pairs`, `SinglePhaseForwardOperator`,
-`LocalSinglePhaseForwardOperator`, `LocalSupport`, `QuadratureRule`, `estimate_L_power`, `MatrixTomographicOperator`, `BraggEdgeTomographicOperator`, `bragg_edge_matrix`,
+`fov_support_mask`, `pyfai_gain`, `gain_from_pairs`, `SinglePhaseForwardOperator`, `QuadratureRule`, `estimate_L_power`, `MatrixTomographicOperator`, `BraggEdgeTomographicOperator`, `bragg_edge_matrix`,
 the losses `LeastSquares`, `Huber`, `Poisson`, the regularizers `L1`, `TV`, `TreeTV`, the solvers `FISTA`, `PDHG`,
 `SPDHG`, `OSEM`, `FISTASum` (and the deprecated solver classes `SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`,
 `OSEMPoisson`, `FISTAHuber`),
 `em_scales`, `OrientationTree`, `estimate_L_sum`, `estimate_L_power_streamed` and the reinterpolation functions (`build_so3_interpolation_kernel`, `interpolate_so3`,
 `build_s2_interpolation_kernel`, `interpolate_s2`, `project_rotations_to_s2`).
+Experimental (the interface may change): `diffractom.experimental` exports the local basis,
+`LocalSinglePhaseForwardOperator` and `LocalSupport` (their old top-level names still work, with a DeprecationWarning).
 
 ## Array conventions
 
@@ -172,7 +173,7 @@ passed; select the device with the `PYOPENCL_CTX` environment variable.
 | Module | Contents |
 |--------|----------|
 | `single_phase_forward_operator.py`, `single_phase/` | `SinglePhaseForwardOperator`: the class and its parts (geometry, PF matrix, omega subsets, products). |
-| `local_forward_operator.py`, `local_support.py` | `LocalSinglePhaseForwardOperator` and `LocalSupport` (the local basis). |
+| `local_forward_operator.py`, `local_support.py` | `LocalSinglePhaseForwardOperator` and `LocalSupport` (the local basis; exported from `diffractom.experimental`). |
 | `sum_operator.py` | `SumOperator`: several phases predicting the same data. |
 | `power.py` | `estimate_L_power`. |
 | `matrix_tomographic_operator.py` | `MatrixTomographicOperator`. |
