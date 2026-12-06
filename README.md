@@ -128,20 +128,16 @@ with h5py.File("examples/simulated/example_data.h5", "r") as f:
     wavelength = float(f["wavelength"][...])  # Å
 N_Omega, My, N_eta, N_rings = data.shape
 
-# Scan geometry; directions in the sample frame at rotation angle 0
+# The scan: beam along +x, rotation axis +z; directions in the sample frame at rotation angle 0
 cfg = {
-    "Nx": 99, "Ny": 99,                 # reconstruction grid (pixel size = translation step)
-    "My": My,                           # translations
-    "N_Omega": N_Omega,                 # rotation steps, the midpoints of equal steps over angle_range
-    "angle_range": [0, 180],            # deg
-    "cor_offset": 0,                    # centre-of-rotation offset (translation steps)
-    "N_eta": N_eta,                     # azimuthal bins, the midpoints of equal bins over eta_angle_range
-    "eta_angle_range": [0, 360],        # deg
-    "energy": 12.398 / wavelength,      # keV
-    "k_direction_0": [0, 0, 1],         # rotation axis
-    "p_direction_0": [1, 0, 0],         # beam
-    "detector_direction_origin": [0, -1, 0],       # eta = 0 on the detector
-    "detector_direction_positive_90": [0, 0, -1],  # eta = 90 deg on the detector
+    "Nx": 99, "Ny": 99,                 # reconstruction grid (voxel size = translation step)
+    "translations": np.arange(My),      # positions of the translation scan (any unit); rotation axis in the middle
+    "rotation_angles": (np.arange(N_Omega) + 0.5) * 180 / N_Omega,  # deg, the center of every rotation bin
+    "rotation_motion": "continuous",    # the sample turns during each exposure ("step": it stands still)
+    "eta_angles": (np.arange(N_eta) + 0.5) * 360 / N_eta,           # deg, the center of every azimuthal bin
+    "eta_0_direction": [0, -1, 0],      # azimuth 0
+    "eta_90_direction": [0, 0, -1],     # azimuth 90 deg
+    "wavelength": wavelength,           # Å (or "energy" in keV)
 }
 
 # Material: lattice, wavelength and the diffraction rings in the data
@@ -181,7 +177,7 @@ the dictionary.
 
 The solvers constrain the reconstruction to the field of view by default
 (`support="fov"`: the pixels whose centre projects onto the detector at every
-angle, i.e. the disk r <= My/2 - |cor_offset| for a full rotation). This
+angle, i.e. for a full rotation the disk about the rotation axis inside the translation range). This
 assumes that the sample stays in the beam during the scan. `support=None`
 disables the constraint, and an `(Ny, Nx)` boolean array gives a custom
 support.

@@ -55,26 +55,35 @@ otherwise a `ValueError` or `TypeError` says what is wrong.
 The operators take the scan geometry as a plain dictionary, set in the script or
 notebook (see `examples/simulated/example_diffractom_pipeline.ipynb`). Any key can be
 overridden as a keyword argument of the operator, e.g.
-`SinglePhaseForwardOperator(cfg, mat, grid, max_gb=2.0, N_Omega=100)`. Keys with a
-default may be left out; `SinglePhaseForwardOperator` reads no other keys (an
-older `j_direction_0` entry, for instance, is ignored).
+`SinglePhaseForwardOperator(cfg, mat, grid, Nx=64)`. Keys with a default may be left
+out; an unknown key raises. The frame is fixed: the beam runs along +x and the sample
+turns about +z (a positive rotation angle turns it counterclockwise seen from +z); the
+translation index runs along the image's y. Directions are in the sample frame at
+rotation angle 0.
 
 | Key | Type | Description |
 |-----|------|-------------|
-| `Nx`, `Ny` | int | Reconstruction grid size in pixels (pixel size = translation step). |
-| `My` | int | Number of translation steps (detector pixels of the sinogram). |
-| `N_Omega` | int | Number of rotation steps. |
-| `angle_range` | [float, float] | Rotation range in degrees. The rotation angles are the midpoints of `N_Omega` equal steps (with one subdivision). |
-| `N_Omega_subdivisions` | int | Integration samples per rotation step in the pole-figure transform (default 1). |
-| `N_eta` | int | Number of azimuthal bins. |
-| `eta_angle_range` | [float, float] | Azimuthal range in degrees (default [0, 360]); bin midpoints are used with one subdivision. |
-| `N_eta_subdivisions` | int | Integration samples per azimuthal bin (default 1). |
-| `energy` | float | X-ray energy in keV. It sets the ring 2θ used for the detector geometry and should match the material's wavelength. |
-| `k_direction_0` | [3] | Rotation axis. |
-| `p_direction_0` | [3] | Beam direction. |
-| `detector_direction_origin` | [3] | Direction of η = 0 on the detector. |
-| `detector_direction_positive_90` | [3] | Direction of η = 90° on the detector. |
-| `cor_offset` | float | Centre-of-rotation offset in pixels. |
+| `Nx`, `Ny` | int | Reconstruction grid size in voxels. |
+| `translations` | (My,) array | Positions of the translation scan, equally spaced, in any length unit (`My` = their number). |
+| `rotation_axis_position` | float | Where the beam crosses the rotation axis, in the unit of `translations` (default: the middle of the translations). |
+| `voxel_size` | float | Voxel edge in the unit of `translations` (default: one translation step). |
+| `rotation_angles` | (N_Omega,) array | Rotation angle of every data bin (its center), degrees, any spacing. |
+| `rotation_motion` | str | `"continuous"` (the sample turns during the exposure of a bin) or `"step"` (it stands still). |
+| `rotation_bin_width` | float or (N_Omega,) | Continuous scans: the rotation each bin covers, degrees (default: the spacing of equally spaced `rotation_angles`). |
+| `eta_angles` | (N_eta,) array | Azimuth of every azimuthal bin (its center), degrees, equally spaced. |
+| `eta_0_direction` | [3] | Direction of azimuth 0 (perpendicular to the beam). |
+| `eta_90_direction` | [3] | Direction of azimuth 90°. |
+| `wavelength` or `energy` | float | Wavelength in Å or energy in keV (exactly one; wavelength = 12.398 / energy). It sets the ring 2θ of the detector geometry and should match the material's wavelength. |
+| `N_Omega_subdivisions`, `N_eta_subdivisions` | int | Integration nodes per bin with `quadrature="midpoint"` (default 1). |
+
+Helpers: `geometry_from_pyfai(poni, rotation_axis)` gives `eta_0_direction`,
+`eta_90_direction` and `wavelength` for data integrated with pyFAI (eta = pyFAI's chi);
+`rotation_angles_from_frames(omega, label, frames_per_bin)` gives the bin centers of a
+continuous scan from the frames' recorded angles. The keys of diffractom <= 0.3 (`My`,
+`N_Omega`, `angle_range`, `cor_offset`, `N_eta`, `eta_angle_range`,
+`detector_direction_origin`, `detector_direction_positive_90`, `k_direction_0`,
+`p_direction_0`, `j_direction_0`) still work with a DeprecationWarning and give the same
+results; `diffractom.upgrade_cfg(cfg)` converts such a cfg.
 
 ## `crystallography`
 

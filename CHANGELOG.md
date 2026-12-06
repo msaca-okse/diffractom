@@ -31,6 +31,30 @@ Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3
   0.5 % in two steps in a row, at most 20" (`tol`, `patience`, `max_steps`). `run(x, solve, n_steps)` works as
   before; `callback(step, x)` is called after every step.
 
+### Configuration (cfg) keys
+- The cfg describes the scan in diffractom's fixed frame (beam along +x, rotation axis +z) and can still be written
+  before the data are loaded. New keys: `translations` (the translation positions, any length unit, equally spaced)
+  with `rotation_axis_position` (default: their middle) and `voxel_size` (default: one translation step) in the same
+  unit; `rotation_angles` (degrees, the center of every rotation bin, any spacing) with `rotation_motion`
+  (`"continuous"`: the sample turns during each exposure and the pole figures are integrated over the bin;
+  `"step"`: it stands still, no integration over the rotation) and, for continuous scans with unequal bins,
+  `rotation_bin_width`; `eta_angles` (degrees, the azimuthal bin centers, e.g. pyFAI's `integrate2d(...).azimuthal`);
+  `eta_0_direction` and `eta_90_direction` (where azimuth 0 and 90 degrees point); `wavelength` (Angstrom) or
+  `energy` (keV).
+- Replaced, with a `DeprecationWarning` (same results, bitwise): `My`, `cor_offset` (translation steps),
+  `N_Omega`, `angle_range`, `N_eta`, `eta_angle_range`, `detector_direction_origin`,
+  `detector_direction_positive_90`. `k_direction_0` and `p_direction_0` are gone (values other than +z and +x
+  raise: the projector never used them). `diffractom.upgrade_cfg(cfg)` converts an old cfg (e.g. one stored in a
+  reconstruction file). A cfg with the new keys rejects unknown keys.
+- `diffractom.geometry_from_pyfai(poni, rotation_axis)`: `eta_0_direction`, `eta_90_direction` and `wavelength` for
+  data integrated with pyFAI (eta = chi), given the direction about which the rotation angles turn the sample
+  ("up" or "down"). DanMAX (Al1050 and the rock scans, rotation angles as the fits found them): `"down"`.
+- `diffractom.rotation_angles_from_frames(omega, label, frames_per_bin)`: the bin centers of a continuous scan from
+  the frames' recorded angles, stating which point of each exposure was recorded ("start", "center", "end").
+- Operator attributes: `rotation_motion`, `rotation_widths` (radians), `beam_direction`, `rotation_axis` (moved by
+  the axis-tilt refinement instead of `cfg["k_direction_0"]`), `eta_0_direction`, `eta_90_direction`,
+  `wavelength`; `angle_range` is None for unequal bins; `op.cfg` is the cfg as given.
+
 ### Operator memory defaults
 - `max_gb` (`SinglePhaseForwardOperator`, `LocalSinglePhaseForwardOperator`) is optional: 2 GB by default (the value
   of the examples and benchmarks), a quarter of the device memory on devices with less than 8 GB.

@@ -34,7 +34,7 @@ import numpy as np
 HC_KEV_A = 12.398           # wavelength (Angstrom) = HC_KEV_A / energy (keV), as in all earlier versions
 
 # Every cfg key an operator reads. A keyword argument of an operator that is neither a named parameter nor a cfg key
-# is a typo: it raises instead of being kept unused. So does an unknown key in cfg.
+# is a typo: it raises instead of being kept unused. So does an unknown key in a cfg with the new keys.
 CFG_KEYS = frozenset({
     "Nx", "Ny", "translations", "rotation_axis_position", "voxel_size",
     "rotation_angles", "rotation_motion", "rotation_bin_width",
@@ -268,13 +268,14 @@ def _resolve_new(cfg):
 
 
 def resolve_cfg(cfg, warn=True) -> Scan:
-    """The Scan of a cfg (new keys; or the keys of diffractom <= 0.3, with a DeprecationWarning)."""
+    """The Scan of a cfg (new keys; or the keys of diffractom <= 0.3, with a DeprecationWarning). Unknown keys raise
+    in a cfg with the new keys; a cfg with the old keys ignores them, as those versions did."""
     unknown = sorted(set(cfg) - ALL_KEYS)
-    if unknown:
-        raise ValueError(f"unknown cfg key(s) {', '.join(map(repr, unknown))}; the keys are "
-                         f"{', '.join(sorted(CFG_KEYS))}")
     old = sorted(k for k in cfg if k in OLD_KEYS)
     if not old:
+        if unknown:
+            raise ValueError(f"unknown cfg key(s) {', '.join(map(repr, unknown))}; the keys are "
+                             f"{', '.join(sorted(CFG_KEYS))}")
         return _resolve_new(cfg)
     new = sorted(set(cfg) & _NEW_ONLY)
     if new:
@@ -282,7 +283,8 @@ def resolve_cfg(cfg, warn=True) -> Scan:
                          f"use the new ones only")
     if warn:
         names = "; ".join(f"{k} -> {OLD_KEYS[k]}" for k in old)
-        warnings.warn(f"cfg keys of diffractom <= 0.3 are deprecated: {names} (docs: configuration; "
+        extra = f"; ignored: {', '.join(unknown)}" if unknown else ""
+        warnings.warn(f"cfg keys of diffractom <= 0.3 are deprecated: {names}{extra} (docs: configuration; "
                       f"diffractom.upgrade_cfg(cfg) converts a cfg). Results are unchanged.", DeprecationWarning,
                       stacklevel=_package_stacklevel())
     return _resolve_old(cfg)

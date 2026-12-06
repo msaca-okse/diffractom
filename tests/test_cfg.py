@@ -66,6 +66,9 @@ def test_cfg_errors():
         warnings.simplefilter("ignore", DeprecationWarning)
         with pytest.raises(ValueError, match="rotation axis"):
             resolve_cfg({**OLD, "k_direction_0": [0, 1, 0]})
+    # a cfg with the old keys ignores unknown ones (as diffractom <= 0.3 did) and names them in the warning
+    with pytest.warns(DeprecationWarning, match="ignored: N_theta"):
+        assert resolve_cfg({**OLD, "N_theta": 4}).N_Omega == 24
 
 
 def test_translations_units():
