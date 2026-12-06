@@ -284,7 +284,7 @@ def resolve_cfg(cfg, warn=True) -> Scan:
     if warn:
         names = "; ".join(f"{k} -> {OLD_KEYS[k]}" for k in old)
         extra = f"; ignored: {', '.join(unknown)}" if unknown else ""
-        warnings.warn(f"cfg keys of diffractom <= 0.3 are deprecated: {names}{extra} (docs: configuration; "
+        warnings.warn(f"cfg keys of diffractom <= 0.3 are deprecated and will be removed in a future version: {names}{extra} (docs: configuration; "
                       f"diffractom.upgrade_cfg(cfg) converts a cfg). Results are unchanged.", DeprecationWarning,
                       stacklevel=_package_stacklevel())
     return _resolve_old(cfg)
