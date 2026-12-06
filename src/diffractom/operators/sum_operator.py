@@ -45,9 +45,9 @@ class SumOperator:
         self.xs = [clarray.empty(self.queue, s, np.float32) for s in self.shapes]
         self.gs = [clarray.empty(self.queue, s, np.float32) for s in self.shapes]
         self.acc = clarray.empty(self.queue, self.data_shape, np.float32)
-        No, My, Ns = self.data_shape
-        self.N_Omega, self.My, self.N_seg = No, My, Ns
-        self._row = np.int64(My * Ns)
+        No, My = self.data_shape[:2]
+        self.N_Omega, self.My, self.N_seg = No, My, int(np.prod(self.data_shape[2:]))
+        self._row = np.int64(My * self.N_seg)
         self._k_add = ElementwiseKernel(
             self.ctx, "__global float *out, __global const float *a, __global const int *rows, long row",
             "const long r = rows[i / row]; const long j = r * row + i % row; out[j] += a[j];", "sum_operator_add")

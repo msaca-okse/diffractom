@@ -23,6 +23,7 @@ from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
 from .crystallography import point_groups
+from .operators._cfg import single_pixel_cfg
 from .operators.single_phase_forward_operator import SinglePhaseForwardOperator
 from .optimization.fista_huber import FISTAHuber
 from .optimization.streaming import estimate_L_power_streamed
@@ -166,7 +167,7 @@ def _orix_groups(order):
 # --------------------------------------------------------------------------- the bulk problem
 
 def bulk_data(data):
-    """The data summed over translations: (N_Omega, My, N_seg) -> (N_Omega, 1, N_seg)."""
+    """The data summed over translations: (N_Omega, My, N_eta, N_rings) -> (N_Omega, 1, N_eta, N_rings)."""
     return np.ascontiguousarray(np.asarray(data, dtype=np.float32).sum(axis=1, keepdims=True))
 
 
@@ -179,7 +180,7 @@ def bulk_operator(cfg, material, orientations, sigma_deg, max_gb=4.0, sparse_bat
     mats = Rotation.from_quat(o).as_matrix() if o.shape[-1] == 4 else o
     grid = OrientationSet(mats, np.deg2rad(sigma_deg))
     # one pixel on one detector bin: no centre-of-rotation offset (the sum over translations removes it)
-    return SinglePhaseForwardOperator(cfg={**cfg, "Nx": 1, "Ny": 1, "My": 1, "cor_offset": 0}, material=material,
+    return SinglePhaseForwardOperator(cfg=single_pixel_cfg(cfg), material=material,
                                       grid=grid,
                                       max_gb=max_gb, sparse_batch_max=sparse_batch_max, **kwargs)
 
@@ -272,7 +273,7 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing_deg=4.0, levels=5
     support=None).run(niter). The same loop written out with these pieces
     (uniform_fundamental_zone, bulk_operator, a solver, refine_orientations) is in examples/al1050_odf_basis.
 
-    data: (N_Omega, My, N_seg) as for SinglePhaseForwardOperator (or already summed, My = 1);
+    data: (N_Omega, My, N_eta, N_rings) as for SinglePhaseForwardOperator (or already summed, My = 1);
     weights: one per segment, as the losses' weights. Returns a list of ODFLevel, coarse to fine.
     """
     sym = symmetry_rotations(material)

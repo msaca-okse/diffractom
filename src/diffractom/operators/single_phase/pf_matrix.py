@@ -142,7 +142,7 @@ class PFMatrixMixin:
         left of the device memory after a reserve for the solver
         (reserve_coefficient_arrays arrays of the coefficient size (K, Ny, Nx): 3 by
         default, for FISTA with the fused update, 0 when the coefficients are streamed
-        from host memory; and 2 of the data size (N_Omega, My, N_seg): the data and
+        from host memory; and 2 of the data size (N_Omega, My, N_eta, N_rings): the data and
         the prediction/residual), the operator's
         buffers and a 1 GB margin. Device memory means what is free now where the
         driver reports it (NVIDIA through NVML, AMD), else the total. Conservative on
@@ -421,6 +421,11 @@ class PFMatrixMixin:
             if self.verbose:
                 print(f"Sparse PF matrix: {reason}, using the dense PF path")
             return
+
+        if getattr(self, "_basis_batch_kmax", None) is None or self._basis_batch_kmax.shape[1] != Kmax:
+            # freed at the end of the previous build: a rebuild (set_pf_parameters, e.g. in a refinement step) needs it
+            # again, with the current batch size
+            self._basis_batch_kmax = clarray.empty(q, (R, Kmax, self.N_eta, self.N_peaks), np.float32)
 
         def csr(count_kernel, fill_kernel, n_rows, Kb):
             counts = clarray.empty(q, (n_rows,), np.int32)

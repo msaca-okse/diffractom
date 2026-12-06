@@ -84,6 +84,7 @@ def main():
         from diffractom.operators.single_phase_forward_operator import estimate_L_power
         out["diffractom_file"] = diffractom.__file__
 
+        # the keys of diffractom <= 0.3 on purpose: this script runs against older versions too (run.py)
         cfg = {"N_theta": n_rings, "N_Omega": n_omega, "N_Omega_subdivisions": 1, "angle_range": [0, 180],
                "Nx": N, "Ny": N, "My": N, "k_direction_0": [0, 0, 1], "p_direction_0": [1, 0, 0],
                "j_direction_0": [0, -1, 0], "detector_direction_origin": [0, -1, 0],
@@ -108,7 +109,8 @@ def main():
         cshape = (op.K, op.Ny, op.Nx) if new_layout else (op.Nx, op.Ny, op.K)
         corder = "C" if new_layout else "F"
         rng = np.random.default_rng(1)
-        b_host = rng.random((op.N_Omega, op.My, op.N_seg), dtype=np.float32)
+        dshape = tuple(op.data_shape) if hasattr(op, "data_shape") else (op.N_Omega, op.My, op.N_seg)
+        b_host = rng.random(dshape, dtype=np.float32)          # same values in the flat (older trees) and 4D shapes
 
         if mode == "stream":
             if not new_layout:

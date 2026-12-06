@@ -93,7 +93,7 @@ class ApplyMixin:
 
         coeffs : NumPy array (K, Ny, Nx) (converted to C-contiguous float32 if needed), streamed
             to the GPU batch by batch, so no coefficient-sized array is allocated on the GPU;
-            returns a NumPy array (N_Omega, My, N_seg).
+            returns a NumPy array (N_Omega, My, N_eta, N_rings).
             Or a pyopencl array (K, Ny, Nx), C-contiguous float32; returns a pyopencl array.
         """
         if isinstance(coeffs, clarray.Array):
@@ -115,11 +115,11 @@ class ApplyMixin:
         Parameters
         ----------
         coeffs : clarray, (K, Ny, Nx), C-contiguous float32
-        data : clarray, (N_Omega, My, N_seg), C-contiguous float32 — overwritten (with subset=m: only the rows of
+        data : clarray, (N_Omega, My, N_eta, N_rings), C-contiguous float32 — overwritten (with subset=m: only the rows of
             the angles of subset m, see set_omega_subsets; the other rows are left as they are).
         """
         check_device(coeffs, self.coeff_shape, "coeffs")
-        check_device(data, self.data_shape, "data")
+        data = check_device(data, self.data_shape, "data")
         if subset is None:
             data.fill(0.0)
         else:
@@ -197,10 +197,10 @@ class ApplyMixin:
         """
         The adjoint operator, allocating its output.
 
-        data : NumPy array (N_Omega, My, N_seg) (converted to C-contiguous float32 if needed);
+        data : NumPy array (N_Omega, My, N_eta, N_rings) (converted to C-contiguous float32 if needed);
             the result is streamed to the host batch by batch, so no coefficient-sized array is
             allocated on the GPU; returns a NumPy array (K, Ny, Nx).
-            Or a pyopencl array (N_Omega, My, N_seg), C-contiguous float32; returns a pyopencl array.
+            Or a pyopencl array (N_Omega, My, N_eta, N_rings), C-contiguous float32; returns a pyopencl array.
         """
         if isinstance(data, clarray.Array):
             coeffs = clarray.empty(self.queue, self.coeff_shape, dtype=np.float32)
@@ -221,12 +221,12 @@ class ApplyMixin:
         Parameters
         ----------
         data : clarray
-            Shape (N_Omega, My, N_seg), C-contiguous float32 (with subset=m only the rows of the angles of subset m
+            Shape (N_Omega, My, N_eta, N_rings), C-contiguous float32 (with subset=m only the rows of the angles of subset m
             are read, see set_omega_subsets)
         coeffs : clarray
             Shape (K, Ny, Nx), C-contiguous float32; overwritten
         """
-        check_device(data, self.data_shape, "data")
+        data = check_device(data, self.data_shape, "data")
         check_device(coeffs, self.coeff_shape, "coeffs")
 
         # every orientation is written by exactly one batch
@@ -244,11 +244,11 @@ class ApplyMixin:
 
         Parameters
         ----------
-        data : clarray, (N_Omega, My, N_seg), C-order
+        data : clarray, (N_Omega, My, N_eta, N_rings), C-order
         out_batch : clarray, float32, at least Nx * Ny * K_batch_max elements
         update : callable (k0, Kb)
         """
-        check_device(data, self.data_shape, "data")
+        data = check_device(data, self.data_shape, "data")
         assert out_batch.dtype == np.float32 and out_batch.size >= self.Nx * self.Ny * self.K_batch_max
         for ib, b in enumerate(self.batches):
             self._adjoint_batch(data, ib, out_batch, 0, self.K_batch_max)
@@ -280,7 +280,7 @@ class ApplyMixin:
             raise NotImplementedError("adjoint_multi_cl needs pf_mode 'sparse' or 'generated', the native projector and "
                                       "the (K, Ny, Nx) coefficient layout")
         for d in datas:
-            check_device(d, self.data_shape, "data")
+            d = check_device(d, self.data_shape, "data")
         R, My, Kmax = int(self.N_Omega), int(self.My), self.K_batch_max
         CP = int(self.N_eta * self.N_peaks)
         alpha = R / np.pi

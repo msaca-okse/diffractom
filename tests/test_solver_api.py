@@ -47,8 +47,8 @@ def test_solver_weights_mask_held_out_rows():
 def test_unsupported_combinations_raise():
     b, _, _ = _data()
     op = object()
-    with pytest.raises(NotImplementedError, match="PDHG with a LeastSquares loss"):
-        PDHG(op, LeastSquares(b))
+    with pytest.raises(NotImplementedError, match="PDHG with a Huber loss"):
+        PDHG(op, Huber(b, 1.0))
     with pytest.raises(NotImplementedError, match="SPDHG with a Huber loss"):
         SPDHG(op, Huber(b, 1.0))
     with pytest.raises(NotImplementedError, match="does not support TV"):
@@ -73,9 +73,9 @@ def _problem():
     from conftest import cl_context
     from diffractom import Material, OrientationSet, SinglePhaseForwardOperator
     ctx, queue = cl_context()
-    cfg = {"Nx": 8, "Ny": 8, "My": 9, "N_Omega": 8, "angle_range": [0, 180], "cor_offset": 0.0, "N_eta": 12,
-           "eta_angle_range": [0, 360], "energy": 12.398 / 0.35, "k_direction_0": [0, 0, 1], "p_direction_0": [1, 0, 0],
-           "detector_direction_origin": [0, -1, 0], "detector_direction_positive_90": [0, 0, -1]}
+    cfg = {"Nx": 8, "Ny": 8, "translations": np.arange(9), "rotation_angles": (np.arange(8) + 0.5) * 22.5,
+           "rotation_motion": "continuous", "eta_angles": (np.arange(12) + 0.5) * 30, "energy": 12.398 / 0.35,
+           "eta_0_direction": [0, -1, 0], "eta_90_direction": [0, 0, -1]}
     mat = Material.from_lattice_parameters(a=4.05, crystal_system="cubic", wavelength_A=0.35,
                                            hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))
     np.random.seed(5)
@@ -86,8 +86,8 @@ def _problem():
     x_true = rng.uniform(0.5, 1.5, op.coeff_shape).astype(np.float32) * op.support_mask()[None]
     gain = 0.02
     b = (rng.poisson(op.direct(x_true) / gain) * gain).astype(np.float32)
-    w = np.ones(op.data_shape[2], np.float32)
-    w[:3] = 0
+    w = np.ones(op.data_shape[2:], np.float32)     # per segment (N_eta, N_rings)
+    w.flat[:3] = 0
     return op, b, gain, w
 
 
@@ -139,3 +139,47 @@ def test_describe_and_held_out_score():
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)   # the new API never warns
         FISTA(op, Poisson(b, gain=gain, weights=w)).run(2)
+
+
+def test_fista_tv_numpy_in_and_out():
+    """FISTA + TV cannot stream the coefficients: NumPy x0 (or None) runs on the GPU and returns NumPy, the same
+    iterates as a pyopencl x0."""
+    import pyopencl.array as clarray
+    op, b, gain, w = _problem()
+    solver = lambda: FISTA(op, LeastSquares(b, weights=w), TV(0.05))
+    x_none = solver().run(5)
+    x0 = np.zeros(op.coeff_shape, np.float32)
+    x_np = solver().run(5, x0=x0)
+    x_gpu = solver().run(5, x0=clarray.zeros(op.queue, op.coeff_shape, np.float32)).get()
+    assert isinstance(x_none, np.ndarray) and isinstance(x_np, np.ndarray)
+    assert not x0.any()                                  # x0 is left unchanged
+    assert np.array_equal(x_none, x_gpu) and np.array_equal(x_np, x_gpu)
+    assert x_gpu.any()
+
+
+def test_pdhg_least_squares_reaches_the_fista_minimum():
+    """PDHG with the least-squares loss (dual step in closed form, automatic rho) converges to the minimum FISTA finds."""
+    op, b, gain, w = _problem()
+    loss = LeastSquares(b, weights=w)
+    x_f = FISTA(op, loss).run(1500)
+    solver = PDHG(op, loss)
+    x_p = solver.run(1500)
+    f_f, f_p = loss(op.direct(x_f)), loss(op.direct(x_p))
+    assert "PDHG: LeastSquares loss" in solver.describe()
+    assert abs(f_p - f_f) <= 1e-3 * f_f, (f_p, f_f)
+    assert np.isclose(solver.iter_stats[-1]["f"], f_p, rtol=1e-3)   # the reported objective is the least-squares value
+
+
+def test_operators_share_the_default_context():
+    """Operators built without ctx/queue share one context and queue per process (exclusive-process GPUs allow a
+    single context per device), and that is the context the tests use; a queue alone brings its context."""
+    from diffractom import SinglePhaseForwardOperator
+    op, b, gain, w = _problem()
+    ctx, queue = op.ctx, op.queue
+    kw = dict(cfg=op.cfg, material=op.material, grid=op.grid, max_gb=0.2, normalized=True, pf_mode="sparse")
+    a = SinglePhaseForwardOperator(**kw)
+    c = SinglePhaseForwardOperator(**kw)
+    assert a.ctx is c.ctx is ctx and a.queue is c.queue is queue
+    assert SinglePhaseForwardOperator(queue=queue, **kw).ctx.int_ptr == ctx.int_ptr   # the same context, a new wrapper
+    np.testing.assert_array_equal(a.direct(np.ones(op.coeff_shape, np.float32)),
+                                  op.direct(np.ones(op.coeff_shape, np.float32)))

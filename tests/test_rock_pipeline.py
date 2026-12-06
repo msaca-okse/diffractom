@@ -15,7 +15,7 @@ def _data(op, rng, density=0.1, gain=0.05):
 
 
 def test_local_support_from_coefficients():
-    from diffractom import LocalSupport
+    from diffractom.experimental import LocalSupport
     c = np.zeros((4, 5, 6), np.float32)
     c[0, 1, 1], c[1, 1, 1], c[2, 1, 1], c[3, 1, 1] = 1.0, 0.5, 0.05, 0.2
     c[2, 3, 4] = 2.0
@@ -125,8 +125,8 @@ def test_em_scales_recovers_scales():
     x1 = (rng.random(op.coeff_shape) * (rng.random(op.coeff_shape) < 0.1) * op.support_mask()[None]).astype(np.float32)
     x2 = (rng.random(op.coeff_shape) * (rng.random(op.coeff_shape) < 0.1) * op.support_mask()[None]).astype(np.float32)
     P1, P2 = op.direct(x1), op.direct(x2)
-    n_seg = op.data_shape[2]
-    ch = np.arange(n_seg) % 3                     # 3 channels (e.g. the rings of each eta bin)
+    n_seg = op.N_seg
+    ch = (np.arange(n_seg) % 3).reshape(op.data_shape[2:])   # 3 channels (e.g. the rings), per (eta, ring)
     a_true = np.array([[1.5, 0.7, 1.0], [0.4, 2.0, 1.2]])
     gain = 0.002
     mu = a_true[0, ch] * P1 + a_true[1, ch] * P2 + 0.01
@@ -179,6 +179,76 @@ def test_orientation_refiner_recovers_orientations():
     assert np.median(m1[used]) < 0.5 * np.median(m0[used])
 
 
+def test_orientation_refiner_takes_the_loss():
+    """OrientationRefiner(op, Poisson loss) steps exactly as with the data, gain, weights and fitted rows given one by
+    one; sigma_min_deg "auto" is the smallest width the operator's quadrature integrates within its tolerance."""
+    from diffractom import Poisson
+    from diffractom.differentiable import OrientationRefiner, set_pf_parameters
+    from diffractom.differentiable.refine import quadrature_sigma_min
+    from diffractom.operators.quadrature import cut_share
+    ctx, queue = _context()
+    op = _operator(ctx, queue, "sparse")
+    rng = np.random.default_rng(5)
+    x_true, b = _data(op, rng, density=0.15, gain=0.01)
+    rows = np.arange(op.data_shape[0]) % 3 != 0
+    U0, s0 = np.asarray(op.grid_rot_cpu).copy(), np.asarray(op.sigma_cpu).copy()
+    steps = []
+    for make in (lambda: OrientationRefiner(op, Poisson(b, gain=0.01, rows=rows), sigma_min_deg=0.5),
+                 lambda: OrientationRefiner(op, b, gain=0.01, fit_rows=rows, sigma_min_deg=0.5)):
+        set_pf_parameters(op, rotations=U0, sigma=s0)
+        info = make().step(x_true)
+        steps.append((info["f0"], info["f"], np.asarray(op.grid_rot_cpu).copy()))
+    assert steps[0][0] == steps[1][0] and steps[0][1] == steps[1][1] and np.array_equal(steps[0][2], steps[1][2])
+    with pytest.raises(ValueError):
+        OrientationRefiner(op, Poisson(b), gain=0.01)
+
+
+def test_orientation_refiner_sets_the_quadrature():
+    """sigma_min_deg "auto": the floor is a quarter of the smaller bin width; an operator whose rule does not
+    integrate kernels that narrow gets one that does (set_quadrature), and then computes exactly what an operator
+    built with that rule computes, also after a step."""
+    from diffractom import Poisson
+    from diffractom.differentiable import OrientationRefiner, set_pf_parameters
+    from diffractom.differentiable.refine import quadrature_sigma_min, width_floor
+    ctx, queue = _context()
+    op = _operator(ctx, queue, "sparse", quadrature="midpoint")
+    rng = np.random.default_rng(6)
+    x_true, b = _data(op, rng, density=0.15, gain=0.01)
+    floor = width_floor(op)
+    assert np.isclose(floor, np.radians(2.5))            # bins 12 deg (rotation) x 10 deg (azimuth)
+    assert quadrature_sigma_min(op) > floor
+    ref = OrientationRefiner(op, Poisson(b, gain=0.01))
+    assert not op.quadrature.is_midpoint and quadrature_sigma_min(op) <= floor
+    assert np.isclose(np.radians(ref.sigma_min_deg), floor)
+    fresh = _operator(ctx, queue, "sparse", quadrature=op.quadrature)
+    np.testing.assert_allclose(op.direct(x_true), fresh.direct(x_true), rtol=1e-5, atol=1e-6)
+    ref.step(x_true)
+    set_pf_parameters(fresh, rotations=np.asarray(op.grid_rot_cpu).reshape(-1, 3, 3), sigma=np.asarray(op.sigma_cpu))
+    np.testing.assert_allclose(op.direct(x_true), fresh.direct(x_true), rtol=1e-5, atol=1e-6)
+    y = rng.random(op.data_shape).astype(np.float32)
+    np.testing.assert_allclose(op.adjoint(y), fresh.adjoint(y), rtol=1e-5, atol=1e-5)
+
+
+def test_rebuild_of_a_sparse_operator_stays_sparse():
+    """set_pf_parameters on an operator whose "auto" PF mode resolved to sparse: kernels widened until the fill
+    exceeds the dense threshold keep the sparse path (stored or generated) and compute what a sparse operator built
+    with those kernels computes (the dense path has no batch buffer there, and PFGradient needs the sparse one)."""
+    from diffractom.differentiable import set_pf_parameters
+    ctx, queue = _context()
+    narrow = np.full(30, np.radians(1.0))
+    op = _operator(ctx, queue, "auto", sparse_max_fill=0.1, sparse_max_fill_partial=0.05)
+    set_pf_parameters(op, sigma=narrow)                   # the auto decision at a low fill: sparse
+    assert op.pf_mode != "dense"
+    wide = np.full(op.K, np.radians(12.0))
+    set_pf_parameters(op, sigma=wide)                     # a fill far above 10 %: still sparse
+    assert op.pf_mode != "dense"
+    ref = _operator(ctx, queue, "generated")
+    set_pf_parameters(ref, sigma=wide)
+    rng = np.random.default_rng(8)
+    x = (rng.random(op.coeff_shape) * op.support_mask()[None]).astype(np.float32)
+    np.testing.assert_allclose(op.direct(x), ref.direct(x), rtol=1e-5, atol=1e-6)
+
+
 def test_em_scales_matches_host_update():
     """One EM step of em_scales (GPU block sums) equals the update computed on the host in float64."""
     from diffractom import em_scales
@@ -201,3 +271,59 @@ def test_em_scales_matches_host_update():
         de = np.bincount(ch, weights=(Pd[j] * w).sum(axis=(0, 1)), minlength=4)
         ref[j] = a0[j] * nu / de
     np.testing.assert_allclose(a, ref, rtol=2e-5)
+
+
+def test_operator_memory_defaults():
+    """max_gb None: 2 GB (a quarter of the device memory below 8 GB); reserve_coefficient_arrays "auto": 3 for
+    coefficients this small; explicit values are kept."""
+    from diffractom import SinglePhaseForwardOperator
+    from diffractom.operators.single_phase_forward_operator import default_batch_gb
+    ctx, queue = _context()
+    ref = _operator(ctx, queue, "sparse")
+    op = SinglePhaseForwardOperator(cfg=dict(ref.cfg), material=ref.material, grid=ref.grid, normalized=True,
+                                    pf_mode="sparse", ctx=ctx, queue=queue)
+    assert op.pf_batch_max_gb == default_batch_gb(queue.device) == min(2.0, 0.25 * queue.device.global_mem_size / 1024**3)
+    assert op.reserve_coefficient_arrays == 3
+    op2 = SinglePhaseForwardOperator(cfg=dict(ref.cfg), material=ref.material, grid=ref.grid, max_gb=0.5,
+                                     normalized=True, pf_mode="sparse", reserve_coefficient_arrays=0, ctx=ctx, queue=queue)
+    assert op2.pf_batch_max_gb == 0.5 and op2.reserve_coefficient_arrays == 0
+    with pytest.raises(ValueError):
+        SinglePhaseForwardOperator(cfg=dict(ref.cfg), material=ref.material, grid=ref.grid, normalized=True,
+                                   pf_mode="sparse", reserve_coefficient_arrays="many", ctx=ctx, queue=queue)
+    x = np.random.default_rng(0).random(op.coeff_shape).astype(np.float32)
+    assert np.allclose(op.direct(x), ref.direct(x), rtol=1e-5, atol=1e-6)   # other batches, the same operator
+
+
+def test_orientation_refiner_run_defaults():
+    """run(x) without solve and n_steps: SPDHG epochs of the refiner's loss between the steps, until the fitted
+    deviance falls by less than tol twice in a row; n_steps fixes the count; the callback sees every step."""
+    from scipy.spatial.transform import Rotation
+    from diffractom import SPDHG, Poisson
+    from diffractom.differentiable import OrientationRefiner, set_pf_parameters
+    ctx, queue = _context()
+    op = _operator(ctx, queue, "sparse")
+    rng = np.random.default_rng(12)
+    x_true, b = _data(op, rng, density=0.15, gain=0.01)
+    U0, s0 = np.asarray(op.grid_rot_cpu, np.float64).copy(), np.asarray(op.sigma_cpu).copy()
+    d = rng.normal(size=(op.K, 3))
+    d *= np.radians(0.3) / np.linalg.norm(d, axis=1, keepdims=True)
+    U1 = Rotation.from_rotvec(d).as_matrix() @ U0
+    loss = Poisson(b, gain=0.01)
+    set_pf_parameters(op, rotations=U1)
+    x0 = SPDHG(op, loss).run(20)
+    ref = OrientationRefiner(op, loss, sigma_min_deg=0.5)
+    seen, f_start = [], ref.loss(x0)
+    ref.run(x0, tol=1e-3, max_steps=12, callback=lambda step, x: seen.append(step))
+    h = ref.history
+    assert seen == [i["step"] for i in h] == list(range(1, len(h) + 1))
+    assert h[-1]["f_fit"] < f_start
+    small = [i["decrease"] < 1e-3 for i in h]
+    if len(h) < 12:                                       # stopped by the rule: the last two decreases are small
+        assert small[-1] and small[-2]
+    assert not any(a and b for a, b in zip(small[:-2], small[1:-1]))   # and it did not stop earlier
+    set_pf_parameters(op, rotations=U1, sigma=s0)
+    ref2 = OrientationRefiner(op, loss, sigma_min_deg=0.5)
+    ref2.run(x0, n_steps=3, tol=1.0)                      # a fixed count ignores the rule
+    assert len(ref2.history) == 3
+    with pytest.raises(ValueError):
+        OrientationRefiner(op, b, gain=0.01, sigma_min_deg=0.5).run(x0)   # no Poisson loss: solve= needed

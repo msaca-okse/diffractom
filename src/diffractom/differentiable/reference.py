@@ -27,6 +27,8 @@ rotation, the operator's cor_offset); shift (R,) detector shift of every project
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from ..utils.arrays import data_shape_of
+
 GROUPS = ("c", "rot", "sigma", "two_theta", "eta_offset", "axis_tilt", "cor", "shift")
 
 
@@ -48,7 +50,6 @@ class ReferenceModel:
     def __init__(self, op, cut="operator"):
         if op.projector != "native":
             raise ValueError("the reference model has the native projector only")
-        cfg = op.cfg
         self.R, self.My, self.C, self.P = int(op.N_Omega), int(op.My), int(op.N_eta), int(op.N_peaks)
         self.Nx, self.Ny, self.K = int(op.Nx), int(op.Ny), int(op.K)
         self.S, self.Se = int(op.N_Omega_subdivisions), int(op.N_eta_subdivisions)
@@ -58,9 +59,9 @@ class ReferenceModel:
             self.qw = np.full((self.S, self.Se), 1.0 / (self.S * self.Se))
         else:
             self.qw = np.asarray(op.quad_weights_cpu, np.float64).reshape(self.S, self.Se)
-        vec = lambda k: np.asarray(cfg[k], np.float64)
-        self.k0, self.p0 = vec("k_direction_0"), vec("p_direction_0")
-        self.d0, self.d90 = vec("detector_direction_origin"), vec("detector_direction_positive_90")
+        vec = lambda v: np.array(v, np.float64)
+        self.k0, self.p0 = vec(op.rotation_axis), vec(op.beam_direction)
+        self.d0, self.d90 = vec(op.eta_0_direction), vec(op.eta_90_direction)
         self.e_tilt = perp_basis(self.k0)
         self.U0 = np.asarray(op.grid_rot_cpu, np.float64)
         self.sigma0 = np.asarray(op.sigma_cpu, np.float64)
@@ -239,11 +240,11 @@ class ReferenceModel:
 
     # ------------------------------------------------------------------ forward and derivatives
     def forward(self, c, prm):
-        """d (R, My, C * P) for coefficients c (K, Ny, Nx)."""
+        """d (R, My, C, P) (the operator's data shape) for coefficients c (K, Ny, Nx)."""
         PF = self.pf(prm).reshape(self.R, self.K, self.C * self.P)
         Pm, _ = self.projection_matrices(prm)
         S = np.einsum("asp,kp->ask", Pm, np.asarray(c, np.float64).reshape(self.K, -1))
-        return np.einsum("akj,ask->asj", PF, S)
+        return np.einsum("akj,ask->asj", PF, S).reshape(data_shape_of(self.R, -1, self.C, self.P))
 
     def vjp(self, c, prm, r, groups=GROUPS):
         """Gradients of <r, d(c, prm)> with respect to the parameter groups (dict of arrays shaped as prm, plus

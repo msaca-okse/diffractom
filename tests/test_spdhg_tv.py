@@ -12,10 +12,10 @@ def _context():
 
 
 def _cfg(n=8, n_omega=8, n_eta=12):
-    return {"Nx": n, "Ny": n, "My": n + 1, "N_Omega": n_omega, "angle_range": [0, 180], "cor_offset": 0.0,
-            "N_eta": n_eta, "eta_angle_range": [0, 360], "energy": 12.398 / 0.35, "k_direction_0": [0, 0, 1],
-            "p_direction_0": [1, 0, 0], "detector_direction_origin": [0, -1, 0],
-            "detector_direction_positive_90": [0, 0, -1]}
+    return {"Nx": n, "Ny": n, "translations": np.arange(n + 1),
+            "rotation_angles": (np.arange(n_omega) + 0.5) * 180 / n_omega, "rotation_motion": "continuous",
+            "eta_angles": (np.arange(n_eta) + 0.5) * 360 / n_eta, "energy": 12.398 / 0.35,
+            "eta_0_direction": [0, -1, 0], "eta_90_direction": [0, 0, -1]}
 
 
 def _material():
@@ -166,7 +166,8 @@ def test_spdhg_tv_streamed_resident_and_resume():
 
 
 def test_spdhg_tv_local_full_support_equals_dense():
-    from diffractom import LocalSinglePhaseForwardOperator, LocalSupport, SPDHG, Poisson, TV
+    from diffractom import SPDHG, Poisson, TV
+    from diffractom.experimental import LocalSinglePhaseForwardOperator, LocalSupport
     ctx, queue = _context()
     op, b, gain = _problem(ctx, queue, K=6)
     K, n = op.K, op.Nx

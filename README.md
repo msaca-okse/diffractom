@@ -171,20 +171,16 @@ with h5py.File("examples/simulated/example_data.h5", "r") as f:
     wavelength = float(f["wavelength"][...])  # Å
 N_Omega, My, N_eta, N_rings = data.shape
 
-# Scan geometry; directions in the sample frame at rotation angle 0
+# The scan: beam along +x, rotation axis +z; directions in the sample frame at rotation angle 0
 cfg = {
-    "Nx": 99, "Ny": 99,                # reconstruction grid, pixel = translation step
-    "My": My,                          # translation steps
-    "N_Omega": N_Omega,                # rotation steps over angle_range
-    "angle_range": [0, 180],           # degrees
-    "cor_offset": 0,                   # center of rotation (translation steps)
-    "N_eta": N_eta,                    # azimuthal bins over eta_angle_range
-    "eta_angle_range": [0, 360],       # degrees
-    "energy": 12.398 / wavelength,     # keV
-    "k_direction_0": [0, 0, 1],        # rotation axis
-    "p_direction_0": [1, 0, 0],        # beam
-    "detector_direction_origin": [0, -1, 0],       # eta = 0
-    "detector_direction_positive_90": [0, 0, -1],  # eta = 90 degrees
+    "Nx": 99, "Ny": 99,                 # reconstruction grid (voxel size = translation step)
+    "translations": np.arange(My),      # positions of the translation scan (any unit); rotation axis in the middle
+    "rotation_angles": (np.arange(N_Omega) + 0.5) * 180 / N_Omega,  # deg, the center of every rotation bin
+    "rotation_motion": "continuous",    # the sample turns during each exposure ("step": it stands still)
+    "eta_angles": (np.arange(N_eta) + 0.5) * 360 / N_eta,           # deg, the center of every azimuthal bin
+    "eta_0_direction": [0, -1, 0],      # azimuth 0
+    "eta_90_direction": [0, 0, -1],     # azimuth 90 deg
+    "wavelength": wavelength,           # Å (or "energy" in keV)
 }
 
 mat = Material.from_lattice_parameters(
@@ -200,19 +196,20 @@ grid = OrientationSet.from_matrices(np.load("examples/simulated/apriori_grid.npy
 op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=0.5,
                                 normalized=True, reserve_coefficient_arrays=0)
 
-b = data.reshape(N_Omega, My, N_eta * N_rings)
+b = data                 # (N_Omega, My, N_eta, N_rings)
 loss = Poisson(b)        # measured data also need gain=, see "Losses and solvers"
 
 solver = SPDHG(op, loss, subsets=8)  # 8 subsets of the rotation angles
 x = solver.run(30, verbose=1, diagnostics_interval=10)   # (K, Ny, Nx)
 print(solver.describe())
-prediction = op.direct(x)            # (N_Omega, My, N_eta * N_rings)
+prediction = op.direct(x)            # (N_Omega, My, N_eta, N_rings)
 ```
 <!-- basic-usage:end -->
 
 Every key of `cfg` is listed in the [configuration reference](https://msaca-okse.github.io/diffractom/user-guide/configuration.html); any key can
 also be passed as a keyword argument of the operator. The solvers constrain the reconstruction to the field of
-view by default (`support="fov"`: the pixels whose center projects onto the detector at every angle); `support=None`
+view by default (`support="fov"`: the pixels whose center projects onto the detector at every angle; for a full
+rotation, the disk about the rotation axis that stays inside the translation range); `support=None`
 disables it, and an `(Ny, Nx)` boolean array gives a custom support.
 
 ### Losses, regularizers and solvers

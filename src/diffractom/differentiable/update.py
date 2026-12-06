@@ -1,6 +1,7 @@
 """Changing the PF parameters of a SinglePhaseForwardOperator in place (orientations, kernel widths, Bragg angles,
 eta offset, rotation-axis tilt; definitions as in reference.ReferenceModel)."""
 import numpy as np
+import pyopencl as cl
 import pyopencl.array as clarray
 from scipy.spatial.transform import Rotation
 
@@ -44,11 +45,10 @@ def set_pf_parameters(op, rotations=None, sigma=None, two_theta=None, eta_offset
         op.eta_angles_subdivided = np.asarray(op.eta_angles_subdivided) + d
         geo_changed = True
     if axis_tilt is not None and np.any(np.asarray(axis_tilt) != 0):
-        k0 = np.asarray(op.cfg["k_direction_0"], np.float64)
+        k0 = np.asarray(op.rotation_axis, np.float64)
         e1, e2 = perp_basis(k0)
         q = Rotation.from_rotvec(axis_tilt[0] * e1 + axis_tilt[1] * e2).as_matrix()
-        op.cfg = dict(op.cfg)                      # do not change the caller's dict
-        op.cfg["k_direction_0"] = list(q @ k0)
+        op.rotation_axis = q @ k0
         geo_changed = True
     if not (pf_changed or geo_changed):
         return op
@@ -60,7 +60,7 @@ def _initial_geometry(op):
     """The geometry the operator was built with (recorded on the first call): rotation axis, azimuth grids, Bragg
     angles, centre of rotation."""
     if getattr(op, "_geo_initial", None) is None:
-        op._geo_initial = {"k0": np.asarray(op.cfg["k_direction_0"], np.float64).copy(),
+        op._geo_initial = {"k0": np.asarray(op.rotation_axis, np.float64).copy(),
                            "eta": tuple(np.array(a, dtype=np.float64) for a in
                                         (op.eta_angle_range, op.eta_angles, op.eta_angles_subdivided)),
                            "two_theta": np.asarray(op.two_theta_peaks, np.float64).copy(),
@@ -83,8 +83,7 @@ def set_geometry(op, eta_offset=None, axis_tilt=None, two_theta=None, cor=None, 
     if axis_tilt is not None:
         e1, e2 = perp_basis(g0["k0"])
         q = Rotation.from_rotvec(axis_tilt[0] * e1 + axis_tilt[1] * e2).as_matrix()
-        op.cfg = dict(op.cfg)
-        op.cfg["k_direction_0"] = list(q @ g0["k0"])
+        op.rotation_axis = q @ g0["k0"]
         geo_changed = True
     if two_theta is not None:
         op._ring_two_theta = np.asarray(two_theta, np.float32).reshape(op.N_peaks).copy()
@@ -97,7 +96,8 @@ def set_geometry(op, eta_offset=None, axis_tilt=None, two_theta=None, cor=None, 
 
 
 def _rebuild(op, pf_changed, geo_changed):
-    """Rebuild what depends on the PF parameters: poles and widths, probed directions, the sparse PF matrix."""
+    """Rebuild what depends on the PF parameters: poles and widths, probed directions, the sparse PF matrix (with an
+    automatic memory budget measured again)."""
     if pf_changed:
         op.transfer_pole_axes_to_gpu()             # poles, 1 / sigma^2, normalisation
     if geo_changed:
@@ -121,10 +121,41 @@ def _rebuild(op, pf_changed, geo_changed):
         op.pf_gen = None
     op._pf_cached = False
     if op._pf_build["mode"] != "dense":
-        op.build_sparse_pf(**op._pf_build)
+        if getattr(op, "_pf_budget_auto", False):    # the free memory now (the old matrix released above)
+            op.queue.finish()
+            op._pf_build["max_gb"] = op.default_sparse_budget_gb()
+        build = dict(op._pf_build)
+        if build["mode"] == "auto" and op.pf_mode != "dense":
+            # set up sparse: stays sparse (stored as far as the budget allows, the rest generated). The dense path
+            # has no batch buffer in such an operator, and PFGradient needs the sparse one
+            build.update(max_fill=np.inf, max_fill_partial=np.inf)
+        op.build_sparse_pf(**build)
     if getattr(op, "coefficient_layout", "dense") == "local":
         op._setup_local()                       # the batches may have changed with the fill: strips, tiles
     op._pf_version = getattr(op, "_pf_version", 0) + 1
+
+
+def set_quadrature(op, sigma_min=None, quadrature="auto"):
+    """Choose the operator's quadrature over the (omega, eta) bins again: quadrature "auto" picks the cheapest rule
+    that integrates kernels down to sigma_min (radians) within op.quadrature_tol (operators/quadrature.py), or give a
+    QuadratureRule. Rebuilds what depends on it (nodes and weights, PF program, detector coordinates, the PF matrix
+    as it was set up), so that op computes what an operator built with that rule computes. For kernels that a
+    refinement narrows below the width the rule was chosen for. Build PFGradient objects after this call."""
+    from ..operators.pf_eval import build_pf_program
+    from ..operators.quadrature import setup_quadrature
+    if getattr(op, "window_parallax", None) is not None:
+        raise NotImplementedError("set_quadrature with window_parallax")
+    g0 = getattr(op, "_geo_initial", None)
+    setup_quadrature(op, quadrature, op.quadrature_tol, sigma_min)
+    if g0 is not None:      # the azimuth nodes of the initial geometry (set_geometry's reference), with the new rule
+        d = float(g0["eta"][0][0]) - float(op.eta_angle_range[0])
+        g0["eta"] = (g0["eta"][0], g0["eta"][1], np.asarray(op.eta_angles_subdivided, np.float64) + d)
+    op.quad_weights_gpu.base_data.release()
+    op.quad_weights_gpu = clarray.to_device(
+        op.queue, op.quad_weights_cpu if op.quad_weights_cpu is not None else np.ones(1, np.float32))
+    op.pf_prg = build_pf_program(op.ctx, op.pf_cut_options + op.quad_options)
+    op.pfpoles_kernel = cl.Kernel(op.pf_prg, "pfmatrix_eval_poles")
+    _rebuild(op, pf_changed=True, geo_changed=True)
 
 
 def set_proj_parameters(op, cor=None, shift=None):

@@ -13,8 +13,9 @@ import pyopencl.array as clarray
 from ..crystallography.intensity import as_intensity_model, group_reflections_into_rings
 from ..crystallography.material import Material
 from ..utils.orientations import OrientationSet
+from ..utils.arrays import data_shape_of
 from . import fourier_radon
-from ._cfg import merge_cfg
+from ._cfg import merge_cfg, resolve_cfg, BEAM_DIRECTION, ROTATION_AXIS
 from .pf_eval import build_pf_program
 from .parallel_radon import ParallelRadon
 from .pf_kernels import build_pf_kernels
@@ -24,6 +25,25 @@ from .single_phase.constants import AUTO_FFT_PIXELS, SPARSE_BATCH_MAX, SPMM_TY
 from .single_phase.geometry import GeometryMixin
 from .single_phase.pf_matrix import PFMatrixMixin
 from .single_phase.subsets import SubsetMixin
+from ..utils.context import context_and_queue
+from ..utils.device_memory import free_device_bytes
+
+
+def default_batch_gb(device):
+    """The default max_gb of the operators: 2 GB (the value the examples and benchmarks used), or a quarter of the
+    device memory on devices with less than 8 GB. From the total memory, not the free one, so that the batches (and
+    with them the order of the floating-point sums) are the same in every run on a device."""
+    return min(2.0, 0.25 * device.global_mem_size / 1024**3)
+
+
+def auto_reserve_coefficient_arrays(op):
+    """reserve_coefficient_arrays="auto": 3 when three coefficient-sized (K, Ny, Nx) float32 arrays take at most a
+    quarter of the free device memory (the total where the driver does not report it), else 0."""
+    available = op.queue.device.global_mem_size
+    free_now = free_device_bytes(op.queue.device)
+    if free_now is not None:
+        available = min(available, free_now)
+    return 3 if 3 * 4 * op.Nx * op.Ny * op.K <= 0.25 * available else 0
 
 
 class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, ApplyMixin):
@@ -42,7 +62,7 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         cfg: Mapping[str, Any],
         material: Material,
         grid: OrientationSet,
-        max_gb: float,
+        max_gb: float | None = None,
         verbose: bool = False,
         normalized: bool = False,
         ctx: cl.Context | None = None,
@@ -54,7 +74,7 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         projector: str = "auto",
         radon_kernel: str = "trapezoid",
         fft_max_gb: float = 1.5,
-        reserve_coefficient_arrays: int = 3,
+        reserve_coefficient_arrays: int | str = "auto",
         pf_cutoff_sigma: float | None = 4.0,
         quadrature="auto",
         quadrature_tol: float = DEFAULT_TOL,
@@ -71,18 +91,20 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         Parameters
         ----------
         cfg : dict
-            Experiment configuration (keys: Nx, Ny, My, N_Omega, N_eta, angle_range,
-            energy (keV), detector_direction_origin, etc.; table in https://msaca-okse.github.io/diffractom/user-guide/configuration.html). Optional ``voxel_size``: the edge of a
-            reconstruction pixel in translation steps (detector bins), e.g. 0.5 for a grid twice as
-            fine as the scan (Nx, Ny then count the finer pixels; the image stays centred on the
-            rotation axis; coefficients are densities, so their scale does not change with it).
-            Not given: the image is Nx bins wide (pixel = one step for Nx >= Ny), as before.
+            The scan (keys and units: https://msaca-okse.github.io/diffractom/user-guide/configuration.html): Nx, Ny, translations
+            (rotation_axis_position, voxel_size), rotation_angles, rotation_motion (rotation_bin_width),
+            eta_angles, eta_0_direction, eta_90_direction, wavelength or energy. The keys of diffractom <= 0.3
+            (My, N_Omega, angle_range, cor_offset, detector_direction_origin, ...) still work, with a
+            DeprecationWarning, and give the same results. Without voxel_size the image is Nx translation steps
+            wide (one step per voxel for Nx >= Ny); a smaller voxel_size gives a finer grid on the same scan (the
+            image stays centered on the rotation axis; coefficients are densities, so their scale does not change).
         material : Material
             Crystallographic material with reflections and symmetry.
         grid : OrientationSet
             The orientations and kernel widths of the basis functions.
-        max_gb : float
-            GPU memory budget (GB) for K-batching.
+        max_gb : float, optional
+            GPU memory budget (GB) for K-batching (one batch of orientations). Default (None): 2 GB, or a quarter
+            of the device memory on devices with less than 8 GB (default_batch_gb).
         verbose : bool
             Print buffer allocation summary.
         normalized : bool
@@ -126,7 +148,8 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
             weights should then be the reflections' full intensities (overlap 1): the window fraction replaces them.
             Needs a sparse PF mode ("sparse", "generated", "auto" without the dense fallback).
         ctx, queue : optional
-            Existing OpenCL context/queue; created automatically if None.
+            OpenCL context/queue. None: the process's default context and queue (utils/context.py), shared by
+            all operators built without them.
         pf_mode : {"auto", "sparse", "generated", "dense"}
             How the pole-figure (PF) matrix is applied.
 
@@ -219,37 +242,38 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         quadrature_tol : float
             Tolerance of "auto": bound on the error of a PF entry relative to the peak of a pole's
             density, including the cut of the Gaussian (exp(-pf_cutoff_sigma^2 / 2)). Default 0.05.
-        reserve_coefficient_arrays : int
+        reserve_coefficient_arrays : int or "auto"
             Coefficient-sized (K, Ny, Nx) arrays the default sparse-PF budget leaves room for
-            on the GPU: 3 (default) for FISTA with the fused update (2 arrays and a margin),
-            0 when the solver streams the coefficients from host memory.
+            on the GPU: 3 for FISTA with the fused update on GPU arrays (2 arrays and a margin),
+            0 when the solver streams the coefficients from host memory (NumPy coefficients).
+            "auto" (default): 3 when three such arrays take at most a quarter of the free device
+            memory, else 0 (coefficients that large are streamed). Before 0.4: 3.
         **kwargs
-            Override any cfg key (e.g. ``N_Omega=50``).
+            Any cfg key, by the same name, replacing that cfg entry (e.g. ``Nx=64`` or
+            ``rotation_angles=...``): every key of the cfg can be given here instead. Other names raise a
+            TypeError. A cfg with the keys of diffractom <= 0.3 takes overrides by those names.
         """
 
-        self.reserve_coefficient_arrays = int(reserve_coefficient_arrays)
+        self.reserve_coefficient_arrays = reserve_coefficient_arrays    # "auto" is resolved below (needs K)
         self.pf_cutoff_sigma = pf_cutoff_sigma
         self.sparse_batch_max = int(sparse_batch_max)
         # compile option of the PF kernels (none by default: their built-in threshold 6.0f)
         self.pf_cut_options = [] if pf_cutoff_sigma is None else [f"-DPF_CUT={float(pf_cutoff_sigma) ** 2 / 2!r}f"]
 
         # --- context / queue ---
-        if ctx is not None and queue is not None:
-            self.ctx = ctx
-            self.queue = queue
-        else:
-            self.ctx = cl.create_some_context(interactive=False)
-            self.queue = cl.CommandQueue(self.ctx)
+        self.ctx, self.queue = context_and_queue(ctx, queue)
 
         
-        # Keyword arguments override cfg values (e.g. N_Omega=50 overrides cfg['N_Omega'])
+        # keyword arguments override cfg values (e.g. Nx=64 overrides cfg['Nx'])
         self.cfg = merge_cfg(cfg, kwargs, type(self).__name__)
         self.normalized = normalized
         self.intensity_model = as_intensity_model(intensity_model)
         self.material = material
         self.grid = grid
         self.verbose = verbose
-        self.N_eta = self.cfg['N_eta']
+        scan = resolve_cfg(self.cfg)
+        self.scan = scan
+        self.N_eta = scan.N_eta
         # reflections with the same two-theta form one ring (one data channel), or the given windows
         if rings is None:
             self.ring_reflections = group_reflections_into_rings(self.material)
@@ -265,30 +289,33 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         self.reflection_two_theta = bool(reflection_two_theta)
         self.N_peaks = len(self.ring_reflections)  # number of rings
         self.N_seg = self.N_peaks * self.N_eta
-        self.Nx = self.cfg['Nx']
-        self.Ny = self.cfg['Ny']
-        self.My = self.cfg['My']
-        self.N_Omega = self.cfg['N_Omega']
-        self.cor_offset = self.cfg['cor_offset']
-        vs = self.cfg.get('voxel_size')
-        # width of the image in detector bins (legacy: Nx, i.e. one bin per pixel for Nx >= Ny)
-        self.voxel_size = None if vs is None else float(vs)
-        self.image_width = float(self.Nx) if vs is None else float(vs) * max(self.Nx, self.Ny)
-        self.angle_range = np.array(self.cfg['angle_range'])/180*np.pi
-        delta = (self.angle_range[1] - self.angle_range[0]) / self.N_Omega
-        # projection angles: the centers of the N_Omega bins
-        self.angles = np.linspace(self.angle_range[0], self.angle_range[1], self.N_Omega, endpoint=False) + delta / 2
-        self.eta_angle_range = np.array(self.cfg.get('eta_angle_range', [0, 360])) / 180 * np.pi
-        eta_delta = (self.eta_angle_range[1] - self.eta_angle_range[0]) / self.N_eta
-        # Coarse eta bin centres
-        self.eta_angles = np.linspace(self.eta_angle_range[0], self.eta_angle_range[1], self.N_eta, endpoint=False) + eta_delta / 2
+        self.Nx, self.Ny, self.My = scan.Nx, scan.Ny, scan.My
+        self.N_Omega = scan.N_Omega
+        self.cor_offset = scan.cor_offset
+        # voxel edge in translation steps (None: the image is Nx detector bins wide, as before 0.4)
+        self.voxel_size = scan.voxel_size
+        self.image_width = scan.image_width
+        # the fixed frame (beam +x, rotation axis +z); the axis can be tilted by differentiable.update.set_geometry
+        self.beam_direction = np.array(BEAM_DIRECTION)
+        self.rotation_axis = np.array(ROTATION_AXIS)
+        self.eta_0_direction, self.eta_90_direction = scan.eta_0_direction, scan.eta_90_direction
+        self.wavelength = scan.wavelength
+        # rotation bins: projection angles (their centers) and the rotation each covers (radians); angle_range: the
+        # outer edges of equally wide contiguous bins, else None
+        self.rotation_motion = scan.rotation_motion
+        self.angle_range = scan.angle_range
+        self.angles = scan.angles
+        self.rotation_widths = scan.rotation_widths
+        # azimuthal bins (equally wide): edges and centers
+        self.eta_angle_range = scan.eta_angle_range
+        self.eta_angles = scan.eta_angles
         # --- quadrature over each (omega, eta) bin: the nodes angles_subdivided, eta_angles_subdivided
         # (N_Omega_subdivisions, N_eta_subdivisions per bin) and their weights ---
         setup_quadrature(self, quadrature, quadrature_tol, grid_sigma_min(self.grid))
         self.quad_weights_gpu = clarray.to_device(
             self.queue, self.quad_weights_cpu if self.quad_weights_cpu is not None else np.ones(1, np.float32))
 
-        self.pf_batch_max_gb = float(max_gb)
+        self.pf_batch_max_gb = float(default_batch_gb(self.queue.device) if max_gb is None else max_gb)
 
 
         # --- build kernels ---
@@ -372,6 +399,14 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         self.sparse_batches = None
         self.pf_gen = None  # generator (batches not stored, or stored without the forward CSR)
         self.pf_storage = None
+        # an automatic budget is measured again at every rebuild (differentiable.set_pf_parameters): wider kernels
+        # make the matrix larger while solvers and refiners hold more of the device memory than at construction
+        self._pf_budget_auto = sparse_max_gb is None
+        if isinstance(self.reserve_coefficient_arrays, str):
+            if self.reserve_coefficient_arrays != "auto":
+                raise ValueError(f"reserve_coefficient_arrays: an int or 'auto', not {self.reserve_coefficient_arrays!r}")
+            self.reserve_coefficient_arrays = auto_reserve_coefficient_arrays(self)
+        self.reserve_coefficient_arrays = int(self.reserve_coefficient_arrays)
         if sparse_max_gb is None:
             sparse_max_gb = self.default_sparse_budget_gb()
         # how the PF matrix was set up (differentiable.set_pf_parameters rebuilds it the same way)
@@ -546,5 +581,11 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
 
     @property
     def data_shape(self):
-        """Shape of a data array, (N_Omega, My, N_seg), N_seg = N_eta * N_rings."""
-        return (self.N_Omega, self.My, self.N_seg)
+        """Shape of a data array, (N_Omega, My, N_eta, N_rings): rotation bin, translation, azimuthal bin, ring.
+        (The flat form (N_Omega, My, N_seg), N_seg = N_eta * N_rings, is accepted with a DeprecationWarning.)"""
+        return data_shape_of(self.N_Omega, self.My, self.N_eta, self.N_peaks)
+
+    @property
+    def N_rings(self):
+        """Number of rings (data channels per azimuthal bin)."""
+        return self.N_peaks

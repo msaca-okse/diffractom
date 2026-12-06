@@ -1,6 +1,6 @@
 """Data terms of a reconstruction (losses): the measured data, their noise model and which data points are fitted.
 
-A loss holds the data b, shape (N_Omega, My, N_seg) as the operator's data_shape, and compares a prediction
+A loss holds the data b, shaped as the operator's data_shape (N_Omega, My, N_eta, N_rings), and compares a prediction
 mu = A x with them. It is given to a solver together with the operator (FISTA, PDHG, SPDHG, OSEM in
 diffractom.optimization.solvers), and it scores a prediction: ``loss(op.direct(x), rows=held)``::
 
@@ -13,10 +13,10 @@ diffractom.optimization.solvers), and it scores a prediction: ``loss(op.direct(x
 
 The arguments::
 
-    weights : per segment (N_seg,) (e.g. one per (eta bin, ring)), per (translation, segment) or data-shaped; 0 leaves a
-        data point out. None: all 1.
-    gain : Poisson only. Data units per photon (var / mean), per segment, per (translation, segment) or data-shaped; a
-        scalar broadcasts; None: the data are photon counts. See diffractom.utils.counting (pyfai_gain, gain_from_pairs).
+    weights : per ring (N_rings,), per segment (N_eta, N_rings), per (translation, segment) (My, N_eta, N_rings) or
+        data-shaped; 0 leaves a data point out. None: all 1.
+    gain : Poisson only. Data units per photon (var / mean), shaped as the weights; a scalar broadcasts; None: the data
+        are photon counts. See diffractom.utils.counting (pyfai_gain, gain_from_pairs).
     background : Poisson only. A fixed additive prediction (data units), shaped as the gain; None: none.
     rows : the rotation angles that are fitted, a bool mask (N_Omega,) or indices; None: all. The other angles are held
         out (e.g. evaluation.block_split): the solvers do not use them, and loss(mu, rows=...) scores a prediction there.
@@ -36,18 +36,14 @@ def _host(a):
 
 def _broadcast(a, dshape, name):
     """A per-segment, per-(translation, segment) or data-shaped array as a data-shaped view."""
-    a = np.asarray(a, dtype=np.float32)
-    n_omega, my, n_seg = dshape
-    if a.size == 1:
-        return np.broadcast_to(a.reshape(1, 1, 1), dshape)
-    if a.size == n_seg:
-        return np.broadcast_to(a.reshape(1, 1, n_seg), dshape)
-    if a.size == my * n_seg:
-        return np.broadcast_to(a.reshape(1, my, n_seg), dshape)
-    if a.size == n_omega * my * n_seg:
-        return a.reshape(dshape)
-    raise ValueError(f"{name} has {a.size} elements: expected N_seg = {n_seg}, My * N_seg = {my * n_seg} or the data "
-                     f"size {n_omega * my * n_seg}")
+    from ..utils.arrays import flat_data_shape, per_point_host
+    h = per_point_host(a, dshape, name)
+    n_omega, my, n_seg = flat_data_shape(dshape)
+    if h.size == n_seg:
+        return np.broadcast_to(h.reshape(1, 1, n_seg), (n_omega, my, n_seg)).reshape(dshape)
+    if h.size == my * n_seg:
+        return np.broadcast_to(h.reshape(1, my, n_seg), (n_omega, my, n_seg)).reshape(dshape)
+    return h.reshape(dshape)
 
 
 def _row_index(rows, n_omega):

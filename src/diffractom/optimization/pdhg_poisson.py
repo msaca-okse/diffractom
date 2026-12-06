@@ -12,6 +12,14 @@ Iteration (theta = 1):
 with T_j = tau0 / (A^T 1)_j (column sums) and Sigma_i = sigma0 / (A 1_S)_i (row sums), tau0 sigma0 = 1 (rho = sigma0 /
 tau0 balances the primal and dual steps). The dual step handles the likelihood's barrier at mu = 0 exactly, so there
 is no line search and no Lipschitz constant; a positive multiple of the transpose as the adjoint cancels in T A^T.
+
+loss="least_squares": F_i(z) = w_i / 2 (z + bg_i - b_i)^2 instead (gain and eps_counts unused), dual step
+    y <- (v - Sigma (b - bg)) / (1 + Sigma / w),  v = y + Sigma A x_bar.
+
+rho "auto" is then RHO_LS_AUTO (mean over the counted points of w (A 1_S))^2, independent of the data scale.
+RHO_LS_AUTO = 1e-4 is calibrated on two problems (al_example/tests2 bulk ODF at 4 deg, K 11935, 50 iterations:
+best near 1e-3, 1e-4 within 0.2 % of the objective; tests/test_solver_api's problem, 1500 iterations: best 3e-5 to
+1e-4); a factor 100 larger was 2-4 % worse, and 1e-4 beat FISTA at the same number of iterations on both.
 One forward (A x_bar) and one adjoint (A^T y) per iteration; A x of the iterate, for the objective, follows from
 A x_k = (A x_bar_k + A x_(k-1)) / 2. Memory: on the GPU (pyopencl x0) four coefficient-sized arrays (x, x_bar, T,
 A^T y) and five data-sized ones (data, dual, Sigma, A x_bar, A x). Streamed (NumPy x0): x and T in host memory, one
@@ -32,6 +40,7 @@ from .streaming import batch_pass, host_map, streamer_for
 from ..utils.arrays import as_host, check_device, supports_streaming
 
 RHO_AUTO = 3e4
+RHO_LS_AUTO = 1e-4
 
 KERNELS = r"""
 inline float pv(__global const float *a, const ulong p, const ulong i, const float dflt){
@@ -55,6 +64,42 @@ __kernel void dual_update(__global float *y, __global const float *Axb, __global
         const double d = v - s;
         y[i] = (float)(0.5 * (v + s - sqrt(d * d + 4.0 * (double)si * s * (double)b[i])));
     }
+}
+
+// least squares F_i(z) = w/2 (z + bg - b)^2: y = prox_{sig F*}(v) = (v - sig (b - bg)) / (1 + sig / w),
+// v = y + sig Axb; 0 where w = 0 (same arguments as dual_update; g and eps unused)
+__kernel void dual_update_ls(__global float *y, __global const float *Axb, __global const float *sig,
+                             __global const float *b, __global const float *w, const ulong pw, __global const float *g,
+                             const ulong pg, __global const float *bg, const ulong pbg, const float eps, const ulong n)
+{
+    for (size_t i = get_global_id(0); i < n; i += get_global_size(0)) {
+        const float wi = pv(w, pw, i, 1.0f);
+        const float si = sig[i];
+        if (wi == 0.0f || si == 0.0f) { y[i] = 0.0f; continue; }
+        const double v = (double)y[i] + (double)si * Axb[i];
+        const double c = (double)b[i] - (double)pv(bg, pbg, i, 0.0f);
+        y[i] = (float)((v - (double)si * c) / (1.0 + (double)si / (double)wi));
+    }
+}
+
+// partial sums of w/2 (mu + bg - b)^2 (the least-squares objective)
+__kernel void ls_value(__global const float *mu, __global const float *b, __global const float *w, const ulong pw,
+                       __global const float *bg, const ulong pbg, const ulong n, __global double *partial,
+                       __local double *scratch)
+{
+    double s = 0.0;
+    for (size_t i = get_global_id(0); i < n; i += get_global_size(0)) {
+        const double r = (double)mu[i] + (double)pv(bg, pbg, i, 0.0f) - (double)b[i];
+        s += 0.5 * (double)pv(w, pw, i, 1.0f) * r * r;
+    }
+    const int lid = get_local_id(0), ls = get_local_size(0);
+    scratch[lid] = s;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (int h = ls / 2; h > 0; h >>= 1) {
+        if (lid < h) scratch[lid] += scratch[lid + h];
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    if (lid == 0) partial[get_group_id(0)] = scratch[0];
 }
 
 // x_new = max(0, x - T (grad + lam)) (0 where T = 0, outside the support); xb = 2 x_new - x; x = x_new
@@ -122,14 +167,19 @@ class PDHGPoisson:
     """Chambolle-Pock for the Poisson deviance (module docstring): an alternative to FISTAPoisson with the same model
     and arguments (run(x0, b, niter, weights, gain, background, ...)); coefficients on the GPU."""
 
-    def __init__(self, operator, *, prox_kind="nonneg", lam=0.0, support="fov", eps_counts=1e-3, rho="auto"):
+    def __init__(self, operator, *, prox_kind="nonneg", lam=0.0, support="fov", eps_counts=1e-3, rho="auto",
+                 loss="poisson"):
         """rho = sigma0 / tau0 (tau0 sigma0 = 1): larger rho, larger dual steps and smaller primal steps. "auto"
         (default): rho = RHO_AUTO / mean(b)^2, the mean over the counted data points (the primal variable scales with
         the data, the dual one does not). RHO_AUTO = 3e4 is calibrated for SinglePhaseForwardOperator (normalized=True)
         on two datasets (10 deg simulation, data mean 0.19, best rho ~1e6 at two noise levels whose gains differ
         400-fold; Al1050, data mean 1376, best rho ~1e-2): a factor 100 from there was slower (larger rho) or unstable
         at low counts (smaller). It depends on the operator's scale as well (not only the data's), so other operators
-        need their own value. A number sets it."""
+        need their own value. A number sets it. loss: "poisson" or "least_squares" (module docstring; its "auto" rho
+        follows the operator's row sums and the weights instead)."""
+        if loss not in ("poisson", "least_squares"):
+            raise ValueError("loss must be 'poisson' or 'least_squares'")
+        self.loss_kind = loss
         if prox_kind not in ("nonneg", "nonneg_l1"):
             raise ValueError("PDHGPoisson supports prox_kind 'nonneg' and 'nonneg_l1'")
         self.op = operator
@@ -147,13 +197,20 @@ class PDHGPoisson:
                     setattr(self, nm, cl.Kernel(prg, nm))
         self.prg = _K(cl.Program(self.ctx, KERNELS).build(),
                       ("dual_update", "primal_update", "average", "dual_steps", "primal_steps", "set_mask_ones",
-                       "mean_counted"))
+                       "mean_counted", "dual_update_ls", "ls_value"))
+        if loss == "least_squares":
+            self.prg.dual_update = self.prg.dual_update_ls
         self.pk = _K(cl.Program(self.ctx, POISSON_KERNELS).build(),
                      ("poisson_value_grad", "support_ones", "project_support", "copy_buf"))
         self.state = None
 
     def _deviance(self, mu):
+        """The objective of the data term at the prediction mu (Poisson deviance, or the least-squares value)."""
         g, l, n, ng = reduction(mu.size)
+        if self.loss_kind == "least_squares":
+            self.prg.ls_value(self.queue, g, l, mu.data, self.b.data, self.w.data, np.uint64(self.pw), self.bg.data,
+                              np.uint64(self.pbg), n, self._part.data, cl.LocalMemory(8 * l[0]))
+            return float(self._part[:ng].get().sum())
         self.pk.poisson_value_grad(self.queue, g, l, mu.data, self.b.data, self.w.data, np.uint64(self.pw),
                                    self.g.data, np.uint64(self.pg), self.bg.data, np.uint64(self.pbg),
                                    np.float32(self.eps_counts), np.int32(0), np.int32(0), np.float32(1.0), n,
@@ -196,7 +253,9 @@ class PDHGPoisson:
         gd, nd = elementwise(int(np.prod(dshape)))
 
         rho = self.rho
-        if rho == "auto":
+        if rho == "auto" and self.loss_kind == "least_squares":
+            rho = self._rho_ls(supp, npix, dshape, cshape)
+        elif rho == "auto":
             rg, rl, rn, rng_ = reduction(int(np.prod(dshape)))
             self.prg.mean_counted(q, rg, rl, self.b.data, self.w.data, np.uint64(self.pw), rn, self._part2.data,
                                   cl.LocalMemory(2 * 8 * rl[0]))
@@ -264,6 +323,20 @@ class PDHGPoisson:
             x.get(ary=host_x0)
             return host_x0
         return x
+
+    def _rho_ls(self, supp, npix, dshape, cshape):
+        """Least squares: RHO_LS_AUTO (mean over the counted points of w (A 1_S))^2 (one forward of the support's
+        ones)."""
+        q = self.queue
+        ones = np.ones(cshape, np.float32)
+        if npix:
+            ones *= self.support_gpu.get().astype(np.float32).reshape(cshape[-2:])
+        rows = np.asarray(self.op.direct(ones), np.float64).reshape(dshape)
+        # the weights are periodic over the flat data (w[i % pw]), as the kernels read them
+        w = np.resize(self.w.get(), rows.size).reshape(dshape) if self.pw else np.ones(dshape, np.float32)
+        counted = (w != 0) & (rows > 0)
+        s = float(np.mean(w[counted] * rows[counted])) if counted.any() else 1.0
+        return RHO_LS_AUTO * s * s
 
     def _run_streamed(self, x, niter, verbose, diagnostics_interval, callback, state, t_start, tau0, sigma0, npix,
                       supp, uploaded):

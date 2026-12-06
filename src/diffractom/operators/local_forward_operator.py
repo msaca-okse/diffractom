@@ -39,6 +39,7 @@ import pyopencl.array as clarray
 from ..utils.arrays import as_host, check_device
 from ..utils.orientations import OrientationSet
 from ..utils.support import fov_support_mask
+from ._cfg import cfg_overrides, merge_cfg, resolve_cfg
 from .local_support import LocalSupport, build_patches
 from .pf_generate import CAND_BYTES, NNZ_BYTES
 from .single_phase_forward_operator import SinglePhaseForwardOperator
@@ -117,9 +118,11 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
 
     coefficient_layout = "local"
 
-    def __init__(self, cfg, material, grid, max_gb, support: LocalSupport, verbose=False, split_patches=True,
+    def __init__(self, cfg, material, grid, max_gb=None, support: LocalSupport = None, verbose=False, split_patches=True,
                  merge_gap=2, min_box_fill=0.5, restrict_to_fov=True, spatial_order=True, pf_chunk=None, **kwargs):
         t0 = time.perf_counter()
+        if support is None:
+            raise TypeError("LocalSinglePhaseForwardOperator needs support (a LocalSupport)")
         projector = kwargs.pop("projector", "native")
         if projector not in ("native", "auto"):
             raise ValueError("LocalSinglePhaseForwardOperator has its own projector (the native discretisation); "
@@ -128,8 +131,8 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
             raise ValueError("LocalSinglePhaseForwardOperator needs a sparse PF mode ('auto', 'sparse', 'generated')")
         kwargs.setdefault("sparse_max_fill", 1.0)            # never the dense path
         kwargs.setdefault("sparse_max_fill_partial", 1.0)
-        c = {**cfg, **kwargs}
-        Nx, Ny, My = int(c["Nx"]), int(c["Ny"]), int(c["My"])
+        scan = resolve_cfg(merge_cfg(cfg, cfg_overrides(kwargs), type(self).__name__), warn=False)
+        Nx, Ny, My = scan.Nx, scan.Ny, scan.My
 
         mats, sigmas = _grid_arrays(grid)
         if not isinstance(support, LocalSupport):
@@ -138,14 +141,8 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
             raise ValueError(f"support is for K = {support.K} on {support.Ny} x {support.Nx}; the grid has "
                              f"{len(mats)} orientations, the geometry {Ny} x {Nx} voxels")
         if restrict_to_fov:
-            n_or = int(c["N_Omega"])
-            rng = np.array(c["angle_range"], dtype=np.float64) / 180 * np.pi
-            delta = (rng[1] - rng[0]) / n_or
-            angles = np.linspace(rng[0], rng[1], n_or, endpoint=False) + delta / 2
-            vs = c.get("voxel_size")
-            fov = fov_support_mask(Nx, Ny, My, angles=angles,
-                                   image_width=Nx if vs is None else float(vs) * max(Nx, Ny), detector_width=My,
-                                   detector_shift=c["cor_offset"])
+            fov = fov_support_mask(Nx, Ny, My, angles=scan.angles, image_width=scan.image_width, detector_width=My,
+                                   detector_shift=scan.cor_offset)
             support = support.restrict(fov)
         if support.n_pairs == 0:
             raise ValueError("the support is empty (inside the field of view)")
@@ -399,11 +396,11 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
     # ------------------------------------------------------------------ operator
 
     def direct_cl(self, coeffs, data, subset=None):
-        """data = PF @ Radon(coeffs) in place. coeffs: (n_coef,) float32; data: (N_Omega, My, N_seg), overwritten
+        """data = PF @ Radon(coeffs) in place. coeffs: (n_coef,) float32; data: (N_Omega, My, N_eta, N_rings), overwritten
         (with subset=m only the rows of the angles of subset m, see set_omega_subsets; the other rows are left as
         they are)."""
         check_device(coeffs, self.coeff_shape, "coeffs")
-        check_device(data, self.data_shape, "data")
+        data = check_device(data, self.data_shape, "data")
         if subset is None:
             data.fill(0.0)
         else:
@@ -418,7 +415,7 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
     def adjoint_cl(self, data, coeffs, subset=None):
         """coeffs = A^T data in place (zero outside the support); subset=m: A_m^T (only the rows of the angles of
         subset m are read)."""
-        check_device(data, self.data_shape, "data")
+        data = check_device(data, self.data_shape, "data")
         check_device(coeffs, self.coeff_shape, "coeffs")
         for ib, lb in enumerate(self.local_batches):
             if lb is None:
@@ -430,7 +427,7 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
             self._radon_backward(coeffs, lb, subset)
 
     def direct(self, coeffs):
-        """The forward operator, allocating its output: NumPy (n_coef,) -> NumPy (N_Omega, My, N_seg), or pyopencl
+        """The forward operator, allocating its output: NumPy (n_coef,) -> NumPy (N_Omega, My, N_eta, N_rings), or pyopencl
         -> pyopencl."""
         if isinstance(coeffs, clarray.Array):
             data = clarray.empty(self.queue, self.data_shape, np.float32)
@@ -445,7 +442,7 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
         return out
 
     def adjoint(self, data):
-        """The adjoint, allocating its output: NumPy (N_Omega, My, N_seg) -> NumPy (n_coef,), or pyopencl ->
+        """The adjoint, allocating its output: NumPy (N_Omega, My, N_eta, N_rings) -> NumPy (n_coef,), or pyopencl ->
         pyopencl."""
         if isinstance(data, clarray.Array):
             coeffs = clarray.empty(self.queue, self.coeff_shape, np.float32)

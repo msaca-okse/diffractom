@@ -155,7 +155,7 @@ class FISTAHuber:
     loss with threshold huber_delta (quadratic below it, linear above).
 
     x layout: (K, Ny, Nx) C order (the kernels treat it as flat)
-    A x layout: (N_Omega, My, N_seg) C order
+    A x layout: (N_Omega, My, N_eta, N_rings) C order
     """
 
     def __init__(self, operator, *, prox_kind="nonneg", lam=0.0, L=None, tau=None, tv_niter=50, huber_delta=1e-2,
@@ -310,12 +310,12 @@ class FISTAHuber:
                 update). The iterate is updated in place if x0 is C-contiguous float32,
                 otherwise in a converted copy; either way run() returns it.
                 Or a pyopencl array, C-contiguous float32: everything stays on the GPU.
-        b:        the data, (N_Omega, My, N_seg) float32: a NumPy array (converted to C-contiguous
+        b:        the data, (N_Omega, My, N_eta, N_rings) float32: a NumPy array (converted to C-contiguous
                 float32 and uploaded) or a C-contiguous pyopencl array.
         weights:  OPTIONAL, N_seg = N_eta * N_rings elements, e.g. shaped (N_eta, N_rings): one weight
                 per segment (eta bin, ring), shared by all rotations and translations; the residual
                 of a data point in segment j is multiplied by weights[j], zero weight excludes the
-                segment. Or the data shape (N_Omega, My, N_seg): one weight per data point.
+                segment. Or the data shape (N_Omega, My, N_eta, N_rings): one weight per data point.
                 A NumPy array or a C-contiguous float32 pyopencl array.
         diagnostics_interval: the objective (with the regularizer value) and ||x|| are computed (iter_stats "g",
                 "obj", "xnorm"; None in between) and printed every diagnostics_interval iterations and in the first

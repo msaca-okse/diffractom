@@ -125,15 +125,21 @@ class FISTASum:
         return sum(op.direct(x) for op, x in zip(self.operators, xs))
 
     def run(self, xs, b, niter, *, weights=None, verbose=0, diagnostics_interval=10, offset=None):
-        """xs: list of starting coefficients (NumPy, (K_p, Ny, Nx), or the operator's coeff_shape); b: data (N_Omega, My, N_seg); weights:
-        broadcastable to b (e.g. (N_seg,)); offset: a fixed prediction added to sum_p A_p x_p (e.g. of parts that are
+        """xs: list of starting coefficients (NumPy, (K_p, Ny, Nx), or the operator's coeff_shape); b: data (N_Omega, My, N_eta, N_rings); weights:
+        per ring, per segment, per (translation, segment) or data-shaped; offset: a fixed prediction added to sum_p A_p x_p (e.g. of parts that are
         not fitted; with log_scale it matters whether it is added here or subtracted from b). Returns the list of
         coefficients."""
-        w = np.float32(1.0) if weights is None else np.asarray(weights, dtype=np.float32)
+        from ..utils.arrays import as_host
+        from .losses import _broadcast
+        dshape = tuple(getattr(self.operators[0], "data_shape", None) or np.shape(b))
+        b = as_host(b, dshape, "b")
+        w = np.float32(1.0) if weights is None else _broadcast(weights, dshape, "weights")
+        if offset is not None:
+            offset = np.asarray(offset, np.float32).reshape(dshape)
         xs = [np.ascontiguousarray(x, dtype=np.float32) for x in xs]
         ys = [x.copy() for x in xs]
         t = 1.0
-        c = self.log_scale
+        c = None if self.log_scale is None else _broadcast(self.log_scale, dshape, "log_scale")
         gb = None if c is None else (c * np.arcsinh(b / c)).astype(np.float32)
         tau = 1.0 / self.L if c is None else 1.0 / (self.log_step * self.L)
         t0 = time.time()

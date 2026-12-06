@@ -18,6 +18,9 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 from scipy.special import erf
 
+from ..operators._cfg import wavelength_of
+from ..utils.arrays import data_shape_of
+
 LATTICE = ("a", "b", "c", "alpha", "beta", "gamma")
 
 
@@ -138,7 +141,7 @@ class WindowedReference:
         self.normalized = bool(op.normalized)
         self.lat0 = np.array([mat.lattice_params[k] for k in LATTICE], np.float64)
         self.hkl = np.asarray(mat.reflections["hkl"], np.float64)
-        self.lam = 12.398 / float(op.cfg["energy"])
+        self.lam = float(op.wavelength)
         self.amp = _amplitudes(mat, self.lam, self.normalized, op.intensity_model)
         self.families = [np.asarray(ix) for ix in op.ring_reflections]
         h = np.asarray(mat.h_vecs_normed, np.float64)
@@ -192,7 +195,7 @@ class WindowedReference:
         PF = self.pf(prm).reshape(R, K, CP)
         Pm, _ = ref.projection_matrices(prm)
         S = np.einsum("asp,kp->ask", Pm, np.asarray(c, np.float64).reshape(K, -1))
-        return np.einsum("akj,ask->asj", PF, S)
+        return np.einsum("akj,ask->asj", PF, S).reshape(data_shape_of(R, -1, ref.C, ref.P))
 
     def vjp(self, c, prm, r):
         """Gradients of <r, d> with respect to "lattice" (6,) and "sig_rel"."""
@@ -294,7 +297,7 @@ class WindowedOperator:
         self.normalized = bool(op_kwargs.get("normalized", True))
         self.lat = np.array([material.lattice_params[k] for k in LATTICE], np.float64)
         self.hkl = np.asarray(material.reflections["hkl"], np.float64)
-        self.lam = 12.398 / float(op_kwargs["cfg"]["energy"])
+        self.lam = wavelength_of(op_kwargs["cfg"])
         rings = windows_to_rings(material, self.windows, self.sig, min_overlap, families=families)
         self.families = [np.asarray(ix) for ix, _ in rings]
         self.channel_window = np.concatenate([[p] * len(f) for p, f in enumerate(self.families)]).astype(np.int32)
@@ -307,7 +310,7 @@ class WindowedOperator:
         self.op = SinglePhaseForwardOperator(**op_kwargs)
         self.q = self.op.queue
         self.C = int(self.op.N_eta)
-        self.data_shape = (int(self.op.N_Omega), int(self.op.My), self.C * self.P)
+        self.data_shape = data_shape_of(self.op.N_Omega, self.op.My, self.C, self.P)
         self.coeff_shape = self.op.coeff_shape
         self.nb = int(self.op.N_Omega) * int(self.op.My) * self.C
         self.family_size = self.nb * self.F

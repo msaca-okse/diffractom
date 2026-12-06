@@ -9,9 +9,10 @@ def _context():
     return cl_context()
 
 
-CFG = {"Nx": 14, "Ny": 12, "My": 17, "N_Omega": 16, "angle_range": [0, 360], "cor_offset": 0.7, "N_eta": 24,
-       "eta_angle_range": [0, 360], "energy": 12.398 / 0.35, "k_direction_0": [0, 0, 1], "p_direction_0": [1, 0, 0],
-       "detector_direction_origin": [0, -1, 0], "detector_direction_positive_90": [0, 0, -1]}
+CFG = {"Nx": 14, "Ny": 12, "translations": np.arange(17), "rotation_axis_position": (17 - 1) / 2 - 0.7,
+       "rotation_angles": (np.arange(16) + 0.5) * 22.5, "rotation_motion": "continuous",
+       "eta_angles": (np.arange(24) + 0.5) * 15, "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0],
+       "eta_90_direction": [0, 0, -1]}
 
 
 def _material():
@@ -55,7 +56,7 @@ def test_adjoint_multi_equals_masked_adjoints(pf_mode):
     op.adjoint_multi_cl([clarray.to_device(q, d) for d in datas], consume, row_masks=masks)
     for i, d in enumerate(datas):
         for s, m in enumerate(masks):
-            dm = d if m is None else d * m[:, None, None].astype(np.float32)
+            dm = d if m is None else d * m.reshape(-1, 1, 1, 1).astype(np.float32)
             assert np.array_equal(got[i, s], _adjoint(op, dm)), (pf_mode, i, s)
 
 
@@ -80,7 +81,7 @@ def test_adjoint_multi_pixels_and_groupings(nrhs, rows_per_group):
                         rows_per_group=rows_per_group)
     for i, d in enumerate(datas):
         for s, m in enumerate(masks):
-            dm = d if m is None else d * m[:, None, None].astype(np.float32)
+            dm = d if m is None else d * m.reshape(-1, 1, 1, 1).astype(np.float32)
             assert np.array_equal(got[i, s], _adjoint(op, dm).reshape(op.K, -1)[:, pix]), (nrhs, i, s)
 
 
@@ -94,7 +95,7 @@ def test_score_candidates_equals_reference():
     shape = _operator(ctx, q, rot[:2], "generated").data_shape
     E = [rng.normal(size=shape).astype(np.float32) for _ in range(2)]
     D = [np.abs(rng.normal(size=shape)).astype(np.float32) for _ in range(2)]
-    fit = (np.arange(CFG["N_Omega"]) % 5) != 2
+    fit = (np.arange(len(CFG["rotation_angles"])) % 5) != 2
     pix = np.array([3, 17, 40, 41, 100, 150], np.int32)
     top_k, chunk = 8, 30
     res = score_candidates(lambda R: _operator(ctx, q, R, "generated"), rot, [(clarray.to_device(q, E[j]), clarray.to_device(q, D[j])) for j in range(2)],
@@ -104,7 +105,7 @@ def test_score_candidates_equals_reference():
         for c0 in range(0, len(rot), chunk):
             op = _operator(ctx, q, rot[c0:c0 + chunk], "generated")
             K = op.K
-            adj = lambda a, m: _adjoint(op, a * m[:, None, None].astype(np.float32)).reshape(K, -1)[:, pix]
+            adj = lambda a, m: _adjoint(op, a * m.reshape(-1, 1, 1, 1).astype(np.float32)).reshape(K, -1)[:, pix]
             Etr, Dtr, Ete, Dte = adj(E[j], fit), adj(D[j], fit), adj(E[j], ~fit), adj(D[j], ~fit)
             ztr = Etr / np.sqrt(np.maximum(Dtr, 1e-30)); zte = Ete / np.sqrt(np.maximum(Dte, 1e-30)); ztr[Dtr <= 0] = 0; zte[Dte <= 0] = 0
             ci = np.concatenate([i0, np.tile((np.arange(K) + c0)[:, None].T, (len(pix), 1))], axis=1)
@@ -163,10 +164,11 @@ def test_refine_candidates_finds_the_orientation():
     """A noise-free crystal: a candidate started 2.5 deg away moves to within half a degree of the truth."""
     import pyopencl.array as clarray
     from scipy.spatial.transform import Rotation
-    from diffractom import LocalSinglePhaseForwardOperator, LocalSupport, OrientationSet, SinglePhaseForwardOperator
+    from diffractom import OrientationSet, SinglePhaseForwardOperator
+    from diffractom.experimental import LocalSinglePhaseForwardOperator, LocalSupport
     from diffractom.orientation_search import Candidates, refine_candidates
     ctx, q = _context()
-    cfg = dict(CFG, N_Omega=60, angle_range=[0, 180], N_eta=60)
+    cfg = dict(CFG, rotation_angles=(np.arange(60) + 0.5) * 3, eta_angles=(np.arange(60) + 0.5) * 6)
     mat = _material()
     U = Rotation.random(random_state=4).as_matrix()
     sig = np.deg2rad(2.0)
@@ -184,7 +186,7 @@ def test_refine_candidates_finds_the_orientation():
                                                pf_mode="generated", ctx=ctx, queue=q)
     tiles = np.array([2 * 7 + 3, 2 * 7 + 4, 3 * 7 + 3, 3 * 7 + 4])       # tiles of 2 voxels on a (6, 7) scoring image
     cand = Candidates(start[None], np.array([1.0]), [tiles], (6, 7))
-    res = refine_candidates(make_local, cand, e, d, np.ones(cfg["N_Omega"], bool), 2, shape, levels=((1.0, 3.0, 2.0), (0.25, 1.0, 2.0)))
+    res = refine_candidates(make_local, cand, e, d, np.ones(op.N_Omega, bool), 2, shape, levels=((1.0, 3.0, 2.0), (0.25, 1.0, 2.0)))
     angle = np.degrees(np.arccos(np.clip((np.trace(res.rotations[0].T @ U) - 1) / 2, -1, 1)))
     assert angle < 0.5, angle
     assert clarray is not None

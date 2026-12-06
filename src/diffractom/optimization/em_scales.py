@@ -102,10 +102,10 @@ def em_scales(queue, components, b, channels=None, ties=None, rows=None, weights
               a0=None, niter=30, eps_counts=1e-3, tol=None, verbose=False):
     """EM for the scales of fixed components (module docstring).
 
-    queue: a pyopencl CommandQueue. components: a list of J data-shaped arrays (N_Omega, My, N_seg) (NumPy or
-    pyopencl; the predictions A_j x_j of the parts, at their current scale). b: the data (NumPy or pyopencl).
-    channels: (N_seg,) int, the channel of every segment (e.g. the window index of each (eta, window) segment:
-    np.tile(np.arange(N_windows), N_eta)); None: one channel. ties: (J,) labels; components with equal labels share one
+    queue: a pyopencl CommandQueue. components: a list of J data-shaped arrays (N_Omega, My, N_eta, N_rings) (NumPy
+    or pyopencl; the predictions A_j x_j of the parts, at their current scale). b: the data (NumPy or pyopencl).
+    channels: int, the channel of every ring (N_rings,) (e.g. the window index of each window: np.arange(N_windows))
+    or of every segment (N_eta, N_rings); None: one channel. ties: (J,) labels; components with equal labels share one
     factor per channel (None: each its own). rows: the angles to fit (bool mask or indices; None: all). weights, gain,
     background: as in the solvers (per segment, per (translation, segment) or data-shaped). a0: (J, C) start (default
     ones). tol: stop when no scale changes by more than tol (relative) in an iteration.
@@ -117,7 +117,9 @@ def em_scales(queue, components, b, channels=None, ties=None, rows=None, weights
     if J == 0:
         raise ValueError("no components")
     bd = b if isinstance(b, clarray.Array) else clarray.to_device(queue, np.ascontiguousarray(b, np.float32))
-    dshape = tuple(bd.shape) if bd.ndim == 3 else tuple(np.shape(components[0]))
+    from ..utils.arrays import flat_data_shape
+    shape = tuple(bd.shape) if bd.ndim >= 3 else tuple(np.shape(components[0]))
+    dshape = flat_data_shape(shape)                      # the kernels work on (N_Omega, My, N_seg)
     n_om, My, ns = dshape
     rowlen = My * ns
     if rows is None:
@@ -127,8 +129,10 @@ def em_scales(queue, components, b, channels=None, ties=None, rows=None, weights
         ridx = np.flatnonzero(r).astype(np.int64) if r.dtype == bool else r.astype(np.int64)
     R = len(ridx)
     ch = np.zeros(ns, np.int64) if channels is None else np.asarray(channels, np.int64).ravel()
+    if len(shape) == 4 and ch.size == shape[-1] and ch.size != ns:
+        ch = np.tile(ch, ns // ch.size)                 # one channel per ring, the same in every azimuthal bin
     if ch.size != ns:
-        raise ValueError(f"channels must have N_seg = {ns} entries")
+        raise ValueError(f"channels must have N_rings = {shape[-1]} or N_seg = {ns} entries")
     C = int(ch.max()) + 1
     lab = np.arange(J) if ties is None else np.asarray(ties)
     if lab.size != J:
@@ -144,9 +148,9 @@ def em_scales(queue, components, b, channels=None, ties=None, rows=None, weights
         else:
             Ph = np.asarray(P, np.float32).reshape(dshape)[ridx]
             cl.enqueue_copy(queue, G.data, np.ascontiguousarray(Ph), dst_offset=int(4 * j * R * rowlen))
-    w, pw = _periodic_dev(queue, weights, dshape, "weights", 1.0)
-    g, pg = _periodic_dev(queue, gain, dshape, "gain", 1.0)
-    bg, pbg = _periodic_dev(queue, background, dshape, "background", None)
+    w, pw = _periodic_dev(queue, weights, shape, "weights", 1.0)
+    g, pg = _periodic_dev(queue, gain, shape, "gain", 1.0)
+    bg, pbg = _periodic_dev(queue, background, shape, "background", None)
     dummy = clarray.zeros(queue, (1,), np.float32)
     bg = bg if bg is not None else dummy
     rows_d = clarray.to_device(queue, ridx)

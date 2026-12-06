@@ -7,7 +7,7 @@ from test_spdhg_tv import _cfg, _context, _dense_matrix, _grid, _material, _obje
 
 
 def _local_problem(ctx, queue, K=6, n=8):
-    from diffractom import LocalSinglePhaseForwardOperator, LocalSupport
+    from diffractom.experimental import LocalSinglePhaseForwardOperator, LocalSupport
     op, b, gain = _problem(ctx, queue, K=K, n=n)
     mask = np.repeat(op.support_mask()[None], K, axis=0)
     lop = LocalSinglePhaseForwardOperator(_cfg(n), _material(), _grid(K), 0.2, support=LocalSupport.from_mask(mask), normalized=True,
