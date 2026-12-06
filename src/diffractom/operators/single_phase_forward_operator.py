@@ -248,7 +248,9 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
             "auto" (default): 3 when three such arrays take at most a quarter of the free device
             memory, else 0 (coefficients that large are streamed). Before 0.4: 3.
         **kwargs
-            Override any cfg key (e.g. ``Nx=64``).
+            Any cfg key, by the same name, replacing that cfg entry (e.g. ``Nx=64`` or
+            ``rotation_angles=...``): every key of the cfg can be given here instead. Other names raise a
+            TypeError. A cfg with the keys of diffractom <= 0.3 takes overrides by those names.
         """
 
         self.reserve_coefficient_arrays = reserve_coefficient_arrays    # "auto" is resolved below (needs K)
