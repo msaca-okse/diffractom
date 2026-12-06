@@ -10,7 +10,8 @@ from diffractom import Poisson, SPDHG, TV
 
 loss = Poisson(b, gain=gain, weights=weights)
 solver = SPDHG(op, loss, TV(weight), subsets=8)
-x = solver.run(30)          # 30 epochs (passes over all rotation angles) from x = 0; run(n, x0=x) continues
+x = solver.run(30)          # 30 epochs (passes over all angles) from x = 0
+                            # (run(n, x0=x) continues)
 print(solver.describe())    # what runs, with which steps
 ```
 
