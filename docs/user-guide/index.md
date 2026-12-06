@@ -30,6 +30,10 @@
 The interface of these parts (`diffractom.experimental`) may change between versions.
 
 - {doc}`local-basis`: orientations only in the voxels where they occur.
+- In the {doc}`API reference <../api/index>` (section Experimental): the orientation of each voxel between the basis
+  orientations (`mean_shift_orientations`), least squares with FISTA in Gram form for small bases (`FISTAGram`),
+  a regularization weight from the L-curve (`lcurve_scan`, `lcurve_corner`) and a model of the raw detector counts
+  (`RawDetectorModel`, `ListModeSPDHG`, `DetectorRefinement`).
 
 ```{toctree}
 :hidden:

@@ -35,7 +35,7 @@ SECTIONS = [
 PIPELINE_MODULES = [("Held-out evaluation", "diffractom.evaluation"),
                     ("Bulk ODF and bases from it", "diffractom.odf_basis")]
 # experimental: for developers (APIs may change)
-DEVELOPER_MODULES = [("Local basis", "diffractom.experimental"),
+DEVELOPER_MODULES = [("Experimental", "diffractom.experimental"),
                      ("Differentiable forward model", "diffractom.differentiable"),
                      ("Orientation search in the residual", "diffractom.orientation_search")]
 
