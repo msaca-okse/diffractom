@@ -10,7 +10,7 @@ and with which steps. Advanced options of the algorithms go through **options (s
 
 Every solver takes every loss (Poisson; Huber, with least squares as LeastSquares = Huber with delta = inf) and the
 regularizers L1 and TV, alone or together; all minimize the same objective (loss + L1 + TV, x >= 0 on the support).
-TreeTV (experimental, with the local basis) is available with SPDHG only.
+TreeTV (experimental, with the local basis) is available with SPDHG only. Steps and cost::
 
     algorithm  steps                                              per iteration
     FISTA      Huber: 1 / L, L = 1.1 x ||A||^2 x max(w) (power      one forward, one adjoint (TV: its prox, inner
