@@ -1,5 +1,7 @@
 # Local basis: orientations only where they occur
 
+*Experimental*: in `diffractom.experimental`; the interface may change between versions.
+
 With a global basis every orientation has an image on the whole grid (K × Ny × Nx coefficients) and is projected
 over the whole detector. When it is known beforehand where an orientation can occur, e.g. from point-by-point
 indexing (the candidate grains of every voxel), `LocalSinglePhaseForwardOperator` keeps coefficients only there. A
@@ -9,8 +11,9 @@ where strips are. It is the same operator as `SinglePhaseForwardOperator` on coe
 support (bitwise, with one patch per orientation).
 
 ```python
-from diffractom import (LocalSinglePhaseForwardOperator, LocalSupport,
-                        Poisson, SPDHG)
+from diffractom import Poisson, SPDHG
+from diffractom.experimental import (LocalSinglePhaseForwardOperator,
+                                     LocalSupport)
 
 # cand_iy, cand_ix: voxel (row, column) of every candidate from
 # point-by-point indexing; cand_U: its orientation matrix
@@ -18,8 +21,8 @@ from diffractom import (LocalSinglePhaseForwardOperator, LocalSupport,
 support = LocalSupport.from_candidates(basis, cand_iy, cand_ix, cand_U,
                                        "cubic", (Ny, Nx),
                                        tol_deg=1.0, dilate=2)
-op = LocalSinglePhaseForwardOperator(cfg, mat, grid, max_gb=2.0,
-                                     support=support, normalized=True)
+op = LocalSinglePhaseForwardOperator(cfg, mat, grid, support=support,
+                                     normalized=True)
 # flat: only the allowed coefficients
 x = SPDHG(op, Poisson(b, gain=gain), subsets=8).run(30)
 # (K, Ny, Nx), zero outside the support

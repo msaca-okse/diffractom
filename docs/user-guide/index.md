@@ -15,7 +15,6 @@
 
 ## Larger and harder problems
 
-- {doc}`local-basis`: orientations only in the voxels where they occur.
 - {doc}`structure-factors`: ring intensities predicted from a CIF file.
 - {doc}`multi-phase`: several phases, and integration windows that hold several reflections.
 - {doc}`residual-search`: finding crystals that the basis misses.
@@ -25,6 +24,12 @@
 ## Other modalities
 
 - {doc}`bragg-edge`: texture from time-of-flight neutron transmission.
+
+## Experimental
+
+The interface of these parts (`diffractom.experimental`) may change between versions.
+
+- {doc}`local-basis`: orientations only in the voxels where they occur.
 
 ```{toctree}
 :hidden:
@@ -49,7 +54,6 @@ held-out
 :hidden:
 :caption: Larger and harder problems
 
-local-basis
 structure-factors
 multi-phase
 residual-search
@@ -62,4 +66,11 @@ differentiable
 :caption: Other modalities
 
 bragg-edge
+```
+
+```{toctree}
+:hidden:
+:caption: Experimental
+
+local-basis
 ```

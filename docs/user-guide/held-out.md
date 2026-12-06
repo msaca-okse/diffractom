@@ -9,7 +9,8 @@ held-out deviance per data point (lower is better; a perfect model gives about
 0.5 at high counts).
 
 ```python
-from diffractom import Poisson, SPDHG, em_scales, LocalSupport
+from diffractom import Poisson, SPDHG, em_scales
+from diffractom.experimental import LocalSupport
 from diffractom.differentiable import OrientationRefiner
 from diffractom.evaluation import block_split
 
@@ -17,11 +18,10 @@ fitted = block_split(N_Omega)
 loss = Poisson(b, gain=gain, weights=weights, rows=fitted)
 x = SPDHG(op, loss, subsets=8).run(30)
 # Gauss-Newton steps on the rotation and kernel width of every
-# orientation, each followed by a refit
-# the fitted rows of the loss steer it
+# orientation, each followed by a refit (5 SPDHG epochs), until the
+# deviance on the fitted angles stops falling
 ref = OrientationRefiner(op, loss)
-refit = lambda x: SPDHG(op, loss, subsets=8).run(20, x0=x)
-x = ref.run(x, refit, n_steps=6)
+x = ref.run(x)
 held_out = loss(op.direct(x), rows=~fitted, per_point=True)
 ```
 
@@ -33,8 +33,8 @@ held_out = loss(op.direct(x), rows=~fitted, per_point=True)
   component and channel by EM, with the components fixed: phase intensity shares, window scales shared
   by all phases (`ties`), per-phase window scales, a background level. Fit them on the fitted angles
   (`rows=fitted`).
-- `LocalSupport.from_coefficients(x_global, top=3, dilate=2)` turns a fit with a global basis (a uniform
-  10-15 degree grid or a bulk-ODF basis) into a local basis: the largest orientations of every voxel,
+- `LocalSupport.from_coefficients(x_global, top=3, dilate=2)` (experimental) turns a fit with a global basis (a
+  uniform 10-15 degree grid or a bulk-ODF basis) into a local basis: the largest orientations of every voxel,
   grown by 2 voxels.
 
 Worked examples: {doc}`../tutorials/examples/orientation_refinement/orientation_refinement` (Gauss-Newton steps on a uniform grid) and

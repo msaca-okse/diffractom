@@ -1,17 +1,21 @@
 # Preparing your data
 
 diffractom fits one number per rotation step ω, translation y, azimuthal bin η and ring: an array of shape
-`(N_Omega, My, N_eta, N_rings)`, passed to the operators as `(N_Omega, My, N_eta * N_rings)` (rings fastest).
+`(N_Omega, My, N_eta, N_rings)`, the shape the operators take and return.
 
 1. **Integrate every frame** with pyFAI (`integrate2d` in q or 2θ, with the detector mask, solid-angle and
    polarization corrections) and sum each ring over a window around its peak. Rings close to each other can share
    a window; the material then needs all their reflections (`hkl_list`, or `rings=` for windows with several
    reflections, {doc}`multi-phase`).
 2. **Sort by translation and rotation.** Bin rotation steps if the scan is finer than needed, and average repeated
-   translations. Half turns (0–180°) and full turns both work; `angle_range` gives the edges of the scanned
-   rotation ({doc}`conventions`).
+   translations. Half turns (0–180°) and full turns both work; `rotation_angles` holds the center of every
+   rotation bin ({doc}`conventions`). `diffractom.rotation_angles_from_frames(omega, label, frames_per_bin)` gives
+   them from the frames' recorded angles (`label`: which point of the exposure was recorded), and
+   `diffractom.geometry_from_pyfai(poni, rotation_axis)` gives the azimuth directions and the wavelength, with
+   `eta_angles` = the χ bin centers of `integrate2d`.
 3. **Mark missing data.** Segments behind detector gaps or the beamstop, or partly off the detector, get weight 0
-   in the loss: `Poisson(b, weights=w)` with one weight per (η, ring), per (translation, segment) or per data point
+   in the loss: `Poisson(b, weights=w)` with one weight per ring, per (η, ring), per (translation, segment) or per
+   data point
    (`diffractom.utils.segment_coverage` finds segments partly off the detector).
 4. **The counting gain.** For the Poisson loss, the data units per detected photon: `pyfai_gain` from the
    integration's settings, or `gain_from_pairs` from translations recorded twice ({doc}`data-terms`). Rescaling

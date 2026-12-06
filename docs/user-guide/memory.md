@@ -31,8 +31,10 @@ If the solver gets a NumPy coefficient array instead of a GPU array, the coeffic
 and are streamed through the GPU one orientation batch at a time. The GPU then holds the data, the prediction and a
 few batch-sized staging buffers, independent of the number of orientations K. A batch goes through a small
 page-locked staging buffer and is moved on its own command queue (one for uploads, one for downloads), so the next
-batch is uploaded and the previous one downloaded while the current batch is computed. Build the operator with
-`reserve_coefficient_arrays=0` when streaming, so that the sparse PF matrix gets the memory:
+batch is uploaded and the previous one downloaded while the current batch is computed. The default
+`reserve_coefficient_arrays="auto"` leaves no room for coefficient arrays on the GPU when three of them would take
+more than a quarter of the free memory, so the sparse PF matrix gets it; `reserve_coefficient_arrays=0` does the
+same for smaller problems:
 
 ```python
 op = SinglePhaseForwardOperator(cfg, mat, grid, max_gb=1.0, normalized=True,

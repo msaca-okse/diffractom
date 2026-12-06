@@ -17,8 +17,7 @@ mat = Material.from_cif("aluminum.cif", wavelength_A=wavelength,
 mat.set_displacement(B=0.85)
 # pyFAI integrate2d means in q bins, summed per ring
 model = IntensityModel(data="q_bin_mean")
-b = data * ring_scale_factors(mat, wavelength, model)
-b = b.reshape(N_Omega, My, N_eta * N_rings)
+b = data * ring_scale_factors(mat, wavelength, model)   # data: (N_Omega, My, N_eta, N_rings)
 ```
 
 `normalized=False, intensity_model=model` instead multiplies every ring by its predicted intensity, so

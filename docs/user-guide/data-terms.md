@@ -133,8 +133,7 @@ excludes the data point.
 ## Coefficients on the GPU or in host memory
 
 `solver.run(n, x0=...)`: a NumPy `x0` (or none) keeps the coefficient arrays in host memory and streams them
-through the GPU (build the operator with `reserve_coefficient_arrays=0`); a pyopencl `x0` keeps everything on the
-GPU ({doc}`memory`).
+through the GPU; a pyopencl `x0` keeps everything on the GPU ({doc}`memory`).
 
 ## Deprecated names
 

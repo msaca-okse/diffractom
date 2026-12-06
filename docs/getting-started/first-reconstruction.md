@@ -18,7 +18,8 @@ The script has five parts:
 5. A loss, optional regularizers and a solver ({doc}`../user-guide/data-terms`).
 
 The solvers keep the reconstruction inside the field of view by default (`support="fov"`): the pixels that the
-beam crosses at every angle, the disk r ≤ My/2 − |cor_offset| for a full rotation. `support=None` turns this off,
+beam crosses at every angle; for a full rotation, the disk about the rotation axis that stays inside the
+translation range. `support=None` turns this off,
 and a boolean `(Ny, Nx)` array sets a custom support.
 
 :::{media}

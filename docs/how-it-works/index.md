@@ -45,7 +45,7 @@ voxel traces a sine curve in the data. Move the sliders to see this. The axes an
 
 Each frame is integrated over azimuthal bins η of every diffraction ring. The result, one intensity per rotation
 angle ω, translation y, azimuth η and ring, is the data that diffractom fits: an array of shape
-`(N_Omega, My, N_eta, N_rings)`, passed as `(N_Omega, My, N_eta * N_rings)`.
+`(N_Omega, My, N_eta, N_rings)`.
 
 :::{media}
 :light: unroll_light.webp
