@@ -4,12 +4,9 @@ import pytest
 
 
 def _context():
-    cl = pytest.importorskip("pyopencl")
-    try:
-        ctx = cl.create_some_context(interactive=False)
-    except Exception:  # no OpenCL device
-        pytest.skip("no OpenCL device")
-    return ctx, cl.CommandQueue(ctx)
+    """The process's one OpenCL context (conftest.cl_context): the GPU queues allow a single context per process."""
+    from conftest import cl_context
+    return cl_context()
 
 
 def _operator(ctx, queue, pf_mode="dense", max_gb=0.5, projector="native", K=30, sigma_deg=4.0):
