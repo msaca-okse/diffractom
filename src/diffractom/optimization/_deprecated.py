@@ -20,6 +20,7 @@ def deprecated(cls):
                           "(see the README, Basic usage)", DeprecationWarning, stacklevel=2)
             super().__init__(*args, **kwargs)
 
+    Deprecated._legacy = True     # engines that changed in 0.4 keep the old behavior under the old name
     Deprecated.__name__, Deprecated.__qualname__, Deprecated.__module__ = cls.__name__, cls.__qualname__, cls.__module__
     Deprecated.__doc__ = f"Deprecated: use {hint}.\n\n" + (cls.__doc__ or "")
     return Deprecated
