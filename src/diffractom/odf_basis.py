@@ -24,7 +24,7 @@ from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
 from .crystallography import point_groups
-from .operators._cfg import single_pixel_cfg, with_material_wavelength
+from .operators._cfg import resolve_cfg, single_pixel_cfg, with_material_wavelength
 from .operators.single_phase_forward_operator import SinglePhaseForwardOperator
 from .optimization.fista_huber import FISTAHuber
 from .optimization.streaming import estimate_L_power_streamed
@@ -177,6 +177,27 @@ def bulk_data(data):
     return np.ascontiguousarray(np.asarray(data, dtype=np.float32).sum(axis=1, keepdims=True))
 
 
+def _bulk_problem(cfg, material, data, weights):
+    """Bulk data (N_Omega, 1, N_eta, N_rings) from data of either shape (4D or the flat (N_Omega, My, N_seg)) and
+    the weights as (N_eta, N_rings) (from one per segment, in any shape, or one per ring), or None."""
+    b = bulk_data(data)
+    n_eta = len(resolve_cfg(with_material_wavelength(cfg, material), warn=False).eta_angles)
+    if b[0, 0].size % n_eta:
+        raise ValueError(f"data with {b[0, 0].size} values per rotation angle and translation do not fit "
+                         f"{n_eta} eta bins")
+    b = b.reshape(b.shape[0], 1, n_eta, -1)
+    if weights is None:
+        return b, None
+    n_rings = b.shape[3]
+    w = np.asarray(weights, np.float32)
+    if w.size == n_eta * n_rings:
+        return b, np.ascontiguousarray(w.reshape(n_eta, n_rings))
+    if w.shape == (n_rings,):
+        return b, np.ascontiguousarray(np.broadcast_to(w, (n_eta, n_rings)))
+    raise ValueError(f"weights for the bulk ODF: one per segment ({n_eta}, {n_rings}) or one per ring "
+                     f"({n_rings},); got shape {w.shape}")
+
+
 @renamed_degree_keywords(sigma_deg="sigma")
 def bulk_operator(cfg, material, orientations, sigma, max_gb=4.0, sparse_batch_max=65536, **kwargs):
     """The texture operator on one pixel and one translation (bulk data = PF @ w) for the given
@@ -280,7 +301,7 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing=np.deg2rad(4.0), 
 
     fit: another fit of a level instead of the nonnegative least squares: fit(op, b, weights, niter) -> the
     weights w (NumPy, op.coeff_shape or flat), with op the level's bulk operator (bulk_operator), b the bulk data
-    (N_Omega, 1, N_seg) and weights as given; e.g. FISTA(op, Poisson(b, gain=gain, weights=weights),
+    (N_Omega, 1, N_eta, N_rings) and weights (N_eta, N_rings) or None; e.g. FISTA(op, Poisson(b, gain=gain, weights=weights),
     support=None).run(niter). The same loop written out with these pieces
     (uniform_fundamental_zone, bulk_operator, a solver, refine_orientations) is in examples/al1050_odf_basis.
 
@@ -288,8 +309,7 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing=np.deg2rad(4.0), 
     weights: one per segment, as the losses' weights. Returns a list of ODFLevel, coarse to fine.
     """
     sym = symmetry_rotations(material)
-    b = bulk_data(data)
-    wseg = None if weights is None else np.asarray(weights, np.float32).ravel()
+    b, wseg = _bulk_problem(cfg, material, data, weights)
     wb = b[:, 0] * (1.0 if wseg is None else wseg)
     bnorm = float(np.linalg.norm(wb))
     q = uniform_fundamental_zone(spacing, sym, method=grid_method)
@@ -311,7 +331,7 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing=np.deg2rad(4.0), 
             x = x.get()
             objective = [s["f"] for s in solver.iter_stats]
         else:
-            x = np.asarray(fit(op, b, weights, n_it), dtype=np.float32).reshape(op.coeff_shape)
+            x = np.asarray(fit(op, b, wseg, n_it), dtype=np.float32).reshape(op.coeff_shape)
             objective = []
         r = op.direct(x)[:, 0] - b[:, 0]
         if wseg is not None:
@@ -351,8 +371,7 @@ def reconstruct_odf_phases(cfg, phases, data, weights=None, spacing=np.deg2rad(4
     are volumes. Returns per phase a list of ODFLevel (fixed phases: one per level, same q).
     """
     from .optimization.fista_sum import FISTASum, estimate_L_sum
-    b = bulk_data(data)
-    wseg = None if weights is None else np.asarray(weights, np.float32).ravel()
+    b, wseg = _bulk_problem(cfg, phases[0]["material"], data, weights)
     wb = b[:, 0] * (1.0 if wseg is None else wseg)
     bnorm = float(np.linalg.norm(wb))
     syms = [symmetry_rotations(ph["material"]) for ph in phases]
