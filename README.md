@@ -74,7 +74,7 @@ basis per voxel work as well.
 A forward operator predicts every measurement from the coefficients: a pole-figure transform gives, for every
 kernel, the intensity it diffracts into each (ω, η, ring) bin, and a parallel-beam projection sums the voxels along
 the beam at every translation. A solver then fits non-negative coefficients to the data; here 100 epochs of SPDHG
-with the Poisson loss, the default for measured data.
+with the Poisson loss.
 
 <p align="center">
   <img alt="Animation of 100 SPDHG epochs: the rod with the orientation map of the measured slice, the map in 2D, and the predicted against the measured data of one ring at one beam position" src="https://github.com/msaca-okse/diffractom/releases/download/docs-media/fitting_odfs.webp" width="860">
@@ -94,8 +94,9 @@ in 3000 frames (binned to 500 rotation steps), 360 azimuthal bins and 14 rings, 
 The basis comes from the bulk ODF (4 levels from 4° to 0.5°): its support above 3 % of the maximum, thinned to
 0.4°, gives 34 845 orientations, each a Gaussian with a standard deviation of 0.4°. 100 SPDHG epochs with the Poisson
 loss took 39 minutes on one V100 (with a snapshot after every epoch for the animation).
-[`examples/al1050_odf_basis`](examples/al1050_odf_basis) runs the same pipeline from the published data (download,
-integration, bulk ODF, basis, reconstruction with the Poisson loss).
+[`examples/al1050_odf_basis`](examples/al1050_odf_basis) runs the same pipeline on the published data with lighter
+settings (250 rotation steps, an ODF down to 1°, 30 SPDHG epochs) and then refines the orientation and width of every
+kernel with the differentiable forward model; about 17 minutes on a V100.
 
 ## Requirements
 
@@ -116,7 +117,7 @@ cd diffractom
 ```
 
 Create and activate the conda environment. It installs numpy, scipy, pyopencl,
-pyvkfft, CLBlast and pyclblast, at the versions diffractom was tested
+pyvkfft, CLBlast, pyclblast and orix, at the versions diffractom was tested
 with:
 
 ```bash
@@ -142,7 +143,7 @@ When several OpenCL devices are available, set `PYOPENCL_CTX` (for example
 `PYOPENCL_CTX=0:1`) to choose one.
 
 Tested with Python 3.11, numpy 2.3.5, scipy 1.17.1, pyopencl 2026.1.2,
-pyclblast 1.4.0 with CLBlast 1.5.2 and pyvkfft 2025.1.1, on
+pyclblast 1.4.0 with CLBlast 1.5.2, pyvkfft 2025.1.1 and orix 0.14.1, on
 Linux with NVIDIA GPUs (V100, A40, L40S, A100).
 
 ## Basic usage
@@ -181,8 +182,8 @@ cfg = {
     "rotation_motion": "continuous",    # the sample turns during each exposure ("step": it stands still)
     # detector, in radians: the azimuth eta around the rings at the center of every azimuthal bin (0 to 360 deg)
     "eta_angles": np.deg2rad((np.arange(N_eta) + 0.5) * 360 / N_eta),
-    "eta_0_direction": [0, -1, 0],      # where eta = 0 points on the detector
-    "eta_90_direction": [0, 0, -1],     # where eta = 90 deg points
+    # where eta = 0 points; eta turns right-handed about the beam (eta = 90 deg: beam x eta_0 = [0, 0, -1])
+    "eta_0_direction": [0, -1, 0],
 }
 
 # the material also gives the operator its wavelength
@@ -200,7 +201,7 @@ grid = OrientationSet.from_matrices(np.load("examples/simulated/apriori_grid.npy
 op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid)
 
 b = data                 # (N_Omega, My, N_eta, N_rings)
-loss = Poisson(b)        # measured data also need gain=, see "Losses, regularizers and solvers"
+loss = Poisson(b)        # measured data also need gain=, see "Preparing your data"
 
 solver = SPDHG(op, loss, subsets=8)  # 8 subsets of the rotation angles
 x = solver.run(30)                   # 30 epochs (passes over all angles); x: (K, Ny, Nx)
@@ -217,20 +218,24 @@ disables it, and an `(Ny, Nx)` boolean array gives a custom support.
 
 ### Losses, regularizers and solvers
 
-Every solver takes every loss with `L1`, `TV` or both. FISTA, PDHG and SPDHG reach the same minimum; OSEM with
-subsets ends close to it:
+A fit combines a loss, optional regularizers (`L1`, `TV` or both) and a solver; every solver takes every loss and
+regularizer.
 
-| solver | when |
+| Loss | Suited to |
 |---|---|
-| `SPDHG(op, loss, reg, subsets=M)` | the default: the fewest passes over the data |
-| `PDHG(op, loss, reg)` | when a run must not depend on a random order |
-| `FISTA(op, loss, reg)` | least squares; comparisons with fits of earlier versions |
-| `OSEM(op, loss, reg, subsets=M)` | dense problems where many orientations overlap (EM; `subsets=None`: MLEM) |
+| `Poisson(b, gain=..., weights=..., background=...)` | counting data (needs the gain) |
+| `LeastSquares(b, weights=...)` | noise of about the same size in every data point |
+| `Huber(b, delta, weights=...)` | data with a few outliers |
 
-`Poisson(b, gain=..., weights=..., background=..., rows=...)` is the likelihood of photon-counting data, the
-default choice; `Huber(b, delta, weights=...)` is the robust alternative, and without `delta` it is least squares
-(`LeastSquares(b, weights=...)` is the same). A loss also scores a prediction, e.g. on rotation angles held out of
-the fit: `loss(op.direct(x), rows=~fitted, per_point=True)`. Details:
+| Solver | Method |
+|---|---|
+| `SPDHG(op, loss, reg, subsets=8)` | stochastic primal-dual hybrid gradient: one subset of the rotation angles at a time |
+| `PDHG(op, loss, reg)` | primal-dual hybrid gradient: all rotation angles at once |
+| `FISTA(op, loss, reg)` | accelerated proximal gradient |
+| `OSEM(op, loss, reg, subsets=8)` | ordered-subsets expectation maximization (`subsets=None`: MLEM) |
+
+SPDHG, PDHG and FISTA converge to the same minimum; OSEM with subsets ends close to it. Step sizes are set
+automatically. Details:
 [losses, regularizers and solvers](https://msaca-okse.github.io/diffractom/user-guide/data-terms.html).
 
 ### Orientation bases
