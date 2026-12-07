@@ -2,8 +2,8 @@
 intensity factor (solid angle x polarisation), from a pyFAI calibration.
 
 The forward operator (SinglePhaseForwardOperator) probes the scattering vector of a ray that leaves the sample at the
-Bragg angle of a ring in the detector direction  cos(eta) d0 + sin(eta) d90  (cfg detector_direction_origin /
-detector_direction_positive_90, perpendicular to the beam). pyFAI's azimuth chi is measured in its own laboratory
+Bragg angle of a ring in the detector direction  cos(eta) d0 + sin(eta) d90  (d0: cfg eta_0_direction,
+perpendicular to the beam; d90 = beam x d0). pyFAI's azimuth chi is measured in its own laboratory
 frame; the two are related by eta = eta_sign * chi + eta_offset. For an integration made with pyFAI (integrate2d,
 azimuth range [-pi, pi)) whose bins are used as the operator's eta bins over [0, 2 pi) (cfg eta_angles = the chi
 bin centers + pi), eta = chi + pi (eta_offset = pi, eta_sign = +1): bin i of the integration is bin i of the operator. That is the

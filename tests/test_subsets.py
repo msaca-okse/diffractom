@@ -17,7 +17,7 @@ def _operator(ctx, queue, pf_mode, angle_range=(0, 360), sparse_max_gb=None, max
     cfg = {"Nx": 20, "Ny": 20, "translations": np.arange(21), "rotation_axis_position": (21 - 1) / 2 - 0.5,
            "rotation_angles": np.deg2rad(angle_range[0] + (np.arange(30) + 0.5) * (angle_range[1] - angle_range[0]) / 30),
            "rotation_motion": "continuous", "eta_angles": np.deg2rad((np.arange(36) + 0.5) * 10), "energy": 12.398 / 0.35,
-           "eta_0_direction": [0, -1, 0], "eta_90_direction": [0, 0, -1]}
+           "eta_0_direction": [0, -1, 0]}
     np.random.seed(5)
     grid = OrientationSet.random_fundamental_zone(30, "cubic", np.deg2rad(4.0))
     return SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=max_gb, normalized=True, pf_mode=pf_mode,
@@ -175,8 +175,7 @@ def _local_operator(ctx, queue, pf_mode, max_gb=1e-4, split_patches=True):
                                            wavelength_A=0.35, hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))
     cfg = {"Nx": 20, "Ny": 20, "translations": np.arange(21), "rotation_axis_position": (21 - 1) / 2 - 0.5,
            "rotation_angles": np.deg2rad((np.arange(30) + 0.5) * 12), "rotation_motion": "continuous",
-           "eta_angles": np.deg2rad((np.arange(36) + 0.5) * 10), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0],
-           "eta_90_direction": [0, 0, -1]}
+           "eta_angles": np.deg2rad((np.arange(36) + 0.5) * 10), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0]}
     np.random.seed(5)
     grid = OrientationSet.random_fundamental_zone(30, "cubic", np.deg2rad(4.0))
     rng = np.random.default_rng(3)

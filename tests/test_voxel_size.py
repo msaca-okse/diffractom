@@ -16,8 +16,7 @@ def _setup(n=16):
                                            wavelength_A=0.35, hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))
     cfg = {"Nx": n, "Ny": n, "translations": np.arange(n + 1), "rotation_axis_position": (n + 1 - 1) / 2 - 0.5,
            "rotation_angles": np.deg2rad((np.arange(30) + 0.5) * 6), "rotation_motion": "continuous",
-           "eta_angles": np.deg2rad((np.arange(36) + 0.5) * 10), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0],
-           "eta_90_direction": [0, 0, -1]}
+           "eta_angles": np.deg2rad((np.arange(36) + 0.5) * 10), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0]}
     np.random.seed(0)
     grid = OrientationSet.random_fundamental_zone(10, "cubic", np.deg2rad(4.0))
     return mat, cfg, grid

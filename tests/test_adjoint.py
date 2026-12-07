@@ -22,7 +22,7 @@ def test_adjoint_is_transpose(projector, angle_range):
     cfg = {"Nx": 16, "Ny": 16, "translations": np.arange(17), "rotation_axis_position": (17 - 1) / 2 - 0.5,
            "rotation_angles": np.deg2rad(angle_range[0] + (np.arange(30) + 0.5) * (angle_range[1] - angle_range[0]) / 30),
            "rotation_motion": "continuous", "eta_angles": np.deg2rad((np.arange(36) + 0.5) * 10), "energy": 12.398 / 0.35,
-           "eta_0_direction": [0, -1, 0], "eta_90_direction": [0, 0, -1]}
+           "eta_0_direction": [0, -1, 0]}
     np.random.seed(0)
     grid = OrientationSet.random_fundamental_zone(12, "cubic", np.deg2rad(4.0))
     op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=0.2, normalized=True,

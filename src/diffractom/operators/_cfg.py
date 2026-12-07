@@ -15,8 +15,9 @@ operators keep the default frame (Scan.frame converts). The cfg can be written b
     rotation_bin_width      continuous only: the rotation each bin covers, radians, scalar or (N_Omega,)
                             (default: the spacing of equally spaced rotation_angles)
     eta_angles              (N_eta,) azimuth of every azimuthal bin (its center), radians, equally spaced
-    eta_0_direction         direction of azimuth 0 (perpendicular to the beam; sample frame at rotation angle 0)
-    eta_90_direction        direction of azimuth pi / 2
+    eta_0_direction         direction of azimuth 0 (perpendicular to the beam; sample frame at rotation angle 0).
+                            eta is right-handed about the beam: eta = pi / 2 lies along beam_direction x eta_0_direction
+                            (for data whose eta runs the other way, negate eta_angles)
     wavelength or energy    X-ray wavelength (Angstrom) or energy (keV; wavelength = 12.398 / energy); default: the
                             material's
     beam_direction          optional, default [1, 0, 0]: the beam, in the frame of the cfg and the orientations
@@ -47,9 +48,15 @@ HC_KEV_A = 12.398           # wavelength (Angstrom) = HC_KEV_A / energy (keV), a
 CFG_KEYS = frozenset({
     "Nx", "Ny", "translations", "rotation_axis_position", "voxel_size",
     "rotation_angles", "rotation_motion", "rotation_bin_width",
-    "eta_angles", "eta_0_direction", "eta_90_direction", "wavelength", "energy",
+    "eta_angles", "eta_0_direction", "wavelength", "energy",
     "N_Omega_subdivisions", "N_eta_subdivisions", "beam_direction", "rotation_axis",
 })
+# keys of the 0.4 development versions that are gone, with what to do instead
+REMOVED_KEYS = {
+    "eta_90_direction": "eta is right-handed about beam_direction: eta = 90 deg lies along beam_direction x "
+                        "eta_0_direction. Drop eta_90_direction; if it pointed the other way, negate eta_angles "
+                        "instead",
+}
 # the keys of diffractom <= 0.3 and what replaced them
 OLD_KEYS = {
     "My": "translations",
@@ -59,7 +66,8 @@ OLD_KEYS = {
     "N_eta": "eta_angles",
     "eta_angle_range": "eta_angles",
     "detector_direction_origin": "eta_0_direction",
-    "detector_direction_positive_90": "eta_90_direction",
+    "detector_direction_positive_90": "nothing (eta is right-handed about the beam; upgrade_cfg negates eta_angles "
+                                      "if it pointed the other way)",
     "k_direction_0": "nothing (the rotation axis is +z)",
     "p_direction_0": "nothing (the beam runs along +x)",
     "j_direction_0": "nothing (never used)",
@@ -67,7 +75,7 @@ OLD_KEYS = {
 ALL_KEYS = CFG_KEYS | frozenset(OLD_KEYS)
 # keys of the new form only (a cfg with old keys must not mix them in)
 _NEW_ONLY = frozenset({"translations", "rotation_axis_position", "rotation_angles", "rotation_motion",
-                       "rotation_bin_width", "eta_angles", "eta_0_direction", "eta_90_direction", "wavelength",
+                       "rotation_bin_width", "eta_angles", "eta_0_direction", "wavelength",
                        "beam_direction", "rotation_axis"})
 MOTIONS = ("continuous", "step")
 BEAM_DIRECTION = (1.0, 0.0, 0.0)
@@ -79,11 +87,23 @@ SPACING_RTOL = 0.01         # translations, and rotation angles without widths: 
 
 def merge_cfg(cfg, kwargs, owner):
     """cfg with the keyword overrides (e.g. Nx=64 overrides cfg['Nx']); unknown keywords raise TypeError."""
+    _check_removed(kwargs)
     unknown = sorted(set(kwargs) - ALL_KEYS)
     if unknown:
         raise TypeError(f"{owner}: unknown argument(s) {', '.join(map(repr, unknown))} (neither a parameter nor a "
                         f"cfg key: {', '.join(sorted(CFG_KEYS))})")
     return {**cfg, **kwargs}
+
+
+def _check_removed(keys):
+    gone = [k for k in keys if k in REMOVED_KEYS]
+    if gone:
+        raise ValueError("; ".join(f"cfg key {k} was removed: {REMOVED_KEYS[k]}" for k in gone))
+
+
+def eta_90_of(beam, eta_0_direction):
+    """The direction of eta = pi / 2: beam x eta_0_direction (eta is right-handed about the beam)."""
+    return np.cross(np.asarray(beam, np.float64), np.asarray(eta_0_direction, np.float64))
 
 
 def cfg_overrides(kwargs):
@@ -254,7 +274,7 @@ def _resolve_old(cfg):
 
 def _resolve_new(cfg):
     missing = [k for k in ("Nx", "Ny", "translations", "rotation_angles", "rotation_motion", "eta_angles",
-                           "eta_0_direction", "eta_90_direction") if k not in cfg]
+                           "eta_0_direction") if k not in cfg]
     if missing:
         raise KeyError(f"cfg misses {', '.join(missing)} (the keys: docs, Geometry and the scan; or the docstring of "
                        f"diffractom.operators._cfg)")
@@ -311,9 +331,7 @@ def _resolve_new(cfg):
     frame = frame_of(cfg)
     beam = BEAM_DIRECTION if frame is None else frame[:, 0]
     d0 = _direction(cfg["eta_0_direction"], "eta_0_direction", beam)
-    d90 = _direction(cfg["eta_90_direction"], "eta_90_direction", beam)
-    if abs(d0 @ d90) > 1e-6:
-        raise ValueError("eta_0_direction and eta_90_direction must be perpendicular")
+    d90 = eta_90_of(beam, d0)               # eta is right-handed about the beam
     if frame is not None:                   # into the default frame of the operators
         d0, d90 = frame.T @ d0, frame.T @ d90
     return Scan(Nx=int(cfg["Nx"]), Ny=int(cfg["Ny"]), My=My, voxel_size=voxel_size, cor_offset=float(cor_offset),
@@ -325,6 +343,7 @@ def _resolve_new(cfg):
 def resolve_cfg(cfg, warn=True) -> Scan:
     """The Scan of a cfg (new keys; or the keys of diffractom <= 0.3, with a DeprecationWarning). Unknown keys raise
     in a cfg with the new keys; a cfg with the old keys ignores them, as those versions did."""
+    _check_removed(cfg)
     unknown = sorted(set(cfg) - ALL_KEYS)
     old = sorted(k for k in cfg if k in OLD_KEYS)
     if not old:
@@ -377,7 +396,10 @@ def upgrade_cfg(cfg):
     out["rotation_angles"] = a0 + (np.arange(n) + 0.5) * (a1 - a0) / n
     out["rotation_motion"] = "continuous"
     e0, e1 = (float(v) for v in np.deg2rad(cfg.get("eta_angle_range", [0, 360])))
-    out["eta_angles"] = e0 + (np.arange(scan.N_eta) + 0.5) * (e1 - e0) / scan.N_eta
+    eta = e0 + (np.arange(scan.N_eta) + 0.5) * (e1 - e0) / scan.N_eta
+    # eta is right-handed about the beam now: an old pair that ran the other way gives the same directions
+    # cos(eta) d0 + sin(eta) d90 with eta negated
+    left = float(scan.eta_90_direction @ eta_90_of(BEAM_DIRECTION, scan.eta_0_direction)) < 0
+    out["eta_angles"] = -eta if left else eta
     out["eta_0_direction"] = [float(v) for v in scan.eta_0_direction]
-    out["eta_90_direction"] = [float(v) for v in scan.eta_90_direction]
     return out

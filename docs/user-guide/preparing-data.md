@@ -53,7 +53,7 @@ one value per segment.
 - **Corrections.** pyFAI corrects for the solid angle by default. Set `polarization_factor` for your beamline (about
   0.99 for a synchrotron with horizontal polarization). Do not correct for the Lorentz factor; the model includes it.
 - **η.** diffractom's η is pyFAI's azimuth χ: `cfg["eta_angles"] = np.deg2rad(res.azimuthal)`, and
-  `geometry_from_pyfai` gives `eta_0_direction` and `eta_90_direction` ({doc}`geometry`).
+  `geometry_from_pyfai` gives `eta_0_direction` ({doc}`geometry`). χ turns right-handed about the beam, as η does.
 
 ## 2. Sort the frames into the data array
 

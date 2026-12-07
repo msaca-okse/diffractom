@@ -6,15 +6,14 @@ from scipy.spatial.transform import Rotation
 
 CFG = {"Nx": 8, "Ny": 8, "translations": np.arange(9), "rotation_angles": np.deg2rad((np.arange(12) + 0.5) * 15),
        "rotation_motion": "continuous", "eta_angles": np.deg2rad((np.arange(12) + 0.5) * 30),
-       "eta_0_direction": [0, -1, 0], "eta_90_direction": [0, 0, -1], "wavelength": 0.35}
+       "eta_0_direction": [0, -1, 0], "wavelength": 0.35}
 F = Rotation.from_rotvec([0.4, -1.1, 0.7]).as_matrix()          # a frame in general position
 
 
 def _in_frame(cfg, F):
     """The same scan described in a frame whose axes are the columns of F (default frame -> user frame: F)."""
     return {**cfg, "beam_direction": F @ [1.0, 0, 0], "rotation_axis": F @ [0, 0, 1.0],
-            "eta_0_direction": F @ np.asarray(cfg["eta_0_direction"], float),
-            "eta_90_direction": F @ np.asarray(cfg["eta_90_direction"], float)}
+            "eta_0_direction": F @ np.asarray(cfg["eta_0_direction"], float)}
 
 
 def test_resolve_frame():
@@ -25,11 +24,10 @@ def test_resolve_frame():
     np.testing.assert_allclose(u.eta_0_direction, s.eta_0_direction, atol=1e-12)
     np.testing.assert_allclose(u.eta_90_direction, s.eta_90_direction, atol=1e-12)
     # cSAXS: beam along z, y up (the rotation axis), x the door axis
-    c = {**CFG, "beam_direction": [0, 0, 1], "rotation_axis": [0, 1, 0], "eta_0_direction": [1, 0, 0],
-         "eta_90_direction": [0, 1, 0]}
+    c = {**CFG, "beam_direction": [0, 0, 1], "rotation_axis": [0, 1, 0], "eta_0_direction": [1, 0, 0]}
     sc = resolve_cfg(c)
     np.testing.assert_allclose(sc.eta_0_direction, [0, 1, 0], atol=1e-12)    # the door axis = default y
-    np.testing.assert_allclose(sc.eta_90_direction, [0, 0, 1], atol=1e-12)   # up = the rotation axis = default z
+    np.testing.assert_allclose(sc.eta_90_direction, [0, 0, 1], atol=1e-12)   # beam x door = up = default z
 
 
 def test_frame_checks():
@@ -54,8 +52,7 @@ def test_geometry_from_pyfai_frame():
         wavelength = 0.35e-10
     a = geometry_from_pyfai(AI(), "up")
     b = geometry_from_pyfai(AI(), "up", frame=_in_frame(CFG, F))
-    for k in ("eta_0_direction", "eta_90_direction"):
-        np.testing.assert_allclose(b[k], F @ np.asarray(a[k]), atol=1e-11)
+    np.testing.assert_allclose(b["eta_0_direction"], F @ np.asarray(a["eta_0_direction"]), atol=1e-11)
 
 
 def _material():

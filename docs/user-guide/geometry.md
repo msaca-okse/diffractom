@@ -25,7 +25,7 @@ those axes:
 | x horizontal, y up, z along the beam (e.g. cSAXS); the sample turns about y | `[0, 0, 1]` | `[0, 1, 0]` |
 | sample axes (RD, TD, ND); at rotation angle 0, RD lies along the rotation axis and ND along the beam | `[0, 0, 1]` | `[1, 0, 0]` |
 
-The eta directions are then given in your axes, and so are orientations: those of the basis you give the operator,
+`eta_0_direction` is then given in your axes, and so are orientations: those of the basis you give the operator,
 and those it returns (`op.orientations`). Pole figures and orientation maps of the result refer to your axes. If a
 positive rotation angle turns the sample clockwise seen from the tip of your axis, point `rotation_axis` the other
 way (e.g. `[0, -1, 0]`).
@@ -39,7 +39,7 @@ way (e.g. `[0, -1, 0]`).
 | `rotation_angles` | Rotation angle at the center of every rotation bin (radians). |
 | `rotation_motion` | `"continuous"`: the sample turns during each exposure; `"step"`: it stands still. |
 | `eta_angles` | Azimuth η at the center of every azimuthal bin on the detector (radians, equally spaced). |
-| `eta_0_direction`, `eta_90_direction` | Where η = 0 and η = 90° point, seen from the sample at rotation angle 0: unit vectors perpendicular to the beam. |
+| `eta_0_direction` | Where η = 0 points, seen from the sample at rotation angle 0: a unit vector perpendicular to the beam. η turns right-handed about the beam: η = 90° points along `beam_direction` × `eta_0_direction`. If your η runs the other way, negate `eta_angles`. |
 | **Optional** | |
 | `beam_direction`, `rotation_axis` | Your axes (above). Default `[1, 0, 0]` and `[0, 0, 1]`. |
 | `wavelength` or `energy` | Å or keV. Default: the material's wavelength. |

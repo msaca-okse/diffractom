@@ -5,8 +5,7 @@ import numpy as np
 import pytest
 
 CFG = {"Nx": 12, "Ny": 12, "translations": np.arange(13), "rotation_angles": np.deg2rad((np.arange(24) + 0.5) * 7.5),
-       "rotation_motion": "continuous", "eta_angles": np.deg2rad((np.arange(24) + 0.5) * 15), "eta_0_direction": [0, -1, 0],
-       "eta_90_direction": [0, 0, -1], "energy": 12.398 / 0.35}
+       "rotation_motion": "continuous", "eta_angles": np.deg2rad((np.arange(24) + 0.5) * 15), "eta_0_direction": [0, -1, 0], "energy": 12.398 / 0.35}
 
 
 def _tv(x):

@@ -6,8 +6,7 @@ import numpy as np
 import pytest
 
 CFG = {"Nx": 8, "Ny": 8, "translations": np.arange(9), "rotation_angles": np.deg2rad((np.arange(12) + 0.5) * 15),
-       "rotation_motion": "continuous", "eta_angles": np.deg2rad((np.arange(12) + 0.5) * 30), "eta_0_direction": [0, -1, 0],
-       "eta_90_direction": [0, 0, -1]}
+       "rotation_motion": "continuous", "eta_angles": np.deg2rad((np.arange(12) + 0.5) * 30), "eta_0_direction": [0, -1, 0]}
 AL_CIF = """data_al
 _cell_length_a 4.05
 _cell_length_b 4.05

@@ -15,7 +15,7 @@ _AXES = {"up": (0.0, 1.0, 0.0), "down": (0.0, -1.0, 0.0)}
 
 
 def geometry_from_pyfai(ai, rotation_axis, frame=None):
-    """eta_0_direction, eta_90_direction and wavelength of data integrated with pyFAI, with eta = pyFAI's chi.
+    """eta_0_direction and wavelength of data integrated with pyFAI, with eta = pyFAI's chi.
 
     ai : a pyFAI AzimuthalIntegrator (or anything with a .wavelength in meters), or the path of a .poni file.
     rotation_axis : the direction about which a positive rotation angle turns the sample counterclockwise (right-hand
@@ -25,14 +25,15 @@ def geometry_from_pyfai(ai, rotation_axis, frame=None):
         directions are returned in that frame.
 
     pyFAI's chi is the angle atan2(y, x) in its laboratory frame. diffractom's z is the rotation axis and x the beam,
-    so chi = 0 and chi = 90 deg point along pyFAI's x and y expressed in diffractom's frame (rotation angle 0). Use
+    so chi = 0 points along pyFAI's x expressed in diffractom's frame (rotation angle 0); chi is right-handed about the
+    beam (chi = 90 deg along pyFAI's y = beam x x), as diffractom's eta is. Use
     the result with eta_angles = the chi bin centers of the integration in radians
     (np.deg2rad(integrate2d(...).azimuthal)) and rotation_angles in the sense of rotation_axis. It is only as right as the poni's detector orientation (how the
     frames are stored; pyFAI's ``orientation``) and the stated rotation_axis: if a fit is much worse than expected,
     try the other rotation_axis or negated rotation angles (several such conventions can describe bulk data equally
     well; a spatially resolved fit tells them apart).
 
-    Returns {"eta_0_direction": [...], "eta_90_direction": [...], "wavelength": Angstrom}, to merge into cfg.
+    Returns {"eta_0_direction": [...], "wavelength": Angstrom}, to merge into cfg.
     """
     if isinstance(ai, (str, bytes)) or hasattr(ai, "__fspath__"):
         import pyFAI
@@ -52,8 +53,8 @@ def geometry_from_pyfai(ai, rotation_axis, frame=None):
     from ..operators._cfg import frame_of
     F = None if frame is None else frame_of(frame)
     to_cfg = (lambda v: v) if F is None else (lambda v: F @ v)
+    # chi = 90 deg (pyFAI's y) is diffractom's beam x eta_0_direction: to_model is a proper rotation
     return {"eta_0_direction": clean(to_cfg(to_model @ [1.0, 0.0, 0.0])),
-            "eta_90_direction": clean(to_cfg(to_model @ [0.0, 1.0, 0.0])),
             "wavelength": float(ai.wavelength) * 1e10}
 
 

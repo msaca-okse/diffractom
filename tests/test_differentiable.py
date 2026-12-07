@@ -16,8 +16,7 @@ def _operator(ctx, queue, pf_mode="sparse", quadrature="auto", kernel="trapezoid
                                            wavelength_A=0.35, hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))
     cfg = {"Nx": 14, "Ny": 12, "translations": np.arange(17), "rotation_axis_position": (17 - 1) / 2 - 0.7,
            "rotation_angles": np.deg2rad((np.arange(16) + 0.5) * 22.5), "rotation_motion": "continuous",
-           "eta_angles": np.deg2rad((np.arange(24) + 0.5) * 15), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0],
-           "eta_90_direction": [0, 0, -1]}
+           "eta_angles": np.deg2rad((np.arange(24) + 0.5) * 15), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0]}
     np.random.seed(5)
     grid = OrientationSet.random_fundamental_zone(12, "cubic", np.deg2rad(6.0))
     return SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=1e-5, normalized=True, pf_mode=pf_mode,
@@ -142,8 +141,7 @@ def test_absorption_reference():
                                            wavelength_A=0.35, hkl_list=np.array([[1, 1, 1], [2, 0, 0]]))
     cfg = {"Nx": 8, "Ny": 7, "translations": np.arange(11), "rotation_axis_position": (11 - 1) / 2 - 0.4,
            "rotation_angles": np.deg2rad((np.arange(6) + 0.5) * 60), "rotation_motion": "continuous",
-           "eta_angles": np.deg2rad((np.arange(8) + 0.5) * 45), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0],
-           "eta_90_direction": [0, 0, -1]}
+           "eta_angles": np.deg2rad((np.arange(8) + 0.5) * 45), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0]}
     np.random.seed(5)
     grid = OrientationSet.random_fundamental_zone(4, "cubic", np.deg2rad(10.0))
     op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=0.2, normalized=True, pf_mode="dense",
@@ -181,8 +179,7 @@ def test_window_model_lattice_gradients():
     windows, sig = [(2.55, 2.90), (2.90, 3.30), (4.95, 5.26), (5.26, 5.60)], 0.04
     cfg = {"Nx": 8, "Ny": 7, "translations": np.arange(11), "rotation_axis_position": (11 - 1) / 2 - 0.4,
            "rotation_angles": np.deg2rad((np.arange(6) + 0.5) * 60), "rotation_motion": "continuous",
-           "eta_angles": np.deg2rad((np.arange(8) + 0.5) * 45), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0],
-           "eta_90_direction": [0, 0, -1]}
+           "eta_angles": np.deg2rad((np.arange(8) + 0.5) * 45), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0]}
     np.random.seed(5)
     grid = OrientationSet.random_fundamental_zone(4, "cubic", np.deg2rad(8.0))
     op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=0.2, normalized=True, pf_mode="dense",
@@ -246,8 +243,7 @@ def test_windowed_operator_gpu():
     windows, sig = [(2.55, 2.90), (2.90, 3.30), (4.95, 5.26), (5.26, 5.60)], 0.04
     cfg = {"Nx": 10, "Ny": 9, "translations": np.arange(13), "rotation_axis_position": (13 - 1) / 2 - 0.4,
            "rotation_angles": np.deg2rad((np.arange(8) + 0.5) * 45), "rotation_motion": "continuous",
-           "eta_angles": np.deg2rad((np.arange(12) + 0.5) * 30), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0],
-           "eta_90_direction": [0, 0, -1]}
+           "eta_angles": np.deg2rad((np.arange(12) + 0.5) * 30), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0]}
     np.random.seed(5)
     grid = OrientationSet.random_fundamental_zone(6, "cubic", np.deg2rad(6.0))
     kw = dict(cfg=cfg, grid=grid, max_gb=1e-5, pf_mode="sparse", projector="native", ctx=ctx, queue=queue)
@@ -282,8 +278,7 @@ def test_windowed_operator_unnormalized():
     fams = [ix for ix, _ in windows_to_rings(mat, windows, sig)]
     cfg = {"Nx": 10, "Ny": 9, "translations": np.arange(13), "rotation_axis_position": (13 - 1) / 2 - 0.4,
            "rotation_angles": np.deg2rad((np.arange(8) + 0.5) * 45), "rotation_motion": "continuous",
-           "eta_angles": np.deg2rad((np.arange(12) + 0.5) * 30), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0],
-           "eta_90_direction": [0, 0, -1]}
+           "eta_angles": np.deg2rad((np.arange(12) + 0.5) * 30), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0]}
     np.random.seed(5)
     grid = OrientationSet.random_fundamental_zone(6, "cubic", np.deg2rad(6.0))
     kw = dict(cfg=cfg, grid=grid, max_gb=1e-5, pf_mode="sparse", projector="native", ctx=ctx, queue=queue,
@@ -411,8 +406,7 @@ def test_rebuild_with_wide_kernels(local):
                                            wavelength_A=0.35, hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))
     cfg = {"Nx": 14, "Ny": 12, "translations": np.arange(17), "rotation_axis_position": 8 - 0.7,
            "rotation_angles": np.deg2rad((np.arange(16) + 0.5) * 22.5), "rotation_motion": "continuous",
-           "eta_angles": np.deg2rad((np.arange(24) + 0.5) * 15), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0],
-           "eta_90_direction": [0, 0, -1]}
+           "eta_angles": np.deg2rad((np.arange(24) + 0.5) * 15), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0]}
     mats = np.concatenate([Rotation.random(6, random_state=6).as_matrix(), np.eye(3)[None]])
     sig = np.r_[np.full(len(mats) - 1, np.deg2rad(6.0)), np.deg2rad(30.0)]          # the last one: a powder-like kernel
     grid = OrientationSet.from_matrices(mats, sig)

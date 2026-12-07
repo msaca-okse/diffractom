@@ -4,8 +4,7 @@ import numpy as np
 import pytest
 
 CFG = {"Nx": 10, "Ny": 10, "translations": np.arange(11), "rotation_angles": np.deg2rad((np.arange(18) + 0.5) * 10),
-       "rotation_motion": "continuous", "eta_angles": np.deg2rad((np.arange(24) + 0.5) * 15), "eta_0_direction": [0, -1, 0],
-       "eta_90_direction": [0, 0, -1], "energy": 12.398 / 0.35}
+       "rotation_motion": "continuous", "eta_angles": np.deg2rad((np.arange(24) + 0.5) * 15), "eta_0_direction": [0, -1, 0], "energy": 12.398 / 0.35}
 
 
 def _operator(ctx, q):

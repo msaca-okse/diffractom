@@ -62,7 +62,7 @@ print([d.name for p in cl.get_platforms() for d in p.get_devices()])
 cfg = {"Nx": 16, "Ny": 16, "translations": np.arange(17),
        "rotation_angles": np.deg2rad((np.arange(30) + 0.5) * 6), "rotation_motion": "continuous",
        "eta_angles": np.deg2rad((np.arange(36) + 0.5) * 10),
-       "eta_0_direction": [0, -1, 0], "eta_90_direction": [0, 0, -1]}
+       "eta_0_direction": [0, -1, 0]}
 mat = Material.from_lattice_parameters(
     a=4.05, crystal_system="cubic", wavelength_A=12.398 / 35.0,
     hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))

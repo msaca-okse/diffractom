@@ -11,7 +11,7 @@ OLD = {"Nx": 12, "Ny": 12, "My": 13, "N_Omega": 24, "angle_range": [0, 360], "co
        "detector_direction_origin": [0, -1, 0], "detector_direction_positive_90": [0, 0, -1]}
 NEW = {"Nx": 12, "Ny": 12, "translations": np.arange(13) * 0.01, "rotation_axis_position": 0.055,
        "rotation_angles": np.deg2rad((np.arange(24) + 0.5) * 15), "rotation_motion": "continuous",
-       "eta_angles": np.deg2rad((np.arange(36) + 0.5) * 10), "eta_0_direction": [0, -1, 0], "eta_90_direction": [0, 0, -1],
+       "eta_angles": np.deg2rad((np.arange(36) + 0.5) * 10), "eta_0_direction": [0, -1, 0],
        "energy": 12.398 / 0.35}
 
 
@@ -77,7 +77,7 @@ def test_cfg_errors():
            ({k: v for k, v in NEW.items() if k != "rotation_motion"}, "rotation_motion"),
            ({**NEW, "rotation_motion": "step", "rotation_bin_width": np.deg2rad(1.0)}, "continuous"),
            ({**NEW, "eta_0_direction": [1, 0, 0]}, "perpendicular to the beam"),
-           ({**NEW, "eta_90_direction": [0, -1, 0]}, "perpendicular"),
+           ({**NEW, "eta_90_direction": [0, 0, -1]}, "right-handed about beam_direction"),
            ({**NEW, "wavelength": 0.35}, "exactly one"),
            ({**NEW, "translations": [0, 1, 3]}, "equally spaced")]
     for cfg, msg in bad:
@@ -200,7 +200,9 @@ def test_geometry_from_pyfai_matches_chi():
         assert g["wavelength"] == pytest.approx(0.35)
         y_model = np.cross(z_model, [0.0, 0, 1])
         v = np.stack([z, x * y_model[0] + y * y_model[1], x * z_model[0] + y * z_model[1]], -1)   # model frame
-        eta = np.arctan2(v @ g["eta_90_direction"], v @ g["eta_0_direction"])
+        assert set(g) == {"eta_0_direction", "wavelength"}
+        eta_90 = np.cross([1.0, 0, 0], g["eta_0_direction"])     # eta is right-handed about the beam (+x)
+        eta = np.arctan2(v @ eta_90, v @ g["eta_0_direction"])
         assert np.allclose(np.angle(np.exp(1j * (eta - chi))), 0, atol=1e-9)
 
 
@@ -214,3 +216,47 @@ def test_rotation_angles_from_frames():
         rotation_angles_from_frames(np.arange(12) * 30.0, "start")
     with pytest.raises(ValueError, match="label"):
         rotation_angles_from_frames(om, "middle")
+
+
+def test_eta_right_handed_about_the_beam():
+    """eta = 90 deg lies along beam_direction x eta_0_direction; eta_90_direction is gone (a key or a keyword raises
+    and says what to do instead)."""
+    from diffractom.operators._cfg import merge_cfg, resolve_cfg
+    sc = resolve_cfg(NEW)
+    np.testing.assert_array_equal(sc.eta_90_direction, [0, 0, -1])
+    sc = resolve_cfg({**NEW, "eta_0_direction": [0, 0, 1]})
+    np.testing.assert_array_equal(sc.eta_90_direction, [0, -1, 0])
+    for bad in ({**NEW, "eta_90_direction": [0, 0, 1]}, {**OLD, "eta_90_direction": [0, 0, -1]}):
+        with pytest.raises(ValueError, match="negate eta_angles"):
+            resolve_cfg(bad)
+    with pytest.raises(ValueError, match="eta_90_direction was removed"):
+        merge_cfg(NEW, {"eta_90_direction": [0, 0, -1]}, "SinglePhaseForwardOperator")
+
+
+def test_upgrade_left_handed_old_pair():
+    """An old cfg whose eta ran the other way about the beam: upgrade_cfg negates eta_angles, and the eta
+    directions cos(eta) d0 + sin(eta) d90 stay the same."""
+    from diffractom import upgrade_cfg
+    from diffractom.operators._cfg import resolve_cfg
+    for d90 in ([0, 0, -1], [0, 0, 1]):
+        old = {**OLD, "detector_direction_positive_90": d90}
+        with pytest.warns(DeprecationWarning):
+            a = resolve_cfg(old)
+        b = resolve_cfg(upgrade_cfg(old))
+        u = lambda s: (np.cos(s.eta_angles)[:, None] * s.eta_0_direction
+                       + np.sin(s.eta_angles)[:, None] * s.eta_90_direction)
+        np.testing.assert_allclose(u(a), u(b), rtol=0, atol=1e-12)
+        assert np.all(np.sign(np.diff(b.eta_angles)) == (1 if d90 == [0, 0, -1] else -1))
+
+
+def test_left_handed_old_pair_same_operator():
+    """The same data model from an old cfg with a left-handed pair and from its upgrade (eta negated)."""
+    from diffractom import upgrade_cfg
+    ctx, queue = _context()
+    old = {**OLD, "detector_direction_positive_90": [0, 0, 1]}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        a = _operator(old, ctx, queue)
+    b = _operator(upgrade_cfg(old), ctx, queue)
+    x = np.random.default_rng(1).random(a.coeff_shape, dtype=np.float32)
+    np.testing.assert_allclose(b.direct(x), a.direct(x), rtol=2e-5, atol=1e-6 * np.abs(a.direct(x)).max())

@@ -16,7 +16,7 @@ def _operator(ctx, queue, pf_mode="dense", max_gb=0.5, projector="native", K=30,
     cfg = {"Nx": 20, "Ny": 20, "translations": np.arange(21), "rotation_axis_position": 10 - 0.5,
            "rotation_angles": np.deg2rad((np.arange(30) + 0.5) * 6), "rotation_motion": "continuous",
            "eta_angles": np.deg2rad((np.arange(36) + 0.5) * 10), "energy": 12.398 / 0.35,
-           "eta_0_direction": [0, -1, 0], "eta_90_direction": [0, 0, -1]}
+           "eta_0_direction": [0, -1, 0]}
     grid = OrientationSet.random_fundamental_zone(K, "cubic", np.deg2rad(sigma_deg), seed=5)
     return SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=max_gb, normalized=True, pf_mode=pf_mode,
                                       projector=projector, ctx=ctx, queue=queue)

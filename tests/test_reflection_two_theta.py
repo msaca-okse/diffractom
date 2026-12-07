@@ -13,8 +13,7 @@ def _context():
 
 CFG = {"Nx": 14, "Ny": 12, "translations": np.arange(17), "rotation_axis_position": (17 - 1) / 2 - 0.7,
        "rotation_angles": np.deg2rad((np.arange(16) + 0.5) * 22.5), "rotation_motion": "continuous",
-       "eta_angles": np.deg2rad((np.arange(36) + 0.5) * 10), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0],
-       "eta_90_direction": [0, 0, -1]}
+       "eta_angles": np.deg2rad((np.arange(36) + 0.5) * 10), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0]}
 HKL = np.array([[1, 0, 0], [0, 1, 0], [1, 1, 0], [1, -1, 0], [0, 0, 1], [1, 0, 1]])
 WINDOWS = [([0, 1], [1.0, 0.6]), ([2, 3], [0.5, 1.0]), ([4], [1.0])]
 

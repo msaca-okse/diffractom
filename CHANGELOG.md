@@ -4,13 +4,21 @@
 
 Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3.0.dev0 d4f7ffe) except where noted.
 
+### One eta key: eta is right-handed about the beam
+- `eta_90_direction` is gone: eta = 90 deg lies along `beam_direction` x `eta_0_direction` (eta is right-handed about
+  the beam, as the rotation angle is about `rotation_axis`, and as pyFAI's chi is). The key, or the keyword, raises
+  with this explanation; for data whose eta runs the other way, negate `eta_angles`. Every right-handed pair gives
+  the same results (bitwise). `geometry_from_pyfai` returns `eta_0_direction` and `wavelength`. The keys of
+  diffractom <= 0.3 (`detector_direction_positive_90`) still work as before; `upgrade_cfg` negates `eta_angles` for
+  a pair that ran the other way.
+
 ### Your own axes: cfg keys beam_direction and rotation_axis
 - New optional cfg keys `beam_direction` (default `[1, 0, 0]`) and `rotation_axis` (default `[0, 0, 1]`): the beam and
   the rotation axis in the user's axes (a beamline's, e.g. cSAXS: beam `[0, 0, 1]`, axis `[0, 1, 0]`; or the sample's
-  RD, TD, ND). `eta_0_direction` / `eta_90_direction`, the orientations of the basis and `op.orientations` (new: the
+  RD, TD, ND). `eta_0_direction`, the orientations of the basis and `op.orientations` (new: the
   basis orientations, refined ones included, as (K, 3, 3) matrices) are then in those axes; the operators convert at
   the boundary and work in the default axes inside (`Scan.frame`). Without the keys nothing changes (bitwise).
-  `geometry_from_pyfai(..., frame=cfg)` returns the eta directions in the cfg's axes. The differentiable tools
+  `geometry_from_pyfai(..., frame=cfg)` returns `eta_0_direction` in the cfg's axes. The differentiable tools
   (`set_pf_parameters`, `rotate_orientations`, `op.grid_rot_cpu`) stay in the default axes.
 - orix is a required dependency (was optional: `.[odf]`, `.[examples]`); `OrientationSet.uniform` needs it.
 
@@ -127,14 +135,14 @@ Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3
   (`"continuous"`: the sample turns during each exposure and the pole figures are integrated over the bin;
   `"step"`: it stands still, no integration over the rotation) and, for continuous scans with unequal bins,
   `rotation_bin_width`; `eta_angles` (degrees, the azimuthal bin centers, e.g. pyFAI's `integrate2d(...).azimuthal`);
-  `eta_0_direction` and `eta_90_direction` (where azimuth 0 and 90 degrees point); `wavelength` (Angstrom) or
+  `eta_0_direction` (where azimuth 0 points; see "One eta key" above); `wavelength` (Angstrom) or
   `energy` (keV).
 - Replaced, with a `DeprecationWarning` (same results, bitwise): `My`, `cor_offset` (translation steps),
   `N_Omega`, `angle_range`, `N_eta`, `eta_angle_range`, `detector_direction_origin`,
   `detector_direction_positive_90`. `k_direction_0` and `p_direction_0` are gone (values other than +z and +x
   raise: the projector never used them). `diffractom.upgrade_cfg(cfg)` converts an old cfg (e.g. one stored in a
   reconstruction file). A cfg with the new keys rejects unknown keys.
-- `diffractom.geometry_from_pyfai(poni, rotation_axis)`: `eta_0_direction`, `eta_90_direction` and `wavelength` for
+- `diffractom.geometry_from_pyfai(poni, rotation_axis)`: `eta_0_direction` and `wavelength` for
   data integrated with pyFAI (eta = chi), given the direction about which the rotation angles turn the sample
   ("up" or "down"). DanMAX (Al1050 and the rock scans, rotation angles as the fits found them): `"down"`.
 - `diffractom.rotation_angles_from_frames(omega, label, frames_per_bin)`: the bin centers of a continuous scan from

@@ -13,7 +13,7 @@
   const ANGLES_PY = { "0-180": `np.deg2rad(np.arange(${NOM}) + 0.5)`, "0-360": `np.deg2rad((np.arange(${NOM}) + 0.5) * 2)`,
                       "180-0": `np.deg2rad(180 - (np.arange(${NOM}) + 0.5))` };
   const AXIS0 = (MY - 1) / 2;   /* rotation_axis_position with the axis in the middle (translations = np.arange(My)) */
-  const DETS = {   /* eta_0_direction, eta_90_direction */
+  const DETS = {   /* eta_0_direction; d90 = beam x d0 (eta is right-handed about the beam) */
     a: { d0: [0, -1, 0], d90: [0, 0, -1] },
     b: { d0: [0, 1, 0], d90: [0, 0, 1] },
     c: { d0: [0, 0, 1], d90: [0, -1, 0] },
@@ -30,7 +30,7 @@
     const c3 = document.createElement("canvas"); c3.setAttribute("role", "img");
     c3.setAttribute("aria-label", "Three-dimensional view of the beam, the sample slice, the rotation axis and the detector"); el.append(c3);
     const note3 = document.createElement("p"); note3.className = "dt-panel-note";
-    note3.textContent = "The sample (grey box; grid: the measured slice) turns about the rotation axis and steps sideways between measurements; the beam and the detector stay fixed. Purple circle: one diffraction ring (its angle exaggerated). η runs around the ring from eta_0_direction (η = 0) towards eta_90_direction (η = 90°). Ringed square: the chosen voxel. Dashed line: the diffracted beam at the chosen η, solid when the chosen voxel is in the beam. Arrow v: the direction a lattice-plane normal of a crystal in the voxel must have to diffract there. Drag to turn the view.";
+    note3.textContent = "The sample (grey box; grid: the measured slice) turns about the rotation axis and steps sideways between measurements; the beam and the detector stay fixed. Purple circle: one diffraction ring (its angle exaggerated). η runs around the ring from eta_0_direction (η = 0), right-handed about the beam (η = 90° along beam × eta_0_direction). Ringed square: the chosen voxel. Dashed line: the diffracted beam at the chosen η, solid when the chosen voxel is in the beam. Arrow v: the direction a lattice-plane normal of a crystal in the voxel must have to diffract there. Drag to turn the view.";
     el.append(note3);
     let cS = null;
     if (!full) {
@@ -61,7 +61,7 @@
       V.slider(ctls, "azimuth η", 0, 355, 5, st.eta, (v) => v + "°", (v) => { st.eta = v; draw(); });
       V.select(ctls, "rotation range", Object.keys(RANGES).map((k) => [k, RANGE_LABELS[k]]), st.range, (v) => { st.range = v; iS.set(st.i); draw(); });
       V.slider(ctls, "rotation_axis_position", AXIS0 - 6, AXIS0 + 6, 0.5, AXIS0 - st.cor, (v) => v.toFixed(1), (v) => { st.cor = AXIS0 - v; draw(); });
-      V.select(ctls, "eta_0_direction, eta_90_direction", Object.keys(DETS).map((k) => [k, `${vstr(DETS[k].d0)}, ${vstr(DETS[k].d90)}`]), st.det, (v) => { st.det = v; draw(); });
+      V.select(ctls, "eta_0_direction", Object.keys(DETS).map((k) => [k, vstr(DETS[k].d0)]), st.det, (v) => { st.det = v; draw(); });
     }
 
     function view3(p, c) {
@@ -129,7 +129,7 @@
       /* the plane normal that diffracts there (lab frame): cos(theta) u - sin(theta) p0 */
       { const u = G.add(G.scale(cf.d0, Math.cos(st.eta * D2R)), cf.d90, Math.sin(st.eta * D2R)), vl = G.add(G.scale(u, Math.cos(TH_SHOW)), P0, -Math.sin(TH_SHOW));
         a3(src, G.add(src, vl, 15), C.fg, 1.8, 7); lab(G.add(src, vl, 19), "v", C.fg, "center", "italic 600 13px " + V.FONT); }
-      labBg(G.add(at(0, Rr * 1.32), [0, 0, -2.5]), "η = 0: eta_0_direction", C.c2); labBg(G.add(at(Math.PI / 2, Rr * 1.32), [0, 3, -1]), "η = 90°: eta_90_direction", C.c4);
+      labBg(G.add(at(0, Rr * 1.32), [0, 0, -2.5]), "η = 0: eta_0_direction", C.c2); labBg(G.add(at(Math.PI / 2, Rr * 1.32), [0, 3, -1]), "η = 90°: beam × eta_0_direction", C.c4);
       /* lab axes */
       const t0 = [-46, -36, -30], dA = 13; a3(t0, G.add(t0, P0, dA), C.accent, 1.8, 7); a3(t0, G.add(t0, [0, 1, 0], dA), C.muted, 1.8, 7); a3(t0, G.add(t0, K0, dA), C.muted, 1.8, 7);
       lab(G.add(t0, P0, dA + 3), "x lab (beam)", C.muted); lab(G.add(t0, [0, 1, 0], dA + 3), "y lab", C.muted, "center"); lab(G.add(t0, K0, dA + 3), "z lab", C.muted, "center");
@@ -162,7 +162,6 @@
     "rotation_angles": ${ANGLES_PY[st.range]},  # radians
     "rotation_motion": "continuous",
     "eta_0_direction": ${vstr(DETS[st.det].d0)},
-    "eta_90_direction": ${vstr(DETS[st.det].d90)},
     # ... and eta_angles
 }`;
       roText.innerHTML =
