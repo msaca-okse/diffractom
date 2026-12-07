@@ -1,9 +1,10 @@
 # Preparing your data
 
-diffractom does not read detector images. It fits one number per *segment*, one azimuthal bin of one ring, for
-every rotation bin and translation: an array `b` of shape `(N_Omega, My, N_eta, N_rings)`. This page makes `b`
-from the detector frames with pyFAI, together with two arrays the fit also needs: `weights`, which mark missing
-data, and `gain`, which converts the values to photon counts.
+The standard forward model (`SinglePhaseForwardOperator`) fits azimuthally integrated data: one number per
+*segment*, one azimuthal bin of one ring, for every rotation bin and translation, in an array `b` of shape
+`(N_Omega, My, N_eta, N_rings)`. This page computes `b` from the detector frames with pyFAI, together with two
+arrays the fit also needs: `weights`, which mark missing data, and `gain`, which converts the values to photon
+counts.
 
 :::{media}
 :light: pyfai_steps_light.webp

@@ -7,7 +7,7 @@ fit resolves orientations; its size K sets the memory and the time per iteration
 coefficients.
 
 A basis is an `OrientationSet`: rotation matrices, from the crystal axes to the sample axes ({doc}`geometry`), and
-kernel widths. There are three ways to make one.
+kernel widths. This page presents three ways of creating a basis.
 
 ## A uniform grid
 
@@ -39,6 +39,11 @@ If the grains were indexed (e.g. with ImageD11), use their orientations, with a 
 orientation spread inside a grain. This gives far fewer orientations and sharper maps, wherever the indexing found
 the grains. The crystal axes are those of ImageD11 (a* along x, b* in the xy-plane), so ImageD11's U matrices can
 be used as they are.
+
+The [Al1050 repository](https://github.com/msaca-okse/basis_adaptive_textom/tree/v2.1.0/adaptive_basis/indexing),
+released with diffractom 0.3.0, indexes a slice point by point with ImageD11 (notebooks 01 to 04) and saves the U
+matrices of the best orientations of every voxel as the basis. Its diffractom code uses the 0.3 API; the ImageD11
+steps are unchanged.
 
 ## A basis from the bulk ODF
 
