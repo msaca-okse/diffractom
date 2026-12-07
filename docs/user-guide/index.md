@@ -5,8 +5,9 @@
 A reconstruction script describes the scan, the data, the orientations and the fit, one page each
 ({doc}`../getting-started/first-reconstruction` puts them together):
 
-1. {doc}`geometry`: the scan, as a dictionary `cfg`.
-2. {doc}`preparing-data`: from detector frames to ring intensities, with weights for missing data.
+1. {doc}`geometry`: the scan and its axes, as a dictionary `cfg`.
+2. {doc}`preparing-data`: from detector frames to the data array with pyFAI, with weights for missing data and
+   the gain.
 3. {doc}`orientation-bases`: which orientations the fit may use.
 4. {doc}`data-terms`: a loss, optional regularizers and a solver.
 

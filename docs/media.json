@@ -31,16 +31,6 @@
    "sha256": "11ccbe93c9b1a8a6a5e77e5de703ec5d8046d33ce298228d1c141cf5f3370c8e",
    "about": "Al1050 orientation map with lattice cells of selected grains (README F1), light."
   },
-  "bases_dark.webp": {
-   "bytes": 282978,
-   "sha256": "0ba83e232a8c777084a4d460bbf4101f2732af70437f76b77c85394a1e6518b3",
-   "about": "The same, dark."
-  },
-  "bases_light.webp": {
-   "bytes": 307970,
-   "sha256": "3c63e68160ce20e045111ce069e4e6f617d5c6ae4fa2080909ecbab212b60f24",
-   "about": "Four orientation bases on the simulated 10 deg sample, light."
-  },
   "dataterm_dark.webp": {
    "bytes": 236002,
    "sha256": "f60e96f4578133f8b334ca44d2768e233721c5aab49b6f14c6ca45e6b1a50921",
@@ -151,16 +141,6 @@
    "sha256": "00d767e22d2c7b1977df536d7836feaa4c90fd4aa8ff591c243ffbc2b0f74017",
    "about": "Bulk ODF of Al1050 in the Rodrigues fundamental zone, 4 deg -> 0.5 deg levels, basis = support (README A4), light."
   },
-  "odf_levels_dark.webp": {
-   "bytes": 145278,
-   "sha256": "9cd7995e5c6e74ccea86381c51bc55c3940def6b387c0b477c5bcd074e49d7b3",
-   "about": "The same, dark."
-  },
-  "odf_levels_light.webp": {
-   "bytes": 175704,
-   "sha256": "008c1484fc3e028869b49180cef4e4091abc59f47823afe139d3a1eb1bc02677",
-   "about": "Coarse-to-fine bulk ODF of Al1050 in a slab of orientation space, light."
-  },
   "refine_dark.poster.webp": {
    "bytes": 56070,
    "sha256": "76290626751fad54bf81a6d039f250bf67ce5595a8778230edf631b864bb2394",
@@ -269,6 +249,26 @@
   "al1050_odfs_dark.webp": {
    "bytes": 88618,
    "sha256": "2c5bbbe0fe14f3cee9479c94c23425237cd778bd7684f0f1add95990278445ce",
+   "about": "The same, dark."
+  },
+  "pyfai_steps_light.webp": {
+   "bytes": 319246,
+   "sha256": "04351e86452dd15bbb77deb6cc3c8ea39b9d7e227199b05e252e00ade82bb7d3",
+   "about": "One Al1050 rotation bin (20 frames) through pyFAI: detector, eta x q, data eta x ring, gain (Preparing your data), light."
+  },
+  "pyfai_steps_dark.webp": {
+   "bytes": 263160,
+   "sha256": "7bd0799fdc3c1174458508badcecf07bea764db10184e13b97b564a5415f31b6",
+   "about": "The same, dark."
+  },
+  "bases3_light.webp": {
+   "bytes": 233412,
+   "sha256": "37b289b8c58fc2677861ba508b3651cb8bf0a6c2d0d49004dc36c3ee3bd30794",
+   "about": "Three orientation bases on the simulated 10 deg sample (no local basis), light."
+  },
+  "bases3_dark.webp": {
+   "bytes": 210552,
+   "sha256": "d5e5ac275d5bbae4c467bb131362bb81a934d0717019e1ce4ed77d7a3b172e9f",
    "about": "The same, dark."
   }
  }

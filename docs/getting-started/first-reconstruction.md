@@ -40,11 +40,12 @@ basic pages of the {doc}`../user-guide/index`:
 
 1. {doc}`../user-guide/geometry`: write `cfg` for your scan; `geometry_from_pyfai` and
    `rotation_angles_from_frames` give most of it.
-2. {doc}`../user-guide/preparing-data`: integrate the frames into ring intensities `(N_Omega, My, N_eta, N_rings)`,
-   with weight 0 for detector gaps, the counting gain, and every ring divided by its total.
+2. {doc}`../user-guide/preparing-data`: integrate the frames with pyFAI into the data `(N_Omega, My, N_eta, N_rings)`,
+   with weight 0 for detector gaps, the gain (data units per photon), and the rings scaled to a common total.
 3. {doc}`../user-guide/orientation-bases`: a uniform grid (`OrientationSet.uniform`) needs nothing else; indexing
    results or the bulk ODF (the orientation distribution of the whole slice) give fewer, sharper orientations.
-4. {doc}`../user-guide/data-terms`: `Poisson(b, gain=gain, weights=weights)`, SPDHG, and a TV weight.
+4. {doc}`../user-guide/data-terms`: a loss, optional regularizers and a solver, e.g.
+   `SPDHG(op, Poisson(b, gain=gain, weights=weights), TV(weight))`.
 
 The material: `Material.from_lattice_parameters(a=, b=, c=, alpha=, beta=, gamma=, crystal_system=, wavelength_A=,
 hkl_list=)` (b and c default to a, the angles to 90°) with one reflection family (hkl) per ring of the data, or

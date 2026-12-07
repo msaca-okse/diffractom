@@ -30,7 +30,7 @@
     const c3 = document.createElement("canvas"); c3.setAttribute("role", "img");
     c3.setAttribute("aria-label", "Three-dimensional view of the beam, the sample slice, the rotation axis and the detector"); el.append(c3);
     const note3 = document.createElement("p"); note3.className = "dt-panel-note";
-    note3.textContent = "The lab frame. The sample (grey box: the rod; grid: the measured slice; arrows x, y: the sample axes) turns about the rotation axis and steps sideways between measurements; the beam and the detector stay fixed. Purple circle: one diffraction ring, the cone of directions at the scattering angle 2θ of one family of lattice planes (2θ exaggerated here). η is the angle around the ring, from eta_0_direction (η = 0) towards eta_90_direction (η = 90°). Dashed line: where a voxel on the beam would diffract at the chosen η; purple line when the chosen voxel is on the beam. Arrow v: the plane normal that has to lie along this direction for the voxel to diffract there (it points along the diffracted direction minus the beam direction). Ringed square: the chosen voxel (sliders voxel x and voxel y: its sample coordinates, in voxels from the rotation axis). Drag to change the view.";
+    note3.textContent = "The sample (grey box; grid: the measured slice) turns about the rotation axis and steps sideways between measurements; the beam and the detector stay fixed. Purple circle: one diffraction ring (its angle exaggerated). η runs around the ring from eta_0_direction (η = 0) towards eta_90_direction (η = 90°). Ringed square: the chosen voxel. Dashed line: the diffracted beam at the chosen η, solid when the chosen voxel is in the beam. Arrow v: the direction a lattice-plane normal of a crystal in the voxel must have to diffract there. Drag to turn the view.";
     el.append(note3);
     let cS = null;
     if (!full) {
@@ -166,13 +166,12 @@
     # ... and eta_angles
 }`;
       roText.innerHTML =
-`<p>The chosen voxel, at sample coordinates (x, y) = (${st.x}, ${st.y}), is in the beam at translation
-t = p − (x sin ω + y cos ω) = ${t.toFixed(2)} (now ${st.j}: ${now}), with p = <code>rotation_axis_position</code>
-(here in translation steps, as <code>translations = np.arange(${MY})</code>).</p>
-<p>At this ω and η, the 111 ring probes the plane normal v = R(ω)ᵀ [cos θ (cos η d₀ + sin η d₉₀) − sin θ p₀]
-= (${v.map((c) => c.toFixed(3)).join(", ")}) in the sample frame, with d₀ = <code>eta_0_direction</code>,
-d₉₀ = <code>eta_90_direction</code>, p₀ = +x (the beam), R(ω) the rotation by ω about +z (right-handed) and
-θ = ${(th111 / D2R).toFixed(3)}° (aluminum 111 at 0.2479 Å; the 3D view exaggerates it).</p>`;
+`<p>The chosen voxel, at (x, y) = (${st.x}, ${st.y}) voxels from the rotation axis, is in the beam at translation
+index t = p − (x sin ω + y cos ω) = ${t.toFixed(2)}, with p = <code>rotation_axis_position</code> (now ${st.j}: ${now}).</p>
+<p>At this ω and η, the 111 ring measures crystals with a {111} plane normal along
+v = (${v.map((c) => c.toFixed(3)).join(", ")}) in the sample axes:
+v = R(ω)ᵀ [cos θ (cos η d₀ + sin η d₉₀) − sin θ b], with d₀ and d₉₀ the eta directions, b the beam direction,
+R(ω) the rotation by ω and θ = ${(th111 / D2R).toFixed(2)}° (half the scattering angle of aluminum 111 at 0.2479 Å).</p>`;
     }
     function draw() { draw3(); if (cS) drawS(); drawRO(); }
 

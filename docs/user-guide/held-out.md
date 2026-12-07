@@ -12,7 +12,7 @@ high counts.
 (choosing-tv)=
 ## Choosing the TV weight
 
-Write the weight as `weight = c * D / TV` ({ref}`tv-weight`), where D is the loss and TV the total variation of an
+Write the weight as `weight = c * D / TV` ({ref}`regularization-weight`), where D is the loss and TV the total variation of an
 unregularized fit; c is then the share of the loss that the regularizer adds at that fit. Fit with several values of c on the
 same split and keep the lowest held-out deviance. On the example data that was c = 0.03, in all five placements
 of the held-out blocks.

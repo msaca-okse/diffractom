@@ -26,7 +26,7 @@ conda env create -f environment.yml
 conda activate diffractom
 ```
 
-Install the package in editable mode, with the packages the example notebook needs (h5py, matplotlib, orix,
+Install the package in editable mode, with the packages the example notebooks need (h5py, matplotlib,
 notebook):
 
 ```bash
@@ -85,4 +85,11 @@ misfit = np.linalg.norm(op.direct(fit) - b) / np.linalg.norm(b)
 print(f"relative misfit after 100 epochs: {misfit:.3f}")
 ```
 
-The test suite (`pytest tests`, about 160 tests, a few minutes) needs a GPU as well.
+The test suite (`pytest tests`, about 260 tests, a few minutes) needs a GPU as well.
+
+## Scripts written for diffractom 0.3
+
+Angles were in degrees: wrap them in `np.deg2rad`. Parameters named `*_deg` lost the suffix (an old name raises an
+error that names the new one). The old cfg keys (`N_Omega`, `angle_range` in degrees, ...), the flat data shape and
+the solver classes (`SPDHGPoisson`, `FISTAHuber`, ...) still work, with a warning; `diffractom.upgrade_cfg(cfg)`
+converts an old `cfg`. The CHANGELOG lists every change.

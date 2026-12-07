@@ -1,77 +1,88 @@
 # Geometry and the scan
 
+The sample turns about a rotation axis and is moved sideways through a narrow beam. At every rotation angle ω and
+translation, the detector records the diffraction rings. A dictionary, `cfg`, describes this scan. In the figure,
+choose a rotation bin, a translation and a voxel, and change the scan settings; the `cfg` printed below the figure
+follows.
+
 ```{raw} html
 <div class="dt-widget" data-widget="scan-explorer" data-mode="full"></div>
 ```
 
-The frame is fixed: the beam runs along +x and the sample turns about +z (a positive rotation angle turns it
-counterclockwise seen from +z). The scan is described by a plain dictionary, `cfg`. Move the voxel and change the
-rotation range, `rotation_axis_position` or the azimuth directions: the printed `cfg` and the two formulas below it
-follow. The operators evaluate the same formulas.
+## Axes
+
+By default the beam runs along +x and the sample turns about +z. A positive rotation angle turns the sample
+counterclockwise, seen from +z (right-hand rule). y = z × x completes the right-handed frame. The axes turn with
+the sample and coincide with the laboratory axes at rotation angle 0. All directions in `cfg` and all orientations
+(rotation matrices from the crystal axes to these axes) refer to them.
+
+If your beamline or your sample has its own axes, give the beam and the rotation axis in them, and diffractom uses
+those axes:
+
+| Your axes | `beam_direction` | `rotation_axis` |
+|---|---|---|
+| diffractom's default | `[1, 0, 0]` | `[0, 0, 1]` |
+| x horizontal, y up, z along the beam (e.g. cSAXS); the sample turns about y | `[0, 0, 1]` | `[0, 1, 0]` |
+| sample axes (RD, TD, ND); at rotation angle 0, RD lies along the rotation axis and ND along the beam | `[0, 0, 1]` | `[1, 0, 0]` |
+
+The eta directions are then given in your axes, and so are orientations: those of the basis you give the operator,
+and those it returns (`op.orientations`). Pole figures and orientation maps of the result refer to your axes. If a
+positive rotation angle turns the sample clockwise seen from the tip of your axis, point `rotation_axis` the other
+way (e.g. `[0, -1, 0]`).
 
 ## The `cfg` dictionary
 
-| Key | Type | Description |
-|---|---|---|
-| `Nx`, `Ny` | int | Reconstruction grid in voxels; usually `Nx = Ny = My` (one voxel per translation step). |
-| `translations` | (My,) array | Positions of the translation scan, equally spaced, in any length unit (`My` = their number). |
-| `rotation_angles` | (N_Omega,) array | Rotation angle of every data bin (its center), radians, any spacing. Decreasing angles describe the opposite rotation sense. |
-| `rotation_motion` | str | `"continuous"`: the sample turns during the exposure of a bin; `"step"`: it stands still. |
-| `eta_angles` | (N_eta,) array | Azimuth of every azimuthal bin (its center), radians, equally spaced (pyFAI: `np.deg2rad(integrate2d(...).azimuthal)`). |
-| `eta_0_direction`, `eta_90_direction` | [3] | Where azimuth 0 and π/2 point (perpendicular to the beam), in the sample frame at rotation angle 0. |
-| `wavelength` or `energy` | float, optional | Å or keV (at most one); default: the material's wavelength (`wavelength_A` of the `Material`). |
-| `rotation_axis_position` | float, optional | Where the beam crosses the rotation axis, in the unit of `translations`; default: the middle of the translations. |
-| `voxel_size` | float, optional | Voxel edge in the unit of `translations`; default: one translation step. |
-| `rotation_bin_width` | float or (N_Omega,), optional | Continuous scans: the rotation each bin covers, radians; default: the spacing of the angles. |
+| Key | Description |
+|---|---|
+| `Nx`, `Ny` | Size of the reconstructed image, in voxels. Usually both equal the number of translations. |
+| `translations` | Positions of the translation scan, equally spaced, in any length unit. |
+| `rotation_angles` | Rotation angle at the center of every rotation bin (radians). |
+| `rotation_motion` | `"continuous"`: the sample turns during each exposure; `"step"`: it stands still. |
+| `eta_angles` | Azimuth η at the center of every azimuthal bin on the detector (radians, equally spaced). |
+| `eta_0_direction`, `eta_90_direction` | Where η = 0 and η = 90° point, seen from the sample at rotation angle 0: unit vectors perpendicular to the beam. |
+| **Optional** | |
+| `beam_direction`, `rotation_axis` | Your axes (above). Default `[1, 0, 0]` and `[0, 0, 1]`. |
+| `wavelength` or `energy` | Å or keV. Default: the material's wavelength. |
+| `rotation_axis_position` | Where the beam crosses the rotation axis, in the unit of `translations`. Default: the middle of the translations. |
+| `voxel_size` | Voxel edge, in the unit of `translations`. Default: one translation step. |
+| `rotation_bin_width` | Continuous scans: the rotation of each bin (radians). Default: the spacing of `rotation_angles`. |
 
-Every angle in diffractom is in radians, except the lattice angles of a unit cell (degrees, as in CIF files): use
-`np.deg2rad` on angles recorded in degrees. A cfg with angles above 4π raises an error (they look like degrees).
+All angles are in radians (`np.deg2rad`), except the angles of a unit cell, which are in degrees as in CIF files.
 
-For data integrated with pyFAI, `diffractom.geometry_from_pyfai(poni, rotation_axis)` gives `eta_0_direction`,
-`eta_90_direction` and `wavelength` (with η = pyFAI's χ), and `diffractom.rotation_angles_from_frames` gives
-`rotation_angles` from the angles recorded with the frames ({doc}`preparing-data`).
+For data integrated with pyFAI ({doc}`preparing-data`), one call gives the eta directions and the wavelength:
 
-Every key can also be passed to the operator as a keyword argument of the same name, which overrides the
-dictionary: `SinglePhaseForwardOperator(cfg, mat, grid, Nx=64)`. An unknown key raises an error.
+```python
+# "up": the rotation axis points up in the laboratory: a positive
+# rotation angle turns the sample counterclockwise seen from above
+# ("down": clockwise)
+cfg.update(diffractom.geometry_from_pyfai("detector.poni", "up",
+                                          frame=cfg))
+```
 
-The operator option `normalized` (default `"auto"`) follows the material: without atoms (from lattice
-parameters) every ring is predicted up to a scale, so the data are divided by their ring totals
-({doc}`preparing-data`); with atoms (from a CIF file) the operator predicts every ring's intensity from structure
-factors ({doc}`structure-factors`; `normalized=True` normalizes the rings anyway). The other options can stay at
-their defaults ({doc}`memory`).
+`frame=cfg` returns the directions in the axes of `cfg` (the default axes if it has no `beam_direction` and
+`rotation_axis`).
 
-## From the scan to the image
+## Translations and the image
 
-diffractom assumes that a larger translation (the order of `translations`) moves the sample towards +y in the lab
-frame. If your translation motor runs the other way, the map comes out turned by 180° about the rotation axis.
+diffractom assumes that the sample moves towards +y as the translation index of the data grows (y = rotation_axis ×
+beam_direction). If your stage moves it the other way, reverse both the data and the positions:
+`b = b[:, ::-1]` and `translations = translations[::-1]`.
 
-- k numbers the orientations of the basis; `x[k]` is the coefficient image of orientation k, an array of rows
-  `iy` and columns `ix`. The voxel `x[k, iy, ix]` sits at the sample coordinates x = −(ix − (Nx − 1)/2),
-  y = iy − (Ny − 1)/2 (in voxels from the rotation axis). So `plt.imshow(x[k])` shows the slice seen from +z,
-  turned by 180° (x points left, y down); `plt.imshow(x[k, ::-1, ::-1])` shows it with x to the right and y up.
-- A *segment* is one azimuthal bin η of one ring.
-- θ is half the scattering angle of a ring and v the plane normal, in the sample frame, that the detector measures
-  at (ω, η). A crystal diffracts there when one of its plane normals lies along v.
+The reconstruction `x` has shape `(K, Ny, Nx)`. `x[k]` is the image of orientation k: a slice perpendicular to the
+rotation axis, centered on it. The row index grows along y, the column index along −x (x: the beam direction at
+rotation angle 0). To show the slice seen from the tip of the rotation axis, with x to the right and y up:
 
-## Arrays
+```python
+plt.imshow(x[k, ::-1, ::-1])
+```
+
+## Shapes
 
 | Array | Shape |
 |---|---|
-| Coefficients `x` | `(K, Ny, Nx)` = `op.coeff_shape`: `x[k]` is the image of orientation k (rows y, columns x) |
-| Data `b` | `(N_Omega, My, N_eta, N_rings)` = `op.data_shape` |
-| Weights, gain and background of a loss | one per ring `(N_rings,)`, one per segment `(N_eta, N_rings)`, one per (translation, segment) `(My, N_eta, N_rings)` or one per data point |
+| Data `b` | `(N_Omega, My, N_eta, N_rings)` = `op.data_shape`: rotation bins, translations, azimuthal bins, rings |
+| Coefficients `x` | `(K, Ny, Nx)` = `op.coeff_shape`: orientations of the basis, image rows, image columns |
+| `weights`, `gain`, `background` of a loss | `(N_rings,)`, `(N_eta, N_rings)`, `(My, N_eta, N_rings)` or the shape of `b` |
 | Support mask | `(Ny, Nx)`, boolean |
 
 The operators and solvers take and return NumPy arrays (float32).
-
-## Crystal frame
-
-Orientation matrices U map the crystal Cartesian frame to the sample frame, with the crystal frame of ImageD11
-(a* along x, b* in the xy-plane), so U from ImageD11 indexing can be used directly.
-
-## Scripts written for diffractom 0.3
-
-Angles were in degrees: wrap them in `np.deg2rad`; parameters named `*_deg` lost the suffix (an old name raises an
-error that names the new one). The old cfg keys (`N_Omega`, `angle_range` in degrees, ...), the flat data shape and
-the solver classes (`SPDHGPoisson`, `FISTAHuber`, ...) still work, with a warning; `diffractom.upgrade_cfg(cfg)`
-converts an old `cfg` (CHANGELOG: the full list).

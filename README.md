@@ -125,7 +125,7 @@ conda activate diffractom
 ```
 
 Install the package in editable mode, with the packages the example notebooks
-need (h5py, matplotlib, orix, notebook):
+need (h5py, matplotlib, notebook):
 
 ```bash
 pip install -e ".[examples]"
