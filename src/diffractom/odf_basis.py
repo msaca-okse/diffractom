@@ -24,7 +24,7 @@ from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
 from .crystallography import point_groups
-from .operators._cfg import single_pixel_cfg
+from .operators._cfg import single_pixel_cfg, with_material_wavelength
 from .operators.single_phase_forward_operator import SinglePhaseForwardOperator
 from .optimization.fista_huber import FISTAHuber
 from .optimization.streaming import estimate_L_power_streamed
@@ -188,7 +188,7 @@ def bulk_operator(cfg, material, orientations, sigma, max_gb=4.0, sparse_batch_m
     mats = Rotation.from_quat(o).as_matrix() if o.shape[-1] == 4 else o
     grid = OrientationSet(mats, check_radians(sigma, "sigma"))
     # one pixel on one detector bin: no centre-of-rotation offset (the sum over translations removes it)
-    return SinglePhaseForwardOperator(cfg=single_pixel_cfg(cfg), material=material,
+    return SinglePhaseForwardOperator(cfg=single_pixel_cfg(with_material_wavelength(cfg, material)), material=material,
                                       grid=grid,
                                       max_gb=max_gb, sparse_batch_max=sparse_batch_max, **kwargs)
 
