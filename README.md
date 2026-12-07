@@ -21,7 +21,7 @@ rocks of several minerals. It runs on one GPU (OpenCL); the coefficients can be 
 number of orientations and voxels is not limited by GPU memory.
 
 <p align="center">
-  <img alt="Animation: a small aluminum rod turns and steps across a pencil beam; the detector shows the measured diffraction pattern of each rotation angle and beam position" src="https://github.com/msaca-okse/diffractom/releases/download/docs-media/acquisition.webp" width="860">
+  <img alt="Animation: a small aluminum rod turns and steps across a pencil beam; the detector shows the measured diffraction pattern of each rotation angle and beam position" src="https://github.com/msaca-okse/diffractom-media/releases/download/docs-media/acquisition.webp" width="860">
 </p>
 
 <p align="center">
@@ -49,8 +49,8 @@ Each detector image is integrated over azimuthal bins η of every diffraction ri
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://github.com/msaca-okse/diffractom/releases/download/docs-media/unroll_dark.webp">
-    <img alt="Animation: a detector image unrolls into azimuth and scattering angle, and each ring window becomes one band of intensities along the azimuth" src="https://github.com/msaca-okse/diffractom/releases/download/docs-media/unroll_light.webp" width="860">
+    <source media="(prefers-color-scheme: dark)" srcset="https://github.com/msaca-okse/diffractom-media/releases/download/docs-media/unroll_dark.webp">
+    <img alt="Animation: a detector image unrolls into azimuth and scattering angle, and each ring window becomes one band of intensities along the azimuth" src="https://github.com/msaca-okse/diffractom-media/releases/download/docs-media/unroll_light.webp" width="860">
   </picture>
 </p>
 
@@ -64,8 +64,8 @@ basis per voxel work as well.
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://github.com/msaca-okse/diffractom/releases/download/docs-media/odf_basis_dark.webp">
-    <img alt="Animation: the bulk orientation distribution in the Rodrigues fundamental zone, from a uniform grid to the few regions where the sample's orientations lie" src="https://github.com/msaca-okse/diffractom/releases/download/docs-media/odf_basis_light.webp" width="860">
+    <source media="(prefers-color-scheme: dark)" srcset="https://github.com/msaca-okse/diffractom-media/releases/download/docs-media/odf_basis_dark.webp">
+    <img alt="Animation: the bulk orientation distribution in the Rodrigues fundamental zone, from a uniform grid to the few regions where the sample's orientations lie" src="https://github.com/msaca-okse/diffractom-media/releases/download/docs-media/odf_basis_light.webp" width="860">
   </picture>
 </p>
 
@@ -77,15 +77,15 @@ the beam at every translation. A solver then fits non-negative coefficients to t
 with the Poisson loss.
 
 <p align="center">
-  <img alt="Animation of 100 SPDHG epochs: the rod with the orientation map of the measured slice, the map in 2D, and the predicted against the measured data of one ring at one beam position" src="https://github.com/msaca-okse/diffractom/releases/download/docs-media/fitting_odfs.webp" width="860">
+  <img alt="Animation of 100 SPDHG epochs: the rod with the orientation map of the measured slice, the map in 2D, and the predicted against the measured data of one ring at one beam position" src="https://github.com/msaca-okse/diffractom-media/releases/download/docs-media/fitting_odfs.webp" width="860">
 </p>
 
 ## Example: deformed aluminum
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://github.com/msaca-okse/diffractom/releases/download/docs-media/al1050_odfs_dark.webp">
-    <img alt="Al1050 deformed 15 %: orientation map of the reconstructed slice with the lattice orientations of selected grains" src="https://github.com/msaca-okse/diffractom/releases/download/docs-media/al1050_odfs_light.webp" width="760">
+    <source media="(prefers-color-scheme: dark)" srcset="https://github.com/msaca-okse/diffractom-media/releases/download/docs-media/al1050_odfs_dark.webp">
+    <img alt="Al1050 deformed 15 %: orientation map of the reconstructed slice with the lattice orientations of selected grains" src="https://github.com/msaca-okse/diffractom-media/releases/download/docs-media/al1050_odfs_light.webp" width="760">
   </picture>
 </p>
 

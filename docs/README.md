@@ -50,7 +50,9 @@ What will be here.
 ## Hosting
 
 `.github/workflows/docs.yml` builds the pages at every push to `main` and publishes them on GitHub Pages
-(https://msaca-okse.github.io/diffractom/). It downloads the media from the release `docs-media` and checks them against `media.json`; a new or
-changed medium needs its file uploaded to that release (`gh release upload docs-media FILE --clobber`) and its
-sha256 in `media.json`. The API index (`api/index.rst`) and the tutorial notebooks (`tutorials/examples/`, copied
+(https://msaca-okse.github.io/diffractom/). It downloads the media from the release `docs-media` of the repository
+[diffractom-media](https://github.com/msaca-okse/diffractom-media) (a separate repository, so that Zenodo does not
+archive the media with each diffractom release) and checks them against `media.json`; a new or changed medium needs
+its file uploaded to that release (`gh release upload docs-media FILE --clobber -R msaca-okse/diffractom-media`)
+and its sha256 in `media.json`. The API index (`api/index.rst`) and the tutorial notebooks (`tutorials/examples/`, copied
 from `examples/`) are generated at every build (`_ext/docs_sources.py`); they are not in git.
