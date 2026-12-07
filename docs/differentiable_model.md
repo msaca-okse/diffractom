@@ -180,19 +180,28 @@ Setup:
 
 ### Real data: Al1050 (held-out rotation angles)
 
-- Setup: indexed basis (K 48 017); L2 on 80 % of the angles (every fifth block of 5 held out); the edge-band
-  background as a fixed offset; widths kept at or above 0.2°.
-- 6 outer steps as above (Gauss-Newton blocks, then 50 FISTA iterations each); L40S.
-- Per step: the gradient pass takes 3-4 s, the step with its line search (PF rebuilds) 8-14 s, and FISTA 120 s.
+The pipeline of the {doc}`Al1050 tutorial </tutorials/examples/al1050_odf_basis/al1050_odf_basis>`:
 
-| | train relative residual | held-out relative residual |
-|---|---|---|
-| baseline, 200 FISTA iterations | 0.3953 | 0.4359 |
-| control, 500 FISTA iterations | 0.3755 | 0.4180 |
-| refined, 6 steps (500 iterations in total) | **0.3535** | **0.4082** |
+- Setup: 250 rotation bins of 1.44°, every fifth block of 5 held out; Poisson deviance with the counting gain.
+  Basis: the orientations of the 1° level of the bulk ODF above 3 % of its maximum (K 11 032), kernels of 0.6°; 30
+  SPDHG epochs.
+- Then `OrientationRefiner(op, loss).run(x)` with its defaults: Gauss-Newton steps on the rotation and width of
+  every kernel, each followed by 5 SPDHG epochs, until the fitted deviance falls by less than 0.5 % in two steps in
+  a row (10 steps). Control: the same epochs with the kernels fixed. V100, about 20 s per step.
 
-- The refined basis predicts the angles the fit did not see 2.3 % better than plain FISTA (5.9 % on the fitted ones).
-- The widths settle at a median of 0.28°, the optimum an earlier width sweep on this sample found (0.25-0.3°).
+| | held-out deviance per data point (photons) |
+|---|---|
+| start, 30 SPDHG epochs | 97.00 |
+| control, 50 epochs more | 94.74 |
+| refined, 10 steps | **72.46** |
+
+- The refined basis predicts the rotation bins the fit did not see 23.5 % better than the control.
+- The widths settle at a median of 0.51° (weighted by the coefficients), from 0.6°.
+- One knob at a time on the same data (separate runs, held-out deviance after 10 steps): starting width 0.4-1.0°,
+  basis threshold 0.3-3 %, 3-10 SPDHG epochs between the steps and a rotation limit of 0.1-0.4° per step all end
+  between 72.7 and 75.7, from starts of 90.8-105.4; the controls end between 87.3 and 100.6. These choices change
+  the run time and memory, not the result: the 3 % basis is the fastest (322 s for 10 steps on a V100, against
+  1314 s at 1 %). A basis from the 2° level of the ODF has to move further and is still at 76.1 after 20 steps.
 
 ### Geometry recovery (simulated 1° sample)
 
@@ -212,9 +221,9 @@ Setup:
 
 ### Geometry on Al1050
 
-- Setup as the Al1050 refinement above (indexed basis, sigma 0.4°, held-out angles); 3 steps of [L-BFGS on the eta
-  offset, axis tilt, the 14 Bragg angles and the center of rotation (15 evaluations, coefficients fixed), 50 FISTA
-  iterations]; L40S, about 3 min per lattice-free geometry step.
+- Setup: indexed basis (K 48 017), sigma 0.4°, least squares on 80 % of the angles (every fifth block of 5 held
+  out); 3 steps of [L-BFGS on the eta offset, axis tilt, the 14 Bragg angles and the center of rotation (15
+  evaluations, coefficients fixed), 50 FISTA iterations]; L40S, about 3 min per lattice-free geometry step.
 - The data ask for almost nothing: eta -0.004°, tilt +0.001° / -0.001°, Bragg angles within 0.0005°, center of
   rotation -0.07 bins. The calibrated geometry is right; there is nothing to gain here.
 - (Held out 0.4322 vs 0.4288 for a control of 350 uninterrupted iterations: the refined run restarted FISTA's
