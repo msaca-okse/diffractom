@@ -46,6 +46,7 @@ from .single_phase_forward_operator import SinglePhaseForwardOperator
 
 TY = 8          # detector lines per tile of the PF products (local_kernels.cl)
 LS_PF = 256     # work-group size of the forward PF product (a work-item per segment)
+COOP_MAX_PATCHES = 64   # "auto": the cooperative adjoint for tiles of at most this many patches (>= 4 work-items per patch)
 LS_PA = 256     # work-group size of the adjoint PF product (a work-item per patch; V100: 8.8 ms vs 20.5 with 64)
 LS_RADON = 32   # strip projection: work-items per angle (bins of one patch)
 RADON_AB = 4    # strip projection: angles per work-group, in parallel
@@ -271,8 +272,14 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
         if key not in _LOCAL_KERNELS:        # one build per context and options and process (arguments are set at every call)
             src = Path(__file__).with_name("local_kernels.cl").read_text()
             prg = cl.Program(self.ctx, src).build(options=options)
-            _LOCAL_KERNELS[key] = (prg, prg.local_radon_forward, prg.local_radon_backward, prg.local_pf_forward, prg.local_pf_adjoint)
-        self._lprg, self._k_rf, self._k_rb, self._k_pff, self._k_pfa = _LOCAL_KERNELS[key]
+            _LOCAL_KERNELS[key] = (prg, prg.local_radon_forward, prg.local_radon_backward, prg.local_pf_forward, prg.local_pf_adjoint,
+                                   prg.local_pf_adjoint_coop)
+        self._lprg, self._k_rf, self._k_rb, self._k_pff, self._k_pfa, self._k_pfa_coop = _LOCAL_KERNELS[key]
+        import os as _os
+        # adjoint PF kernel: "auto" (cooperative where a tile has few patches, i.e. small orientation batches), "coop",
+        # "chunked" (the earlier kernel: a work-item per patch)
+        self._pfa_mode = _os.environ.get("DIFFRACTOM_PF_ADJOINT", "auto")
+        self._pfa_coop = self._pfa_mode != "chunked"
         CP = int(self.N_seg)
         if 4 * TY * self.K_batch_max > self.queue.device.local_mem_size - 1024:
             raise ValueError(f"orientation batches of {self.K_batch_max} need {4 * TY * self.K_batch_max} bytes of local "
@@ -337,6 +344,7 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
                 n=nb, n_strip=n_strip, box=dev(box), coff=dev(P["coff"][p0:p1].astype(np.int64)),
                 W=dev(Wp.astype(np.int32)), soff=dev(soff.astype(np.int32)), off=dev(off.astype(np.int32)),
                 pk=dev((P["pk"][p0:p1] - b["k_start"]).astype(np.int32)), tile_ptr=dev(tile_ptr),
+                max_tile=int(np.diff(tile_ptr).max()) if len(tile_ptr) > 1 else 0,
                 tile_patch=dev(tile_patch if n_ent else np.zeros(1, np.int32)), blk=dev(blk), n_blk=len(blk)))
             max_strip = max(max_strip, n_strip)
         self._strip_bins = strip_bins
@@ -385,6 +393,12 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
     def _pf_adjoint(self, lb, sb, Kb, data, subset=None, compact=0):
         R = int(self.N_Omega)
         om, Rs = self._angles(subset)
+        if self._pfa_coop and (self._pfa_mode == "coop" or lb["max_tile"] <= COOP_MAX_PATCHES):
+            self._k_pfa_coop(self.queue, (LS_PA * Rs * self._n_tiles,), (LS_PA,), data.data, *self._pf_args(lb),
+                             sb["row_ptr_a"].data, sb["col_j"].data, sb["val_a"].data, self._strips.data, np.int32(R),
+                             np.int32(self.My), np.int32(self.N_seg), np.int32(Kb), np.int32(self._n_tiles), self._alpha,
+                             cl.LocalMemory(4 * TY * LS_PA), om.data, np.int32(compact), np.int32(int(data.shape[0]) < R))
+            return
         self._k_pfa(self.queue, (LS_PA * Rs * self._n_tiles,), (LS_PA,), data.data, *self._pf_args(lb),
                     sb["row_ptr_a"].data, sb["col_j"].data, sb["val_a"].data, self._strips.data, np.int32(R),
                     np.int32(self.My), np.int32(self.N_seg), np.int32(Kb), np.int32(self._n_tiles), np.int32(self._jc),

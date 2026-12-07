@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Faster adjoint of the local operator
+- The adjoint PF product of `LocalSinglePhaseForwardOperator` shares each orientation patch's row among several
+  work-items when a tile holds at most 64 patches (orientation batches up to 64): 3-7x faster adjoint at small
+  batches (NWA 7034 Oligoclase aggregate, A100: 22.7 s -> 3.2 s at max_gb 0.4; 12.2 -> 5.9 s at max_gb 2); larger
+  batches keep the earlier kernel. Same adjoint up to the order of the additions (~3e-7 relative).
+  `DIFFRACTOM_PF_ADJOINT=chunked` (earlier kernel) / `coop` force one.
+
 ### Deterministic reflection order
 - `Material.compute_reflections` orders families with the same 2θ (to 1e-9) by hkl. Before, families with the same
   d-spacing that are not symmetry-equivalent (hkl / khl in Laue classes 6/m, 4/m, -3, e.g. chlorapatite) were ordered

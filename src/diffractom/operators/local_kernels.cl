@@ -317,3 +317,82 @@ __kernel void local_pf_adjoint(
         }
     }
 }
+
+// The adjoint PF product with several work-items per patch row (2026-12-07): local_pf_adjoint gives each patch of a
+// tile one work-item, so with small orientation batches (few patches per tile) most of the 256-wide group idles while
+// each active item walks a row of thousands of entries, in JC chunks with a round trip of its strip per chunk. Here G
+// work-items (a power of two, G * NP = ls with NP >= the patches of the tile, capped at ls) share a row: lane l takes
+// entries row_start + l, + G, ... (coalesced), reads the data line directly (cached), and the G partial sums are added
+// in local memory. One pass over the segments, one write of the strip. Same sums up to the order of the additions.
+__kernel void local_pf_adjoint_coop(
+    __global const float *data,
+    __global const int *tile_ptr,
+    __global const int *tile_patch,
+    __global const int *pk,
+    __global const int *W,
+    __global const int *soff,
+    __global const int *off,
+    __global const int *row_ptr,
+    __global const ushort *col_j,
+    __global const float *val,
+    __global float *strips,
+    const int R, const int My, const int CP, const int Kb, const int n_tiles, const float alpha,
+    __local float *red,                  // ls * TY
+    __global const int *omegas, const int compact,
+    const int cdata
+){
+    const int lid = get_local_id(0), ls = get_local_size(0);
+    const int rs = get_group_id(0) / n_tiles, tile = get_group_id(0) - rs * n_tiles;
+    const int r = omegas[rs];
+    const int gid = r * n_tiles + tile;
+    const int rr = compact ? rs : r;
+    const int y0 = tile * TY, ny = min(TY, My - y0);
+    const int i0 = tile_ptr[gid], i1 = tile_ptr[gid + 1];
+    const int np = i1 - i0;
+    if (np <= 0) return;
+    int NP = 1;
+    while (NP < np && NP < ls) NP <<= 1;            // patches per round
+    const int G = ls / NP;                          // work-items per patch
+    const int slot = lid / G, lane = lid - slot * G;
+    __global const float *dl = data + ((size_t)(cdata ? rs : r) * My + y0) * CP;
+    const int rounds = (np + NP - 1) / NP;
+    for (int rd = 0; rd < rounds; ++rd) {
+        const int i = i0 + rd * NP + slot;
+        float acc[TY];
+        #pragma unroll
+        for (int t = 0; t < TY; ++t) acc[t] = 0.0f;
+        int tlo = 0, thi = 0, p = -1;
+        if (i < i1) {
+            p = tile_patch[i];
+            const int o = off[(size_t)p * R + r], Wp = W[p];
+            tlo = max(0, o - y0); thi = min(ny, o + Wp - y0);
+            const int row = rr * Kb + pk[p];
+            const int e1 = row_ptr[row + 1];
+            for (int e = row_ptr[row] + lane; e < e1; e += G) {
+                const int seg = (int)col_j[e];
+                const float v = val[e];
+                #pragma unroll
+                for (int t = 0; t < TY; ++t)
+                    if (t >= tlo && t < thi) acc[t] += v * dl[(size_t)t * CP + seg];
+            }
+        }
+        #pragma unroll
+        for (int t = 0; t < TY; ++t) red[lid * TY + t] = acc[t];
+        barrier(CLK_LOCAL_MEM_FENCE);
+        for (int s = G >> 1; s > 0; s >>= 1) {
+            if (lane < s) {
+                #pragma unroll
+                for (int t = 0; t < TY; ++t) red[lid * TY + t] += red[(lid + s) * TY + t];
+            }
+            barrier(CLK_LOCAL_MEM_FENCE);
+        }
+        if (lane == 0 && p >= 0) {
+            const int o = off[(size_t)p * R + r], Wp = W[p];
+            __global float *st = strips + soff[p] + (size_t)r * Wp + (y0 - o);
+            #pragma unroll
+            for (int t = 0; t < TY; ++t)
+                if (t >= tlo && t < thi) st[t] = alpha * red[lid * TY + t];
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+}
