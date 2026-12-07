@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Deterministic reflection order
+- `Material.compute_reflections` orders families with the same 2θ (to 1e-9) by hkl. Before, families with the same
+  d-spacing that are not symmetry-equivalent (hkl / khl in Laue classes 6/m, 4/m, -3, e.g. chlorapatite) were ordered
+  by last-bit float noise, which differs between CPUs: reflection indices stored on one machine (window or ring lists)
+  named other reflections on another. Positions of such tied families can change once; all other positions are
+  unchanged. New `Material.reflection_index(hkl)` finds a family by any member: store hkl, not positions.
+
 ## 0.4.0: production cleanup
 
 Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3.0.dev0 d4f7ffe) except where noted.
