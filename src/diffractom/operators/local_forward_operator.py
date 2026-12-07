@@ -271,8 +271,11 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
         if key not in _LOCAL_KERNELS:        # one build per context and options and process (arguments are set at every call)
             src = Path(__file__).with_name("local_kernels.cl").read_text()
             prg = cl.Program(self.ctx, src).build(options=options)
-            _LOCAL_KERNELS[key] = (prg, prg.local_radon_forward, prg.local_radon_backward, prg.local_pf_forward, prg.local_pf_adjoint)
-        self._lprg, self._k_rf, self._k_rb, self._k_pff, self._k_pfa = _LOCAL_KERNELS[key]
+            _LOCAL_KERNELS[key] = (prg, prg.local_radon_forward, prg.local_radon_backward, prg.local_pf_forward, prg.local_pf_adjoint,
+                                   prg.local_pf_adjoint_coop)
+        self._lprg, self._k_rf, self._k_rb, self._k_pff, self._k_pfa, self._k_pfa_coop = _LOCAL_KERNELS[key]
+        import os as _os
+        self._pfa_coop = _os.environ.get("DIFFRACTOM_PF_ADJOINT", "coop") == "coop"     # "chunked": the earlier kernel
         CP = int(self.N_seg)
         if 4 * TY * self.K_batch_max > self.queue.device.local_mem_size - 1024:
             raise ValueError(f"orientation batches of {self.K_batch_max} need {4 * TY * self.K_batch_max} bytes of local "
@@ -385,6 +388,12 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
     def _pf_adjoint(self, lb, sb, Kb, data, subset=None, compact=0):
         R = int(self.N_Omega)
         om, Rs = self._angles(subset)
+        if self._pfa_coop:
+            self._k_pfa_coop(self.queue, (LS_PA * Rs * self._n_tiles,), (LS_PA,), data.data, *self._pf_args(lb),
+                             sb["row_ptr_a"].data, sb["col_j"].data, sb["val_a"].data, self._strips.data, np.int32(R),
+                             np.int32(self.My), np.int32(self.N_seg), np.int32(Kb), np.int32(self._n_tiles), self._alpha,
+                             cl.LocalMemory(4 * TY * LS_PA), om.data, np.int32(compact), np.int32(int(data.shape[0]) < R))
+            return
         self._k_pfa(self.queue, (LS_PA * Rs * self._n_tiles,), (LS_PA,), data.data, *self._pf_args(lb),
                     sb["row_ptr_a"].data, sb["col_j"].data, sb["val_a"].data, self._strips.data, np.int32(R),
                     np.int32(self.My), np.int32(self.N_seg), np.int32(Kb), np.int32(self._n_tiles), np.int32(self._jc),
