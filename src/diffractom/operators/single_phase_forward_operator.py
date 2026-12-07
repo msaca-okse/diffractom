@@ -108,7 +108,9 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         cfg : dict
             The scan (keys and units: docs, configuration; diffractom.operators._cfg): Nx, Ny, translations
             (rotation_axis_position, voxel_size), rotation_angles, rotation_motion (rotation_bin_width),
-            eta_angles, eta_0_direction, eta_90_direction, wavelength or energy. The keys of diffractom <= 0.3
+            eta_angles, eta_0_direction, eta_90_direction, wavelength or energy (default: the material's);
+            optional beam_direction and rotation_axis: the frame of the eta directions and of the orientations
+            (grid in, ``orientations`` out; default: beam +x, rotation axis +z). The keys of diffractom <= 0.3
             (My, N_Omega, angle_range, cor_offset, detector_direction_origin, ...) still work, with a
             DeprecationWarning, and give the same results. Without voxel_size the image is Nx translation steps
             wide (one step per voxel for Nx >= Ny); a smaller voxel_size gives a finer grid on the same scan (the
@@ -311,7 +313,9 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         # voxel edge in translation steps (None: the image is Nx detector bins wide, as before 0.4)
         self.voxel_size = scan.voxel_size
         self.image_width = scan.image_width
-        # the fixed frame (beam +x, rotation axis +z); the axis can be tilted by differentiable.update.set_geometry
+        # internally the default frame (beam +x, rotation axis +z; the axis can be tilted by
+        # differentiable.update.set_geometry); frame: the cfg's frame (beam_direction, rotation_axis), or None
+        self.frame = scan.frame
         self.beam_direction = np.array(BEAM_DIRECTION)
         self.rotation_axis = np.array(ROTATION_AXIS)
         self.eta_0_direction, self.eta_90_direction = scan.eta_0_direction, scan.eta_90_direction
@@ -592,6 +596,13 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
 
         if getattr(self, "verbose", False):
             print("OpenCL GPU memory freed.")
+
+    @property
+    def orientations(self):
+        """(K, 3, 3) orientation matrices (crystal to sample) of the basis, in the frame of the cfg: the grid's, or as
+        refined (differentiable.OrientationRefiner). Internally (grid_rot_cpu) they are in the default frame."""
+        rot = np.asarray(self.grid_rot_cpu, np.float64).reshape(-1, 3, 3)
+        return rot.copy() if self.frame is None else np.matmul(self.frame, rot)
 
     @property
     def coeff_shape(self):

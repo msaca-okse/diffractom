@@ -1,8 +1,10 @@
 """Experiment configuration (cfg) shared by the operators: its keys, their checks, and the names of diffractom <= 0.3.
 
-The frame is fixed: the beam runs along +x and the sample turns about +z (a positive rotation angle turns it
-counterclockwise seen from +z); the translation index runs along the image's y (docs: conventions). The cfg describes
-the scan in that frame and can be written before any data are loaded:
+The frame: by default the beam runs along +x and the sample turns about +z (a positive rotation angle turns it
+counterclockwise seen from +z); the translation index runs along the image's y (docs: geometry). beam_direction and
+rotation_axis describe another frame (a beamline's axes, or the sample's RD/TD/ND at rotation angle 0): the eta
+directions and every orientation given to or returned by the operators are then in that frame. Internally the
+operators keep the default frame (Scan.frame converts). The cfg can be written before any data are loaded:
 
     Nx, Ny                  reconstruction grid (voxels)
     translations            (My,) positions of the translation scan, equally spaced, any length unit
@@ -15,7 +17,10 @@ the scan in that frame and can be written before any data are loaded:
     eta_angles              (N_eta,) azimuth of every azimuthal bin (its center), radians, equally spaced
     eta_0_direction         direction of azimuth 0 (perpendicular to the beam; sample frame at rotation angle 0)
     eta_90_direction        direction of azimuth pi / 2
-    wavelength or energy    X-ray wavelength (Angstrom) or energy (keV; wavelength = 12.398 / energy)
+    wavelength or energy    X-ray wavelength (Angstrom) or energy (keV; wavelength = 12.398 / energy); default: the
+                            material's
+    beam_direction          optional, default [1, 0, 0]: the beam, in the frame of the cfg and the orientations
+    rotation_axis           optional, default [0, 0, 1]: the rotation axis (perpendicular to the beam), same frame
 
 Optional: N_Omega_subdivisions, N_eta_subdivisions (quadrature nodes per bin with quadrature="midpoint").
 
@@ -43,7 +48,7 @@ CFG_KEYS = frozenset({
     "Nx", "Ny", "translations", "rotation_axis_position", "voxel_size",
     "rotation_angles", "rotation_motion", "rotation_bin_width",
     "eta_angles", "eta_0_direction", "eta_90_direction", "wavelength", "energy",
-    "N_Omega_subdivisions", "N_eta_subdivisions",
+    "N_Omega_subdivisions", "N_eta_subdivisions", "beam_direction", "rotation_axis",
 })
 # the keys of diffractom <= 0.3 and what replaced them
 OLD_KEYS = {
@@ -62,7 +67,8 @@ OLD_KEYS = {
 ALL_KEYS = CFG_KEYS | frozenset(OLD_KEYS)
 # keys of the new form only (a cfg with old keys must not mix them in)
 _NEW_ONLY = frozenset({"translations", "rotation_axis_position", "rotation_angles", "rotation_motion",
-                       "rotation_bin_width", "eta_angles", "eta_0_direction", "eta_90_direction", "wavelength"})
+                       "rotation_bin_width", "eta_angles", "eta_0_direction", "eta_90_direction", "wavelength",
+                       "beam_direction", "rotation_axis"})
 MOTIONS = ("continuous", "step")
 BEAM_DIRECTION = (1.0, 0.0, 0.0)
 ROTATION_AXIS = (0.0, 0.0, 1.0)
@@ -114,6 +120,9 @@ class Scan:
     # the wavelength as diffractom <= 0.3 computed it for the Bragg angles (12.398 / energy without float(): a float32
     # energy gave a float32 wavelength there)
     wavelength_two_theta: float | None = None
+    # the cfg's frame: columns = its beam direction, rotation_axis x beam, rotation axis (the default frame's x, y, z
+    # in the cfg's frame); None: the default frame. Directions: d_cfg = frame @ d; orientations: U_cfg = frame @ U.
+    frame: np.ndarray | None = None
 
     @property
     def N_Omega(self):
@@ -147,15 +156,34 @@ def wavelength_of(cfg):
     return float(cfg["wavelength"]) if has_w else HC_KEV_A / float(cfg["energy"])
 
 
-def _direction(v, name):
+def _unit(v, name):
     d = np.asarray(v, dtype=np.float64).reshape(-1)
     if d.shape != (3,) or not np.all(np.isfinite(d)):
         raise ValueError(f"{name} must be a 3-vector")
     if abs(np.linalg.norm(d) - 1.0) > 1e-6:
         raise ValueError(f"{name} must be a unit vector, not {list(d)}")
-    if abs(d[0]) > 1e-6:
-        raise ValueError(f"{name} must be perpendicular to the beam (+x): its x component must be 0, not {d[0]:g}")
     return d
+
+
+def _direction(v, name, beam=BEAM_DIRECTION):
+    d = _unit(v, name)
+    if abs(d @ np.asarray(beam, np.float64)) > 1e-6:
+        raise ValueError(f"{name} must be perpendicular to the beam ({list(np.asarray(beam, float))}): {list(d)}")
+    return d
+
+
+def frame_of(cfg):
+    """The frame of a cfg (Scan.frame): None for the default frame (no beam_direction and rotation_axis, or the
+    default ones), else the rotation whose columns are the beam, rotation_axis x beam and the rotation axis, in the
+    cfg's frame."""
+    if cfg.get("beam_direction") is None and cfg.get("rotation_axis") is None:
+        return None
+    beam = _unit(cfg.get("beam_direction", BEAM_DIRECTION), "beam_direction")
+    axis = _unit(cfg.get("rotation_axis", ROTATION_AXIS), "rotation_axis")
+    if abs(beam @ axis) > 1e-6:
+        raise ValueError(f"rotation_axis {list(axis)} must be perpendicular to beam_direction {list(beam)}")
+    F = np.column_stack([beam, np.cross(axis, beam), axis])
+    return None if np.array_equal(F, np.eye(3)) else F
 
 
 def _uniform_range(c, w):
@@ -280,14 +308,18 @@ def _resolve_new(cfg):
     eta_angle_range = np.array([e[0] - d_eta / 2, e[-1] + d_eta / 2])
     eta_delta = (eta_angle_range[1] - eta_angle_range[0]) / len(e)
     eta_angles = np.linspace(eta_angle_range[0], eta_angle_range[1], len(e), endpoint=False) + eta_delta / 2
-    d0 = _direction(cfg["eta_0_direction"], "eta_0_direction")
-    d90 = _direction(cfg["eta_90_direction"], "eta_90_direction")
+    frame = frame_of(cfg)
+    beam = BEAM_DIRECTION if frame is None else frame[:, 0]
+    d0 = _direction(cfg["eta_0_direction"], "eta_0_direction", beam)
+    d90 = _direction(cfg["eta_90_direction"], "eta_90_direction", beam)
     if abs(d0 @ d90) > 1e-6:
         raise ValueError("eta_0_direction and eta_90_direction must be perpendicular")
+    if frame is not None:                   # into the default frame of the operators
+        d0, d90 = frame.T @ d0, frame.T @ d90
     return Scan(Nx=int(cfg["Nx"]), Ny=int(cfg["Ny"]), My=My, voxel_size=voxel_size, cor_offset=float(cor_offset),
                 rotation_motion=motion, angles=angles, rotation_widths=widths, angle_range=angle_range,
                 eta_angles=eta_angles, eta_angle_range=eta_angle_range, eta_0_direction=d0, eta_90_direction=d90,
-                wavelength=wavelength_of(cfg))
+                wavelength=wavelength_of(cfg), frame=frame)
 
 
 def resolve_cfg(cfg, warn=True) -> Scan:

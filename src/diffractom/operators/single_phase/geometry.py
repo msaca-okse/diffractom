@@ -154,6 +154,9 @@ class GeometryMixin:
         """
 
         mats, sigmas = self.grid.matrices, self.grid.sigmas
+        frame = getattr(self, "frame", None)
+        if frame is not None:               # from the cfg's frame into the default frame of the operator
+            mats = np.matmul(frame.T, np.asarray(mats, np.float64))
         self.K = len(mats)
         self.grid_inv_cpu = np.ascontiguousarray(mats.transpose(0, 2, 1).reshape(self.K, 9), dtype=np.float32)
         self.grid_inv_gpu = clarray.to_device(self.queue, self.grid_inv_cpu)

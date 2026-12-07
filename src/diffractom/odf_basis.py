@@ -123,7 +123,7 @@ def nearest_misorientation(q_query, q_set, sym: Rotation):
 def uniform_fundamental_zone(spacing, symmetry, method="cubochoric", seed=0):
     """Near-uniform orientations of the fundamental zone at a spacing (radians), as quaternions (N, 4).
     method "cubochoric" (orix.sampling.get_sample_fundamental; its `resolution` = the spacing in degrees) or
-    "random" (uniform random rotations, mapped into the zone, thinned to 0.7 spacing: no orix needed)."""
+    "random" (uniform random rotations, mapped into the zone, thinned to 0.7 spacing)."""
     check_radians(spacing, "spacing")
     sym = symmetry_rotations(symmetry)
     if method == "cubochoric":

@@ -95,7 +95,8 @@ def test_cfg_errors():
 def test_cfg_keys_as_overrides():
     """Every cfg key can be given as a keyword argument of the operator instead, by the same name."""
     from diffractom.operators._cfg import CFG_KEYS, merge_cfg, resolve_cfg
-    full = {**NEW, "voxel_size": 0.005, "N_Omega_subdivisions": 1, "N_eta_subdivisions": 1}
+    full = {**NEW, "voxel_size": 0.005, "N_Omega_subdivisions": 1, "N_eta_subdivisions": 1,
+            "beam_direction": [1, 0, 0], "rotation_axis": [0, 0, 1]}
     assert set(full) | {"wavelength", "rotation_bin_width"} == set(CFG_KEYS)
     for key in full:
         rest = {k: v for k, v in full.items() if k != key}

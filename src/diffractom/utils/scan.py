@@ -1,7 +1,8 @@
 """Helpers that fill the cfg from what an experiment records: the pyFAI geometry and the frames' rotation angles.
 
-diffractom's frame is fixed: the beam runs along +x, the sample turns about +z (a positive rotation angle turns it
-counterclockwise seen from +z), and the translation index runs along the image's y (docs: conventions).
+diffractom's default frame: the beam runs along +x, the sample turns about +z (a positive rotation angle turns it
+counterclockwise seen from +z), and the translation index runs along the image's y (docs: geometry). The cfg keys
+beam_direction and rotation_axis choose another frame.
 """
 from __future__ import annotations
 
@@ -13,13 +14,15 @@ LABELS = ("start", "center", "end")
 _AXES = {"up": (0.0, 1.0, 0.0), "down": (0.0, -1.0, 0.0)}
 
 
-def geometry_from_pyfai(ai, rotation_axis):
+def geometry_from_pyfai(ai, rotation_axis, frame=None):
     """eta_0_direction, eta_90_direction and wavelength of data integrated with pyFAI, with eta = pyFAI's chi.
 
     ai : a pyFAI AzimuthalIntegrator (or anything with a .wavelength in meters), or the path of a .poni file.
     rotation_axis : the direction about which a positive rotation angle turns the sample counterclockwise (right-hand
         rule), in pyFAI's laboratory frame: "up" or "down" for a vertical axis, or a 3-vector (x, y, z) of that
         frame (x horizontal, y vertical up, z along the beam). No default: state it (see below).
+    frame : None (diffractom's default frame) or a cfg (or dict) with beam_direction and rotation_axis: the eta
+        directions are returned in that frame.
 
     pyFAI's chi is the angle atan2(y, x) in its laboratory frame. diffractom's z is the rotation axis and x the beam,
     so chi = 0 and chi = 90 deg point along pyFAI's x and y expressed in diffractom's frame (rotation angle 0). Use
@@ -46,8 +49,11 @@ def geometry_from_pyfai(ai, rotation_axis):
     y = np.cross(z, beam)                                # diffractom's frame in pyFAI's coordinates
     to_model = np.stack([beam, y, z])                    # rows: diffractom's x, y, z
     clean = lambda v: [float(a) + 0.0 for a in np.round(v, 12)]
-    return {"eta_0_direction": clean(to_model @ [1.0, 0.0, 0.0]),
-            "eta_90_direction": clean(to_model @ [0.0, 1.0, 0.0]),
+    from ..operators._cfg import frame_of
+    F = None if frame is None else frame_of(frame)
+    to_cfg = (lambda v: v) if F is None else (lambda v: F @ v)
+    return {"eta_0_direction": clean(to_cfg(to_model @ [1.0, 0.0, 0.0])),
+            "eta_90_direction": clean(to_cfg(to_model @ [0.0, 1.0, 0.0])),
             "wavelength": float(ai.wavelength) * 1e10}
 
 
