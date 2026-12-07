@@ -39,7 +39,7 @@ import pyopencl.array as clarray
 from ..utils.arrays import as_host, check_device
 from ..utils.orientations import OrientationSet
 from ..utils.support import fov_support_mask
-from ._cfg import cfg_overrides, merge_cfg, resolve_cfg
+from ._cfg import cfg_overrides, merge_cfg, resolve_cfg, with_material_wavelength
 from .local_support import LocalSupport, build_patches
 from .pf_generate import CAND_BYTES, NNZ_BYTES
 from .single_phase_forward_operator import SinglePhaseForwardOperator
@@ -137,7 +137,8 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
             raise ValueError("LocalSinglePhaseForwardOperator needs a sparse PF mode ('auto', 'sparse', 'generated')")
         kwargs.setdefault("sparse_max_fill", 1.0)            # never the dense path
         kwargs.setdefault("sparse_max_fill_partial", 1.0)
-        scan = resolve_cfg(merge_cfg(cfg, cfg_overrides(kwargs), type(self).__name__), warn=False)
+        scan = resolve_cfg(with_material_wavelength(merge_cfg(cfg, cfg_overrides(kwargs), type(self).__name__), material),
+                           warn=False)
         Nx, Ny, My = scan.Nx, scan.Ny, scan.My
 
         mats, sigmas = _grid_arrays(grid)

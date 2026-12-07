@@ -139,3 +139,23 @@ def test_renamed_degree_functions_name_the_new_one():
         odf_basis.nearest_misorientation_deg
     with pytest.raises(AttributeError, match="chord_to_angle"):
         odf_basis.chord_to_deg
+
+
+def test_wavelength_from_material_in_bulk_and_local_operators():
+    """The cfg without wavelength also works where a cfg is resolved before the operator: the bulk operator of
+    odf_basis (reconstruct_odf) and the local-basis operator."""
+    from diffractom import OrientationSet
+    from diffractom.experimental import LocalSinglePhaseForwardOperator, LocalSupport
+    from diffractom.odf_basis import bulk_operator
+    ctx, queue = _context()
+    mat = _lattice_material(0.35)
+    grid = OrientationSet.random_fundamental_zone(4, "cubic", np.deg2rad(6.0), seed=1)
+    bop = bulk_operator(CFG, mat, grid.matrices, np.deg2rad(6.0), ctx=ctx, queue=queue)
+    ref = bulk_operator({**CFG, "wavelength": 0.35}, mat, grid.matrices, np.deg2rad(6.0), ctx=ctx, queue=queue)
+    x = np.random.default_rng(0).random(bop.coeff_shape).astype(np.float32)
+    assert np.array_equal(bop.direct(x), ref.direct(x))
+    K = len(grid)
+    k, iy, ix = np.meshgrid(np.arange(K), np.arange(8), np.arange(8), indexing="ij")
+    sup = LocalSupport(k.ravel(), iy.ravel(), ix.ravel(), K, (8, 8))
+    lop = LocalSinglePhaseForwardOperator(CFG, mat, grid, support=sup, ctx=ctx, queue=queue)
+    assert lop.wavelength == 0.35
