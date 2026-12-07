@@ -34,6 +34,7 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial.transform import Rotation
 
+from .utils.angles import check_radians, renamed_degree_keywords
 from .utils.arrays import check_device
 
 __all__ = ["poisson_score_inputs", "scramble_eta", "score_candidates", "Candidates", "select_candidates", "refine_candidates",
@@ -271,13 +272,14 @@ def _close(qa, Qb, cos_half):
     return np.abs(np.einsum("ac,bgc->abg", qa, Qb)).max(axis=2) > cos_half
 
 
-def select_candidates(real, null, rotations, pixels, tile_shape, symmetry, ratio=2.0, sep_deg=8.0, link_deg=5.0, max_per_tile=3,
-                      min_tiles=2):
+@renamed_degree_keywords(sep_deg="sep", link_deg="link")
+def select_candidates(real, null, rotations, pixels, tile_shape, symmetry, ratio=2.0, sep=np.deg2rad(8.0),
+                      link=np.deg2rad(5.0), max_per_tile=3, min_tiles=2):
     """Candidates from the per-pixel top lists of ``score_candidates``.
 
     A peak of a tile counts if its fitted z (row set 0) is at least ``ratio`` x the best z of the null in that tile and
     its z on the other row set (held-out angles) reaches the null's best there; a tile keeps at most ``max_per_tile`` peaks,
-    ``sep_deg`` apart. Peaks of neighbouring tiles (8-neighbourhood) within ``link_deg`` form one candidate, with the
+    ``sep`` apart (radians). Peaks of neighbouring tiles (8-neighbourhood) within ``link`` (radians) form one candidate, with the
     orientation of its strongest peak; candidates spanning fewer than ``min_tiles`` tiles are dropped.
 
     A strict selection (ratio 2, min_tiles 2) keeps the false candidates few. Because added orientations cost little in the
@@ -298,10 +300,10 @@ def select_candidates(real, null, rotations, pixels, tile_shape, symmetry, ratio
     uniq, inv = np.unique(idx[ok], return_inverse=True)
     q = Rotation.from_matrix(np.asarray(rotations, np.float64)[uniq]).as_quat()
     Q = _equivalents(q, _proper_rotations(symmetry))
-    cos_sep, cos_link = np.cos(np.deg2rad(sep_deg) / 2), np.cos(np.deg2rad(link_deg) / 2)
+    cos_sep, cos_link = np.cos(check_radians(sep, "sep") / 2), np.cos(check_radians(link, "link") / 2)
     uidx = np.full(idx.shape, -1, np.int64)
     uidx[ok] = inv
-    # peaks of every tile: greedy in rank order, sep_deg apart
+    # peaks of every tile: greedy in rank order, sep apart
     per_tile = {}
     for t in np.nonzero(ok.any(axis=1))[0]:
         rk = np.nonzero(ok[t])[0]
@@ -314,7 +316,7 @@ def select_candidates(real, null, rotations, pixels, tile_shape, symmetry, ratio
                 if len(got) >= max_per_tile:
                     break
         per_tile[int(pixels[t])] = (u[got], z0[t, rk[got]], len(per_tile))
-    # peaks of neighbouring tiles within link_deg are linked
+    # peaks of neighbouring tiles within link are linked
     off = np.cumsum([0] + [len(v[0]) for v in per_tile.values()])
     start = {p: off[v[2]] for p, v in per_tile.items()}
     ei, ej = [], []
@@ -363,13 +365,13 @@ def _tile_voxels(tile, tile_shape, tile_size, shape):
     return iy[ok], ix[ok]
 
 
-DEFAULT_LEVELS = ((1.25, 6.0, 1.0), (0.4, 1.6, 0.4))
+DEFAULT_LEVELS = tuple(tuple(np.deg2rad(v)) for v in ((1.25, 6.0, 1.0), (0.4, 1.6, 0.4)))   # (spacing, radius, sigma)
 
 
 def refine_candidates(make_local_operator, candidates, e, d, row_mask, tile_size, shape, levels=DEFAULT_LEVELS, verbose=False):
     """Move every candidate to the best orientation of finer lattices around it.
 
-    At each level (spacing, radius, sigma in degrees) the rotation vectors of a cubic lattice (spacing) within radius are
+    At each level (spacing, radius, sigma in radians) the rotation vectors of a cubic lattice (spacing) within radius are
     applied to the candidate on the crystal side, and the score test z = sum E / sqrt(sum D) over the candidate's voxels
     (fitted angles) picks the best. The score cannot choose a kernel width (it grows as the kernel narrows, because it is
     normalised by A^T d, not (A^2)^T d): start the added orientations narrow and let the fit's Gauss-Newton steps set the width.
@@ -419,16 +421,17 @@ def refine_candidates(make_local_operator, candidates, e, d, row_mask, tile_size
         return order[np.searchsorted(rep[order], np.arange(n))]
 
     for spacing, radius, sig in levels:
+        check_radians([spacing, radius, sig], "levels (spacing, radius, sigma)")
         m = int(np.ceil(radius / spacing))
         gv = np.stack(np.meshgrid(*[np.arange(-m, m + 1) * spacing] * 3, indexing="ij"), -1).reshape(-1, 3)
         gv = gv[np.linalg.norm(gv, axis=1) <= radius + 1e-9]
-        dR = Rotation.from_rotvec(np.deg2rad(gv)).as_matrix()
+        dR = Rotation.from_rotvec(gv).as_matrix()
         rots = (R[:, None] @ dR[None]).reshape(-1, 3, 3)
         rep = np.repeat(np.arange(n), len(gv))
-        z = scores(rots, np.full(len(rots), np.deg2rad(sig)), rep)
+        z = scores(rots, np.full(len(rots), sig), rep)
         R = rots[best_per(rep, z)]
         if verbose:
-            print(f"  level {spacing} deg (sigma {sig}): {len(rots)} orientations", flush=True)
+            print(f"  level {np.degrees(spacing):.3g} deg (sigma {np.degrees(sig):.3g} deg): {len(rots)} orientations", flush=True)
     return Candidates(R, candidates.score, candidates.tiles, candidates.tile_shape)
 
 

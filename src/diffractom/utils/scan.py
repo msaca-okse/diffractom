@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .angles import check_radians
+
 LABELS = ("start", "center", "end")
 _AXES = {"up": (0.0, 1.0, 0.0), "down": (0.0, -1.0, 0.0)}
 
@@ -21,8 +23,8 @@ def geometry_from_pyfai(ai, rotation_axis):
 
     pyFAI's chi is the angle atan2(y, x) in its laboratory frame. diffractom's z is the rotation axis and x the beam,
     so chi = 0 and chi = 90 deg point along pyFAI's x and y expressed in diffractom's frame (rotation angle 0). Use
-    the result with eta_angles = the chi bin centers of the integration (integrate2d(...).azimuthal, degrees) and
-    rotation_angles in the sense of rotation_axis. It is only as right as the poni's detector orientation (how the
+    the result with eta_angles = the chi bin centers of the integration in radians
+    (np.deg2rad(integrate2d(...).azimuthal)) and rotation_angles in the sense of rotation_axis. It is only as right as the poni's detector orientation (how the
     frames are stored; pyFAI's ``orientation``) and the stated rotation_axis: if a fit is much worse than expected,
     try the other rotation_axis or negated rotation angles (several such conventions can describe bulk data equally
     well; a spatially resolved fit tells them apart).
@@ -51,10 +53,10 @@ def geometry_from_pyfai(ai, rotation_axis):
 
 def rotation_angles_from_frames(omega, label: str, frames_per_bin: int = 1, n_frames: int | None = None,
                                 rtol: float = 0.05):
-    """cfg["rotation_angles"] (degrees, the bin centers) of a continuous scan whose frames recorded their angles.
+    """cfg["rotation_angles"] (radians, the bin centers) of a continuous scan whose frames recorded their angles.
 
-    omega : (n,) recorded rotation angle of every frame (degrees), equally spaced, increasing or decreasing; a
-        wrap at +-360 (encoder readback) is unwrapped.
+    omega : (n,) recorded rotation angle of every frame (radians: np.deg2rad of a motor in degrees), equally spaced,
+        increasing or decreasing; a wrap at +-2 pi (encoder readback) is unwrapped.
     label : "start", "center" or "end": which point of the frame's rotation the recorded angle is ("start" is where
         the exposure begins, in the direction of rotation). No default: state it. An angle recorded at the start but
         used as the center turns every reconstructed orientation by half a frame.
@@ -70,14 +72,14 @@ def rotation_angles_from_frames(omega, label: str, frames_per_bin: int = 1, n_fr
     if label not in LABELS:
         raise ValueError(f"label must be one of {LABELS} (where in its rotation interval a frame's angle was "
                          f"recorded), not {label!r}")
-    om = np.rad2deg(np.unwrap(np.deg2rad(np.asarray(omega, np.float64))))
+    om = np.unwrap(np.asarray(check_radians(omega, "omega", 4 * np.pi), np.float64))
     if om.ndim != 1 or len(om) < 2:
         raise ValueError("omega: at least two frame angles")
     steps = np.diff(om)
     step = float(np.median(steps))
     if step == 0 or np.any(np.abs(steps - step) > rtol * abs(step)):
         raise ValueError(f"omega: the steps are not uniform (median {step:g}, range {steps.min():g} .. "
-                         f"{steps.max():g} deg)")
+                         f"{steps.max():g} rad)")
     fpb = int(frames_per_bin)
     if n_frames is None:
         n_frames = len(om) // fpb * fpb

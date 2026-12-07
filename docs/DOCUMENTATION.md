@@ -25,12 +25,15 @@ diffractom/
 ```
 
 The top-level package exports (`diffractom.__all__`) `Material`, `IntensityModel`, `OrientationSet`,
-`fov_support_mask`, `pyfai_gain`, `gain_from_pairs`, `SinglePhaseForwardOperator`, `QuadratureRule`, `estimate_L_power`, `MatrixTomographicOperator`, `BraggEdgeTomographicOperator`, `bragg_edge_matrix`,
+`fov_support_mask`, `pyfai_gain`, `gain_from_pairs`, `SinglePhaseForwardOperator`, `QuadratureRule`, `MatrixTomographicOperator`, `BraggEdgeTomographicOperator`, `bragg_edge_matrix`,
 the losses `LeastSquares`, `Huber`, `Poisson`, the regularizers `L1`, `TV`, `TreeTV`, the solvers `FISTA`, `PDHG`,
 `SPDHG`, `OSEM`, `FISTASum` (and the deprecated solver classes `SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`,
 `OSEMPoisson`, `FISTAHuber`),
-`em_scales`, `OrientationTree`, `estimate_L_sum`, `estimate_L_power_streamed` and the reinterpolation functions (`build_so3_interpolation_kernel`, `interpolate_so3`,
-`build_s2_interpolation_kernel`, `interpolate_s2`, `project_rotations_to_s2`).
+`em_scales` and `OrientationTree`. The step-size estimators (`operators.power.estimate_L_power`,
+`optimization.fista_sum.estimate_L_sum`, `optimization.streaming.estimate_L_power_streamed`; the solvers estimate L
+themselves) and the reinterpolation functions (`utils.reinterpolation`) are imported from their modules (from the top
+level they still work, with a DeprecationWarning). All angles are in radians, except the lattice angles alpha, beta,
+gamma of a unit cell (degrees, as in CIF files).
 Experimental (the interface may change): `diffractom.experimental` exports the local basis,
 `LocalSinglePhaseForwardOperator` and `LocalSupport` (their old top-level names still work, with a DeprecationWarning).
 
@@ -68,13 +71,13 @@ rotation angle 0.
 | `translations` | (My,) array | Positions of the translation scan, equally spaced, in any length unit (`My` = their number). |
 | `rotation_axis_position` | float | Where the beam crosses the rotation axis, in the unit of `translations` (default: the middle of the translations). |
 | `voxel_size` | float | Voxel edge in the unit of `translations` (default: one translation step). |
-| `rotation_angles` | (N_Omega,) array | Rotation angle of every data bin (its center), degrees, any spacing. |
+| `rotation_angles` | (N_Omega,) array | Rotation angle of every data bin (its center), radians, any spacing. |
 | `rotation_motion` | str | `"continuous"` (the sample turns during the exposure of a bin) or `"step"` (it stands still). |
-| `rotation_bin_width` | float or (N_Omega,) | Continuous scans: the rotation each bin covers, degrees (default: the spacing of equally spaced `rotation_angles`). |
-| `eta_angles` | (N_eta,) array | Azimuth of every azimuthal bin (its center), degrees, equally spaced. |
+| `rotation_bin_width` | float or (N_Omega,) | Continuous scans: the rotation each bin covers, radians (default: the spacing of equally spaced `rotation_angles`). |
+| `eta_angles` | (N_eta,) array | Azimuth of every azimuthal bin (its center), radians, equally spaced. |
 | `eta_0_direction` | [3] | Direction of azimuth 0 (perpendicular to the beam). |
-| `eta_90_direction` | [3] | Direction of azimuth 90°. |
-| `wavelength` or `energy` | float | Wavelength in Å or energy in keV (exactly one; wavelength = 12.398 / energy). It sets the ring 2θ of the detector geometry and should match the material's wavelength. |
+| `eta_90_direction` | [3] | Direction of azimuth π/2. |
+| `wavelength` or `energy` | float | Wavelength in Å or energy in keV (at most one; wavelength = 12.398 / energy). It sets the ring 2θ of the detector geometry. Default: the material's wavelength (`Material.from_cif(..., wavelength_A=...)`); a warning if both are given and differ. |
 | `N_Omega_subdivisions`, `N_eta_subdivisions` | int | Integration nodes per bin with `quadrature="midpoint"` (default 1). |
 
 Helpers: `geometry_from_pyfai(poni, rotation_axis)` gives `eta_0_direction`,
@@ -83,8 +86,9 @@ Helpers: `geometry_from_pyfai(poni, rotation_axis)` gives `eta_0_direction`,
 continuous scan from the frames' recorded angles. The keys of diffractom <= 0.3 (`My`,
 `N_Omega`, `angle_range`, `cor_offset`, `N_eta`, `eta_angle_range`,
 `detector_direction_origin`, `detector_direction_positive_90`, `k_direction_0`,
-`p_direction_0`, `j_direction_0`) still work with a DeprecationWarning and give the same
-results; `diffractom.upgrade_cfg(cfg)` converts such a cfg.
+`p_direction_0`, `j_direction_0`; angles in degrees) still work with a DeprecationWarning and give the same
+results; `diffractom.upgrade_cfg(cfg)` converts such a cfg (angles to radians). A cfg with angles above 4π in
+magnitude raises a ValueError: they look like degrees (diffractom <= 0.3 took degrees).
 
 ## `crystallography`
 
@@ -190,7 +194,9 @@ and azimuthal bin. Arguments:
 - `max_gb`: GPU memory budget in GB for the batches of orientations that are
   processed together.
 - `normalized`: if True, the pole-figure matrix is not scaled by the
-  reflection intensities.
+  reflection intensities (every ring has the same weight; the data are normalized per ring). Default `"auto"`:
+  False for a material with atoms (structure-factor ring intensities), True for one without
+  (`Material.from_lattice_parameters`).
 - `pf_mode`: `"auto"` (default), `"sparse"`, `"generated"` or `"dense"`.
   - The sparse mode evaluates the pole-figure matrix once and stores it in CSR
     format.
@@ -227,11 +233,11 @@ user-supplied matrix of shape `(N_Omega, K, N_seg)`. `angles` are in radians;
 the default angle weights are half the gap to the neighboring angles (gratopy's
 rule, `gap_angle_weights`).
 
-### `BraggEdgeTomographicOperator(material, grid, beam_angles_deg, wavelengths_A, ...)`
+### `BraggEdgeTomographicOperator(material, grid, beam_angles, wavelengths_A, ...)`
 
 A `MatrixTomographicOperator` for time-of-flight neutron Bragg-edge imaging.
 It builds `B` (`bragg_edge_matrix`) from a material with neutron sites, an
-`OrientationSet`, the beam angles (degrees) and the wavelength grid (Å). The
+`OrientationSet`, the beam angles (radians) and the wavelength grid (Å). The
 instrument pulse shape is set by `pulse_tail_fn`, e.g.
 `diffractom.utils.instrument.raden_pulse_tail`, the peak shape by `profile`
 (`"legacy"` or `"emg"`).
@@ -366,7 +372,7 @@ one as `grid`.
 
 ```python
 grid = OrientationSet.random_fundamental_zone(50000, "cubic", np.deg2rad(2.0), seed=0)
-grid = grid.prune(3.0, target=15000)     # greedy: orientations at least 3 deg apart (misorientation)
+grid = grid.prune(np.deg2rad(3.0), target=15000)     # greedy: orientations at least 3 deg apart
 grid = OrientationSet.from_matrices(R_mats, np.deg2rad(0.5))   # (N, 3, 3), orthonormalized
 grid = OrientationSet(R_mats, sigmas)    # matrices as given, one sigma or one per orientation
 ```

@@ -89,14 +89,16 @@ def exit_directions(op, mirror=False):
     return xy, 1.0 / kpar
 
 
-def exit_classes(op, width_deg=2.0, mirror=False):
-    """Segments grouped by the in-plane angle of their exit direction (bins of width_deg): (assign (CP,), unit lab
+def exit_classes(op, width=np.deg2rad(2.0), mirror=False):
+    """Segments grouped by the in-plane angle of their exit direction (bins of `width`, radians): (assign (CP,), unit lab
     directions (n, 2), length factors (n,)), each class's direction and factor the mean of its members'."""
     dirs, fac = exit_directions(op, mirror)
     phi = np.arctan2(dirs[:, 1], dirs[:, 0])
     phi0 = np.arctan2(*np.asarray(op.beam_direction, np.float64)[[1, 0]])
     rel = np.angle(np.exp(1j * (phi - phi0)))                                # relative to the beam
-    b = np.floor(rel / np.deg2rad(width_deg) + 0.5).astype(int)
+    if np.ndim(width) or not 0 < width <= np.pi:
+        raise ValueError(f"width is one angle in radians in (0, pi] (diffractom >= 0.4), got {width!r}")
+    b = np.floor(rel / width + 0.5).astype(int)
     keys, assign = np.unique(b, return_inverse=True)
     n = len(keys)
     cdir = np.array([dirs[assign == i].mean(axis=0) for i in range(n)])

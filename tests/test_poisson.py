@@ -154,8 +154,8 @@ def test_poisson_solvers_streamed_equal_gpu():
     mat = Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, crystal_system="cubic",
                                            wavelength_A=0.35, hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))
     cfg = {"Nx": 16, "Ny": 16, "translations": np.arange(17), "rotation_axis_position": (17 - 1) / 2 - 0.5,
-           "rotation_angles": (np.arange(30) + 0.5) * 12, "rotation_motion": "continuous",
-           "eta_angles": (np.arange(36) + 0.5) * 10, "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0],
+           "rotation_angles": np.deg2rad((np.arange(30) + 0.5) * 12), "rotation_motion": "continuous",
+           "eta_angles": np.deg2rad((np.arange(36) + 0.5) * 10), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0],
            "eta_90_direction": [0, 0, -1]}
     np.random.seed(3)
     grid = OrientationSet.random_fundamental_zone(40, "cubic", np.deg2rad(4.0))

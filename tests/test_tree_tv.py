@@ -23,14 +23,14 @@ def test_orientation_tree_cells():
     S = Rotation.from_euler("z", np.array([[0.0], [90.0], [180.0], [270.0]]), degrees=True).as_matrix()
     # a symmetric copy of the first orientation is the same orientation: same cell at every level
     R2 = np.concatenate([R, (R[0] @ S[1])[None]])
-    t = OrientationTree(R2, S, (30.0, 10.0, 3.0))
+    t = OrientationTree(R2, S, np.deg2rad((30.0, 10.0, 3.0)))
     assert [len(n) for n in t.nodes] == [41] * 3
     for level in t.nodes:
         assert level[0] == level[-1]
     # nested: a cell of a level lies in one cell of the level above
     for fine, coarse in zip(t.nodes[1:], t.nodes[:-1]):
         assert all(len(np.unique(coarse[fine == c])) == 1 for c in np.unique(fine))
-    assert t.edges == [0.0, 10.0, 3.5] and t.leaf_edge == 1.5
+    assert np.allclose(t.edges, np.deg2rad([0.0, 10.0, 3.5])) and np.isclose(t.leaf_edge, np.deg2rad(1.5))
     assert t.n_nodes[0] <= t.n_nodes[1] <= t.n_nodes[2]
 
 
@@ -38,9 +38,11 @@ def test_single_radius_is_the_plain_tv():
     from diffractom import OrientationTree, SPDHG, Poisson, TV, TreeTV
     ctx, queue = _context()
     lop, b, gain = _local_problem(ctx, queue)
-    tree = OrientationTree(_rot(lop), None, (4.0,))
+    tree = OrientationTree(_rot(lop), None, (np.deg2rad(4.0),))
     a = SPDHG(lop, Poisson(b, gain=gain), TV(3.0), subsets=3, seed=2).run(15, diagnostics_interval=15)
-    c = SPDHG(lop, Poisson(b, gain=gain), TreeTV(tree, 1.5), subsets=3, seed=2).run(15, diagnostics_interval=15)
+    # one radius r: the plain TV with weight tv r / 2
+    c = SPDHG(lop, Poisson(b, gain=gain), TreeTV(tree, 3.0 / (np.deg2rad(4.0) / 2)), subsets=3,
+              seed=2).run(15, diagnostics_interval=15)
     np.testing.assert_allclose(c, a, rtol=1e-5, atol=1e-6 * np.abs(a).max())
 
 
@@ -76,7 +78,7 @@ def test_tree_tv_matches_reference():
     from diffractom import OrientationTree, SPDHG, Poisson, TreeTV
     ctx, queue = _context()
     lop, b, gain = _local_problem(ctx, queue)
-    tree = OrientationTree(_rot(lop), None, (120.0, 60.0))
+    tree = OrientationTree(_rot(lop), None, np.deg2rad((120.0, 60.0)))
     assert tree.levels() and tree.n_nodes[1] < lop.K_basis            # a level with cells of several orientations
     n = int(lop.n_coef)
     A = np.zeros((int(np.prod(lop.data_shape)), n))

@@ -367,7 +367,7 @@ class SPDHGPoisson:
         / 0.1; it fills low-density voxels the data prefer empty). Hence tv = 0 by default. tv_prob: the probability
         of the TV block (default 1 / (M + 1); 0.5 gave the same results there at more TV iterations). tv_tree: an
         OrientationTree (optimization/orientation_tree.py): the hierarchical total variation over its nested orientation
-        cells instead of one image per orientation (local coefficient layout only); tv is then per degree.
+        cells instead of one image per orientation (local coefficient layout only); tv is then per radian.
 
         loss: "poisson" (default), "least_squares" (w / 2 (A x + bg - b)^2) or "huber" (w h_delta(A x + bg - b),
         huber_delta in data units): the dual step of PDHGPoisson's loss of the same name on the subset's rows; the

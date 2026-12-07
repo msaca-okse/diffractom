@@ -133,9 +133,9 @@ N_Omega, My, N_eta, N_rings = data.shape
 cfg = {
     "Nx": 99, "Ny": 99,                 # reconstruction grid (voxel size = translation step)
     "translations": np.arange(My),      # positions of the translation scan (any unit); rotation axis in the middle
-    "rotation_angles": (np.arange(N_Omega) + 0.5) * 180 / N_Omega,  # deg, the center of every rotation bin
+    "rotation_angles": np.deg2rad((np.arange(N_Omega) + 0.5) * 180 / N_Omega),  # radians, every rotation bin's center
     "rotation_motion": "continuous",    # the sample turns during each exposure ("step": it stands still)
-    "eta_angles": (np.arange(N_eta) + 0.5) * 360 / N_eta,           # deg, the center of every azimuthal bin
+    "eta_angles": np.deg2rad((np.arange(N_eta) + 0.5) * 360 / N_eta),           # radians, every azimuthal bin's center
     "eta_0_direction": [0, -1, 0],      # azimuth 0
     "eta_90_direction": [0, 0, -1],     # azimuth 90 deg
     "wavelength": wavelength,           # Å (or "energy" in keV)
@@ -150,7 +150,7 @@ mat = Material.from_lattice_parameters(
 # Orientations: Gaussian kernels of width sigma (radians) at random orientations
 # in the fundamental zone, pruned to orientations at least 3 deg apart
 grid = OrientationSet.random_fundamental_zone(50000, "cubic", np.deg2rad(2.0), seed=0)
-grid = grid.prune(3.0, target=15000)
+grid = grid.prune(np.deg2rad(3.0), target=15000)
 
 # Forward operator; reserve_coefficient_arrays=0: the coefficients stay in host memory
 op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, max_gb=0.5, normalized=True,
@@ -312,7 +312,8 @@ fitted = block_split(N_Omega)
 loss = Poisson(b, gain=gain, weights=weights, rows=fitted)
 x = SPDHG(op, loss, subsets=8).run(30)
 # Gauss-Newton steps on every orientation's rotation and kernel width, each followed by a refit
-ref = OrientationRefiner(op, b, gain=gain, weights=weights, fit_rows=fitted, max_rot_deg=0.2, sigma_min_deg=0.1)
+ref = OrientationRefiner(op, b, gain=gain, weights=weights, fit_rows=fitted, max_rot=np.deg2rad(0.2),
+                         sigma_min=np.deg2rad(0.1))
 x = ref.run(x, lambda x: SPDHG(op, loss, subsets=8).run(20, x0=x), n_steps=6)
 held_out = loss(op.direct(x), rows=~fitted, per_point=True)
 ```
@@ -398,7 +399,7 @@ from diffractom.experimental import LocalSupport, LocalSinglePhaseForwardOperato
 # cand_iy, cand_ix: voxel of every pbp candidate on the TT grid (row, column);
 # cand_U: its orientation matrix (crystal -> sample), (N, 3, 3); basis: the grid's (K, 3, 3)
 support = LocalSupport.from_candidates(basis, cand_iy, cand_ix, cand_U, "cubic", (Ny, Nx),
-                                       tol_deg=1.0, dilate=2)
+                                       tol=np.deg2rad(1.0), dilate=2)
 op = LocalSinglePhaseForwardOperator(cfg, mat, grid, max_gb=2.0, support=support, normalized=True)
 x = SPDHG(op, Poisson(b, gain=gain), subsets=8).run(30)   # flat: only the allowed coefficients
 coeffs = op.to_dense(x)                           # (K, Ny, Nx), zero outside the support

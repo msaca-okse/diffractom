@@ -58,7 +58,8 @@ def test_sum_operator_dense():
 def test_fista_huber_streamed_equals_gpu_and_fits():
     """FISTAHuber: the streamed run (NumPy x0) and the GPU run give the same iterates; the residual falls."""
     import pyopencl.array as clarray
-    from diffractom import estimate_L_power, FISTA, Huber
+    from diffractom import FISTA, Huber
+    from diffractom.operators.power import estimate_L_power
     ctx, queue = _context()
     op = _operator(ctx, queue, "sparse", reserve_coefficient_arrays=0)
     rng = np.random.default_rng(2)
@@ -88,7 +89,7 @@ def _matrix_operator(ctx, queue, K=5, N_Omega=24, N_seg=7, angle_range=np.pi, **
 def test_matrix_operator_adjoint(radon_kernel):
     """MatrixTomographicOperator: the adjoint is the transpose up to one constant (the angle weights);
     estimate_L_power bounds ||A x||^2 / ||x||^2."""
-    from diffractom import estimate_L_power
+    from diffractom.operators.power import estimate_L_power
     ctx, queue = _context()
     op = _matrix_operator(ctx, queue, radon_kernel=radon_kernel)
     rng = np.random.default_rng(4)
@@ -136,7 +137,8 @@ def test_bragg_edge_matrix_and_operator():
 def test_so3_interpolation_symmetry():
     """SO(3) interpolation: linear, and the same at symmetry-equivalent evaluation orientations (U S)."""
     import pyopencl.array as clarray
-    from diffractom import OrientationSet, build_so3_interpolation_kernel, interpolate_so3
+    from diffractom import OrientationSet
+    from diffractom.utils.reinterpolation import build_so3_interpolation_kernel, interpolate_so3
     from diffractom.crystallography import point_groups
     ctx, queue = _context()
     g = OrientationSet.random_fundamental_zone(400, "cubic", 0.05, seed=8).matrices

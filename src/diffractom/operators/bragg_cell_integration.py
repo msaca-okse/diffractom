@@ -23,6 +23,7 @@ from scipy import sparse
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
+from ..utils.angles import check_radians, renamed_degree_keywords
 from ..utils.instrument import raden_pulse_tail
 from .bragg_edge_tomographic_operator import emg_profile
 
@@ -38,9 +39,9 @@ def _rotate(q: np.ndarray, v: np.ndarray) -> np.ndarray:
     return v + w * t + np.cross(x, t)
 
 
-def beam_directions(angles_deg) -> np.ndarray:
-    """Beam directions R_z(angle) (0, 1, 0), as the Bragg-edge operators."""
-    a = np.deg2rad(np.asarray(angles_deg, dtype=np.float64))
+def beam_directions(angles) -> np.ndarray:
+    """Beam directions R_z(angle) (0, 1, 0) for beam angles in radians, as the Bragg-edge operators."""
+    a = np.asarray(check_radians(angles, "angles", 4 * np.pi), dtype=np.float64)
     return np.stack([-np.sin(a), np.cos(a), np.zeros_like(a)], axis=-1)
 
 
@@ -74,7 +75,8 @@ class VoronoiCells:
         rows /= np.linalg.norm(rows, axis=1, keepdims=True)
         return a, rows
 
-    def piece_radii(self, n_samples: int = 20_000_000, margin_deg: float = 3.0, seed: int = 100) -> np.ndarray:
+    @renamed_degree_keywords(margin_deg="margin")
+    def piece_radii(self, n_samples: int = 20_000_000, margin: float = np.deg2rad(3.0), seed: int = 100) -> np.ndarray:
         """(n_cells, n_pieces): a bound on the rotation angle from the centre within every piece, radians (largest
         angle among random rotations + a margin; the sum of the cell volumes checks it)."""
         img = np.concatenate([self.images, -self.images])
@@ -87,7 +89,7 @@ class VoronoiCells:
             np.maximum.at(rmax, j, 2 * np.arccos(np.clip(np.abs(np.einsum("ij,ij->i", q, self.images[j])), 0, 1)))
         r = np.zeros((self.n_cells, self.n_pieces))
         for p in range(self.n_pieces):
-            r[:, p] = rmax[[self._own(k, p) for k in range(self.n_cells)]] + np.deg2rad(margin_deg)
+            r[:, p] = rmax[[self._own(k, p) for k in range(self.n_cells)]] + check_radians(margin, "margin")
         return r
 
 
@@ -100,12 +102,13 @@ def _amplitude(lam, d, F2, V_A3):
 class CellIntegrator:
     """Cell averages of the delta spectra on a fine wavelength grid (midpoints of cells of equal width)."""
 
-    def __init__(self, table: dict, beams, lam_fine, ctx: cl.Context, queue: cl.CommandQueue, h_arc_deg: float = 0.1,
+    @renamed_degree_keywords(h_arc_deg="h_arc")
+    def __init__(self, table: dict, beams, lam_fine, ctx: cl.Context, queue: cl.CommandQueue, h_arc: float = np.deg2rad(0.1),
                  n_rho: int = 300, n_psi: int = 720, precision: str = "single", local_size: int = 64):
         if precision not in ("single", "double"):
             raise ValueError("precision must be 'single' or 'double'")
         self.ctx, self.queue, self.local = ctx, queue, int(local_size)
-        self.n_rho, self.n_psi, self.h_arc = n_rho, n_psi, np.deg2rad(h_arc_deg)
+        self.n_rho, self.n_psi, self.h_arc = n_rho, n_psi, float(check_radians(h_arc, "h_arc"))
         self.lam = np.asarray(lam_fine, dtype=np.float64)
         self.h_lam = float(self.lam[1] - self.lam[0])
         g = np.asarray(table["g_vecs"], dtype=np.float64)
@@ -253,19 +256,20 @@ def wavelength_kernel(lam_out, lam_fine, e0: float, pulse_tail_fn=raden_pulse_ta
                              shape=(len(lam_out), len(lam_fine)))
 
 
+@renamed_degree_keywords(h_arc_deg="h_arc")
 def exact_cell_matrix(table: dict, cells: VoronoiCells, beams, lam, e0: float, ctx: cl.Context, queue: cl.CommandQueue,
-                      *, h_lam: float = 0.25e-3, h_arc_deg: float = 0.1, radii=None, pulse_tail_fn=raden_pulse_tail,
+                      *, h_lam: float = 0.25e-3, h_arc: float = np.deg2rad(0.1), radii=None, pulse_tail_fn=raden_pulse_tail,
                       pulse_tail_scale: float = 1.0, precision: str = "single", progress=None):
     """Spectra of the cells: B (n_beam, n_cells, n_lam) in cm^-1 per unit volume fraction, and the cell volumes.
 
-    h_lam: fine wavelength step (resolve the kernel: lam e0); h_arc_deg: arc step along the cone. Errors of the defaults
+    h_lam: fine wavelength step (resolve the kernel: lam e0); h_arc: arc step along the cone (radians). Errors of the defaults
     relative to much finer steps: 5e-5.
     """
     lam = np.asarray(lam, dtype=np.float64)
     lam_fine = np.arange(lam.min() - 0.08, lam.max() + 0.02, h_lam) + h_lam / 2      # peaks just outside reach the range
     if radii is None:
         radii = cells.piece_radii()
-    integrator = CellIntegrator(table, beams, lam_fine, ctx, queue, h_arc_deg=h_arc_deg, precision=precision)
+    integrator = CellIntegrator(table, beams, lam_fine, ctx, queue, h_arc=h_arc, precision=precision)
     kernel = wavelength_kernel(lam, lam_fine, e0, pulse_tail_fn, pulse_tail_scale)
     B = np.zeros((len(integrator.beams), cells.n_cells, len(lam)), dtype=np.float32)
     volumes = np.zeros(cells.n_cells)

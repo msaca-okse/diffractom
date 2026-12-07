@@ -15,7 +15,7 @@ from ..crystallography.material import Material
 from ..utils.orientations import OrientationSet
 from ..utils.arrays import data_shape_of
 from . import fourier_radon
-from ._cfg import merge_cfg, resolve_cfg, BEAM_DIRECTION, ROTATION_AXIS
+from ._cfg import merge_cfg, resolve_cfg, with_material_wavelength, BEAM_DIRECTION, ROTATION_AXIS
 from .pf_eval import build_pf_program
 from .parallel_radon import ParallelRadon
 from .pf_kernels import build_pf_kernels
@@ -46,6 +46,17 @@ def auto_reserve_coefficient_arrays(op):
     return 3 if 3 * 4 * op.Nx * op.Ny * op.K <= 0.25 * available else 0
 
 
+def resolve_normalized(normalized, material):
+    """The operator option normalized as a bool: "auto" is False for a material with atoms (structure-factor ring
+    intensities) and True for one without (from lattice parameters alone)."""
+    if isinstance(normalized, str):
+        if normalized != "auto":
+            raise ValueError(f"normalized must be True, False or 'auto', got {normalized!r}")
+        atoms = getattr(material, "basis_frac", None) is not None and len(getattr(material, "elements", None) or []) > 0
+        return not atoms
+    return bool(normalized)
+
+
 class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, ApplyMixin):
     """Single-material pole-figure forward operator on GPU.
 
@@ -68,7 +79,7 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         grid: OrientationSet,
         max_gb: float | None = None,
         verbose: bool = False,
-        normalized: bool = False,
+        normalized: bool | str = "auto",
         ctx: cl.Context | None = None,
         queue: cl.CommandQueue | None = None,
         pf_mode: str = "auto",
@@ -111,10 +122,11 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
             of the device memory on devices with less than 8 GB (default_batch_gb).
         verbose : bool
             Print buffer allocation summary.
-        normalized : bool
+        normalized : bool or "auto"
             If True, every ring has the same weight (the data are normalised per ring). If False, each ring is
             scaled by its integrated intensity predicted from the structure factors (the material needs an atomic
-            basis: Material.from_cif or Material.from_sites), see crystallography/intensity.py.
+            basis: Material.from_cif or Material.from_sites), see crystallography/intensity.py. "auto" (default):
+            False when the material has atoms, True when it has none (Material.from_lattice_parameters).
         intensity_model : IntensityModel, dict or None
             With normalized=False: the Lorentz factor and the data-reduction convention of the measured ring
             intensities (crystallography.intensity.IntensityModel; default: rotation scan, data = polarisation-
@@ -269,8 +281,8 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
 
         
         # keyword arguments override cfg values (e.g. Nx=64 overrides cfg['Nx'])
-        self.cfg = merge_cfg(cfg, kwargs, type(self).__name__)
-        self.normalized = normalized
+        self.cfg = with_material_wavelength(merge_cfg(cfg, kwargs, type(self).__name__), material)
+        self.normalized = resolve_normalized(normalized, material)
         self.intensity_model = as_intensity_model(intensity_model)
         self.material = material
         self.grid = grid

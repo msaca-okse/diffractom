@@ -15,25 +15,28 @@ from __future__ import annotations
 
 import numpy as np
 
+from .angles import check_radians, renamed_degree_keywords
 
-def segment_coverage(two_theta, eta_deg, solid_angle, valid, ring_two_theta_edges, eta_edges_deg):
+
+@renamed_degree_keywords(eta_deg="eta", eta_edges_deg="eta_edges")
+def segment_coverage(two_theta, eta, solid_angle, valid, ring_two_theta_edges, eta_edges):
     """Coverage (N_eta, N_rings) of every segment.
 
-    two_theta : per-pixel 2theta (radians), any shape; eta_deg : per-pixel azimuth in the convention of the eta bins;
-    solid_angle : per-pixel solid angle (steradian, absolute); valid : per-pixel bool (False: masked or gap);
-    ring_two_theta_edges : (N_rings, 2) lower and upper 2theta (radians) of every ring window;
-    eta_edges_deg : (N_eta + 1,) edges of the eta bins.
+    two_theta : per-pixel 2theta (radians), any shape; eta : per-pixel azimuth (radians) in the convention of the
+    eta bins; solid_angle : per-pixel solid angle (steradian, absolute); valid : per-pixel bool (False: masked or
+    gap); ring_two_theta_edges : (N_rings, 2) lower and upper 2theta (radians) of every ring window;
+    eta_edges : (N_eta + 1,) edges of the eta bins (radians).
     """
     tt = np.asarray(two_theta, dtype=float).ravel()
-    eta = np.asarray(eta_deg, dtype=float).ravel()
+    eta = np.asarray(eta, dtype=float).ravel()
     om = np.asarray(solid_angle, dtype=float).ravel()
     ok = np.asarray(valid, dtype=bool).ravel()
     edges = np.asarray(ring_two_theta_edges, dtype=float)
-    eta_edges = np.asarray(eta_edges_deg, dtype=float)
+    eta_edges = np.asarray(check_radians(eta_edges, "eta_edges", 4 * np.pi), dtype=float)
     n_eta, n_rings = len(eta_edges) - 1, len(edges)
     e_bin = np.searchsorted(eta_edges, eta, side="right") - 1
     cov = np.zeros((n_eta, n_rings))
-    d_eta = np.radians(np.diff(eta_edges))
+    d_eta = np.diff(eta_edges)
     for r, (lo, hi) in enumerate(edges):
         sel = ok & (tt >= lo) & (tt < hi) & (e_bin >= 0) & (e_bin < n_eta)
         got = np.bincount(e_bin[sel], weights=om[sel], minlength=n_eta)
@@ -41,14 +44,16 @@ def segment_coverage(two_theta, eta_deg, solid_angle, valid, ring_two_theta_edge
     return cov
 
 
-def segment_coverage_pyfai(ai, shape, mask, ring_q_nm, q_half_width_nm, eta_edges_deg):
+@renamed_degree_keywords(eta_edges_deg="eta_edges")
+def segment_coverage_pyfai(ai, shape, mask, ring_q_nm, q_half_width_nm, eta_edges):
     """segment_coverage for a pyFAI AzimuthalIntegrator: rings given by their centre q (nm^-1) and the half width of
-    the window (nm^-1), eta in pyFAI's chi convention (degrees), mask: True = masked (pyFAI convention)."""
+    the window (nm^-1), eta_edges in pyFAI's chi convention (radians: np.deg2rad of the edges of integrate2d's
+    azimuthal bins), mask: True = masked (pyFAI convention)."""
     tt = ai.center_array(shape, unit="2th_rad", scale=False)
-    chi = np.degrees(ai.center_array(shape, unit="chi_rad", scale=False))
+    chi = ai.center_array(shape, unit="chi_rad", scale=False)
     omega = ai.solidAngleArray(shape) * ai.pixel1 * ai.pixel2 / ai.dist ** 2   # relative -> absolute (sr)
     lam_nm = ai.wavelength * 1e9
     q = np.asarray(ring_q_nm, dtype=float)
     to_tt = lambda qq: 2 * np.arcsin(np.clip(qq * lam_nm / (4 * np.pi), 0, 1))  # noqa: E731
     edges = np.stack([to_tt(q - q_half_width_nm), to_tt(q + q_half_width_nm)], axis=1)
-    return segment_coverage(tt, chi, omega, ~np.asarray(mask, dtype=bool), edges, eta_edges_deg)
+    return segment_coverage(tt, chi, omega, ~np.asarray(mask, dtype=bool), edges, eta_edges)

@@ -10,8 +10,8 @@ def _context():
 
 
 CFG = {"Nx": 14, "Ny": 12, "translations": np.arange(17), "rotation_axis_position": (17 - 1) / 2 - 0.7,
-       "rotation_angles": (np.arange(16) + 0.5) * 22.5, "rotation_motion": "continuous",
-       "eta_angles": (np.arange(24) + 0.5) * 15, "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0],
+       "rotation_angles": np.deg2rad((np.arange(16) + 0.5) * 22.5), "rotation_motion": "continuous",
+       "eta_angles": np.deg2rad((np.arange(24) + 0.5) * 15), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0],
        "eta_90_direction": [0, 0, -1]}
 
 
@@ -124,7 +124,7 @@ def _cubic():
 
 
 def test_select_candidates_rules():
-    """Ratio and held-out tests, sep_deg within a tile, links between neighbouring tiles (with crystal symmetry, not around
+    """Ratio and held-out tests, sep within a tile, links between neighbouring tiles (with crystal symmetry, not around
     the row ends), min_tiles."""
     from scipy.spatial.transform import Rotation
     from diffractom.orientation_search import select_candidates
@@ -142,13 +142,13 @@ def test_select_candidates_rules():
             idx[t, i], z0[t, i], z1[t, i] = k, a, b
     tile(0, 0, (0, 50, 20), (2, 30, 3), (4, 5, 20))                  # R0 passes; R2 fails held-out; R4 fails the ratio
     tile(0, 1, (1, 40, 20))                                          # R1, 3 deg from R0: linked to tile (0, 0)
-    tile(2, 0, (0, 50, 20), (1, 45, 20), (2, 40, 20))                # R1 within sep_deg of R0: dropped; R2 stays
+    tile(2, 0, (0, 50, 20), (1, 45, 20), (2, 40, 20))                # R1 within sep of R0: dropped; R2 stays
     tile(3, 0, (3, 60, 20))                                          # R3 == R0 by symmetry: linked to R0 of tile (2, 0)
     tile(1, 3, (0, 70, 20))                                          # the row end above (2, 0): not a neighbour
     real = {"idx": idx, "z": np.stack([z0, z1])}
     null = {"idx": idx * 0, "z": np.stack([np.full(z0.shape, 10, np.float32), np.full(z0.shape, 5, np.float32)])}
     pix = np.arange(Ny * Nx)
-    c = select_candidates(real, null, R, pix, (Ny, Nx), _cubic(), ratio=2.0, sep_deg=8.0, link_deg=5.0, max_per_tile=3, min_tiles=2)
+    c = select_candidates(real, null, R, pix, (Ny, Nx), _cubic(), ratio=2.0, sep=np.deg2rad(8.0), link=np.deg2rad(5.0), max_per_tile=3, min_tiles=2)
     assert len(c) == 2
     assert sorted(c.score.tolist()) == [90.0, 110.0]
     assert [sorted(t.tolist()) for t in c.tiles] == [sorted([2 * Nx, 3 * Nx]), [0, 1]]       # strongest first
@@ -168,7 +168,7 @@ def test_refine_candidates_finds_the_orientation():
     from diffractom.experimental import LocalSinglePhaseForwardOperator, LocalSupport
     from diffractom.orientation_search import Candidates, refine_candidates
     ctx, q = _context()
-    cfg = dict(CFG, rotation_angles=(np.arange(60) + 0.5) * 3, eta_angles=(np.arange(60) + 0.5) * 6)
+    cfg = dict(CFG, rotation_angles=np.deg2rad((np.arange(60) + 0.5) * 3), eta_angles=np.deg2rad((np.arange(60) + 0.5) * 6))
     mat = _material()
     U = Rotation.random(random_state=4).as_matrix()
     sig = np.deg2rad(2.0)
@@ -186,7 +186,7 @@ def test_refine_candidates_finds_the_orientation():
                                                pf_mode="generated", ctx=ctx, queue=q)
     tiles = np.array([2 * 7 + 3, 2 * 7 + 4, 3 * 7 + 3, 3 * 7 + 4])       # tiles of 2 voxels on a (6, 7) scoring image
     cand = Candidates(start[None], np.array([1.0]), [tiles], (6, 7))
-    res = refine_candidates(make_local, cand, e, d, np.ones(op.N_Omega, bool), 2, shape, levels=((1.0, 3.0, 2.0), (0.25, 1.0, 2.0)))
+    res = refine_candidates(make_local, cand, e, d, np.ones(op.N_Omega, bool), 2, shape, levels=np.deg2rad(((1.0, 3.0, 2.0), (0.25, 1.0, 2.0))))
     angle = np.degrees(np.arccos(np.clip((np.trace(res.rotations[0].T @ U) - 1) / 2, -1, 1)))
     assert angle < 0.5, angle
     assert clarray is not None

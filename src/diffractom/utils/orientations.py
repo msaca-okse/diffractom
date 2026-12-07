@@ -10,6 +10,7 @@ from scipy.spatial import KDTree
 from scipy.spatial.transform import Rotation
 
 from ..crystallography import point_groups
+from .angles import check_radians, renamed_degree_keywords
 
 
 class OrientationSet:
@@ -26,7 +27,7 @@ class OrientationSet:
         if m.ndim != 3 or m.shape[1:] != (3, 3):
             raise ValueError(f"matrices must have shape (K, 3, 3), not {m.shape}")
         self.matrices = m
-        self.sigmas = np.broadcast_to(np.asarray(sigma, dtype=np.float64), (len(m),)).copy()
+        self.sigmas = np.broadcast_to(np.asarray(check_radians(sigma, "sigma"), dtype=np.float64), (len(m),)).copy()
         self.symmetry = symmetry
         if symmetry is not None:
             point_groups.for_crystal_system(symmetry)
@@ -51,21 +52,24 @@ class OrientationSet:
         return cls.from_rotations(Rotation.from_matrix(m), sigma, symmetry)
 
     @classmethod
-    def uniform(cls, resolution_deg: float, symmetry: str, sigma) -> "OrientationSet":
+    @renamed_degree_keywords(resolution_deg="resolution")
+    def uniform(cls, resolution: float, symmetry: str, sigma) -> "OrientationSet":
         """A uniform grid of the fundamental zone of the crystal system's point group: the cubochoric sampling
-        (Rosca et al. 2014, through orix.sampling.get_sample_fundamental; needs orix). Every orientation lies
-        within about resolution_deg of a grid point; neighbors are about 0.7 resolution_deg apart. The number of
-        orientations grows as resolution_deg**-3 (cubic: 30 443 at 3 degrees, 100 347 at 2 degrees). sigma: the
-        kernel width (radians), one value or one per orientation."""
+        (Rosca et al. 2014, through orix.sampling.get_sample_fundamental; needs orix). resolution (radians): every
+        orientation lies within about this angle of a grid point; neighbors are about 0.7 resolution apart. The
+        number of orientations grows as resolution**-3 (cubic: 30 443 at np.deg2rad(3), 100 347 at np.deg2rad(2)).
+        sigma: the kernel width (radians), one value or one per orientation."""
         from ..odf_basis import uniform_fundamental_zone
-        q = uniform_fundamental_zone(resolution_deg, symmetry, method="cubochoric")
+        check_radians(sigma, "sigma")
+        q = uniform_fundamental_zone(resolution, symmetry, method="cubochoric")
         return cls.from_rotations(Rotation.from_quat(q), sigma, symmetry)
 
     @classmethod
     def random_fundamental_zone(cls, n: int, symmetry: str, sigma, seed=None) -> "OrientationSet":
         """n uniformly random orientations, each mapped into the fundamental zone of the crystal system's point group
-        (the symmetry equivalent U S closest to the identity). seed: an int or numpy RandomState (None: numpy's global
-        random state, as np.random.seed sets it)."""
+        (the symmetry equivalent U S closest to the identity); sigma: the kernel width (radians). seed: an int or numpy
+        RandomState (None: numpy's global random state, as np.random.seed sets it)."""
+        check_radians(sigma, "sigma")
         pg = point_groups.matrices(symmetry)
         R = Rotation.random(n, random_state=seed).as_matrix()
         products = np.einsum('nij,gjk->ngik', R, pg)              # (n, G, 3, 3)
@@ -104,9 +108,10 @@ class OrientationSet:
         return s
 
     # ---------------- operations ----------------
-    def prune(self, theta_deg: float, target: int | None = None, symmetry: str | None = "default") -> "OrientationSet":
-        """Greedy thinning (in order): keep an orientation unless it lies within theta_deg of one already kept; stop
-        once ``target`` are kept. Returns the kept orientations.
+    @renamed_degree_keywords(theta_deg="theta")
+    def prune(self, theta: float, target: int | None = None, symmetry: str | None = "default") -> "OrientationSet":
+        """Greedy thinning (in order): keep an orientation unless it lies within theta (radians) of one already kept;
+        stop once ``target`` are kept. Returns the kept orientations.
 
         symmetry: distances as misorientations under this crystal system's symmetry (R and R S are the same
         orientation), so equivalents across the fundamental-zone boundary count as close too. Default: the set's own
@@ -125,7 +130,7 @@ class OrientationSet:
         else:
             q_full = q
         q_full = np.vstack([q_full, -q_full])
-        radius = 2.0 * np.sin(np.deg2rad(theta_deg) / 4.0)     # quaternion distance of a misorientation theta
+        radius = 2.0 * np.sin(check_radians(theta, "theta") / 4.0)     # quaternion distance of a misorientation theta
         kd = KDTree(q_full)
         # symmetry None: neighbors mark their row of q_full (an antipodal copy marks row j + N, never visited);
         # with a symmetry every equivalent marks its orientation (row j -> j % N)

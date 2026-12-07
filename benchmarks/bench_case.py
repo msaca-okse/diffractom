@@ -115,7 +115,7 @@ def main():
         if mode == "stream":
             if not new_layout:
                 raise RuntimeError("stream mode needs a version with op.coeff_shape")
-            from diffractom import estimate_L_power_streamed
+            from diffractom.optimization.streaming import estimate_L_power_streamed
             x_host = np.zeros(op.coeff_shape, np.float32)
             phase("forward", lambda: op.direct(x_host))
             phase("adjoint", lambda: op.adjoint(b_host))
