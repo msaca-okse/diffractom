@@ -35,6 +35,28 @@ REFLECTION_DTYPE = np.dtype([
 ])
 
 
+def _order_reflections(key, hkl, rel_tol=1e-9):
+    """Sort order by key (2θ, or -d), deterministic across machines: keys equal to rel_tol (families with the same
+    d-spacing that are not symmetry-equivalent, e.g. hkl / khl in 6/m, 4/m, -3) are ordered by hkl instead of by
+    last-bit float noise, which differs between CPUs (index files made on one machine picked other reflections on
+    another, 2026-12-07)."""
+    key = np.asarray(key, dtype=float)
+    order = np.argsort(key, kind="stable")
+    if key.size < 2:
+        return order
+    tol = rel_tol * max(float(np.abs(key).max()), 1e-300)
+    ks = key[order]
+    start = 0
+    for i in range(1, key.size + 1):
+        if i == key.size or ks[i] - ks[start] > tol:
+            if i - start > 1:
+                grp = order[start:i]
+                h = hkl[grp]
+                order[start:i] = grp[np.lexsort((h[:, 2], h[:, 1], h[:, 0]))]
+            start = i
+    return order
+
+
 def _resolve_inputs(*, wavelength_A=None, energy_keV=None, min_two_theta=None, max_two_theta=None, q_min=None,
                     q_max=None, hkl_list=None) -> tuple:
     """(q_min, q_max, wavelength_A) from the reflection-selection arguments of the factories."""
@@ -439,8 +461,8 @@ class Material:
         if not np.any(mask):
             raise ValueError("All reflections were filtered out. Check intensity_cutoff_fraction, q range, or crystal "
                              "system.")
-        order = np.argsort(two_theta[mask] if wavelength_A is not None else -d_fam[mask])
-        sel = np.flatnonzero(mask)[order]
+        sel = np.flatnonzero(mask)
+        sel = sel[_order_reflections(two_theta[sel] if wavelength_A is not None else -d_fam[sel], hkl_arr[sel])]
         self.reflections = np.empty(len(sel), dtype=REFLECTION_DTYPE)
         self.reflections['hkl'] = hkl_arr[sel]
         self.reflections['multiplicity'] = mults[sel]
@@ -448,6 +470,22 @@ class Material:
         self.reflections['two_theta'] = two_theta[sel]
         self.reflections['sf_squared'] = sf_sq[sel]
         self._update_operator_arrays()
+
+    def reflection_index(self, hkl) -> int | np.ndarray:
+        """Position of the family of hkl (any member, e.g. as stored with a window or ring list) in self.reflections;
+        one hkl -> int, an (n, 3) array -> int array. Raises KeyError if the family is not among the reflections.
+        Store hkl rather than positions: the positions change with the q range and the intensity cut."""
+        ops = self.hkl_operations if self.hkl_operations is not None else hkl_operations_for_system(self.crystal_system)
+        pos = {tuple(int(v) for v in h): i for i, h in enumerate(self.reflections['hkl'])}
+        h = np.asarray(hkl, dtype=int)
+        one = h.ndim == 1
+        out = []
+        for row in np.atleast_2d(h):
+            key = min(equivalent_hkls(tuple(int(v) for v in row), ops))
+            if key not in pos:
+                raise KeyError(f"reflection {tuple(int(v) for v in row)} is not among the reflections of {self.name!r}")
+            out.append(pos[key])
+        return out[0] if one else np.array(out)
 
     def filter_extinct(self, rhombohedral_axes: str = "hexagonal") -> None:
         """Drop the reflections the lattice centering forbids (integral extinctions; glide and screw extinctions
