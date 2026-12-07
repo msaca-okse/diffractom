@@ -176,12 +176,13 @@ N_Omega, My, N_eta, N_rings = data.shape
 cfg = {
     "Nx": 99, "Ny": 99,                 # reconstruction grid (voxel size = translation step)
     "translations": np.arange(My),      # positions of the translation scan (any unit); rotation axis in the middle
-    # angles in radians: the center of every rotation bin and of every azimuthal bin
+    # sample rotation, in radians: the rotation angle at the center of every rotation bin (here 0 to 180 deg)
     "rotation_angles": np.deg2rad((np.arange(N_Omega) + 0.5) * 180 / N_Omega),
     "rotation_motion": "continuous",    # the sample turns during each exposure ("step": it stands still)
+    # detector, in radians: the azimuth eta around the rings at the center of every azimuthal bin (0 to 360 deg)
     "eta_angles": np.deg2rad((np.arange(N_eta) + 0.5) * 360 / N_eta),
-    "eta_0_direction": [0, -1, 0],      # azimuth 0
-    "eta_90_direction": [0, 0, -1],     # azimuth pi / 2
+    "eta_0_direction": [0, -1, 0],      # where eta = 0 points on the detector
+    "eta_90_direction": [0, 0, -1],     # where eta = 90 deg points
 }
 
 # the material also gives the operator its wavelength
@@ -195,7 +196,7 @@ mat = Material.from_lattice_parameters(
 grid = OrientationSet.from_matrices(np.load("examples/simulated/apriori_grid.npy"),
                                     np.deg2rad(0.5))
 
-# a material without atoms: every ring of the data is normalized to the same total
+# the forward model: coefficients x (K, Ny, Nx) -> data (N_Omega, My, N_eta, N_rings)
 op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid)
 
 b = data                 # (N_Omega, My, N_eta, N_rings)

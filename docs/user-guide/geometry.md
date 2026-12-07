@@ -5,8 +5,8 @@
 ```
 
 The frame is fixed: the beam runs along +x and the sample turns about +z (a positive rotation angle turns it
-counterclockwise seen from +z). The scan is described by a plain dictionary, `cfg`. Pick a voxel in the figure and
-change the rotation range, `rotation_axis_position` or the azimuth directions: the printed `cfg` and the two formulas
+counterclockwise seen from +z). The scan is described by a plain dictionary, `cfg`. Move the voxel and change the
+rotation range, `rotation_axis_position` or the azimuth directions: the printed `cfg` and the two formulas below it
 follow. The operators evaluate the same formulas.
 
 ## The `cfg` dictionary
@@ -43,10 +43,12 @@ their defaults ({doc}`memory`).
 ## From the scan to the image
 
 diffractom assumes that a larger translation (the order of `translations`) moves the sample towards +y in the lab
-frame. If your translation motor runs the other way, the map comes out turned by 180° about the rotation axis. The
-voxel `x[k, iy, ix]` sits at the sample coordinates x = −(ix − c), y = iy − c, with c = (Nx − 1)/2.
+frame. If your translation motor runs the other way, the map comes out turned by 180° about the rotation axis.
 
-- k numbers the orientations of the basis; `x[k]` is the coefficient image of orientation k.
+- k numbers the orientations of the basis; `x[k]` is the coefficient image of orientation k, an array of rows
+  `iy` and columns `ix`. The voxel `x[k, iy, ix]` sits at the sample coordinates x = −(ix − (Nx − 1)/2),
+  y = iy − (Ny − 1)/2 (in voxels from the rotation axis). So `plt.imshow(x[k])` shows the slice seen from +z,
+  turned by 180° (x points left, y down); `plt.imshow(x[k, ::-1, ::-1])` shows it with x to the right and y up.
 - A *segment* is one azimuthal bin η of one ring.
 - θ is half the scattering angle of a ring and v the plane normal, in the sample frame, that the detector measures
   at (ω, η). A crystal diffracts there when one of its plane normals lies along v.
