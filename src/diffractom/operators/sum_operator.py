@@ -36,8 +36,10 @@ class SumOperator:
             if o.queue.context.int_ptr != self.ctx.int_ptr:
                 raise ValueError("the operators must share one OpenCL context")
         self.Nx, self.Ny = int(self.ops[0].Nx), int(self.ops[0].Ny)
-        if any((int(o.Nx), int(o.Ny)) != (self.Nx, self.Ny) for o in self.ops):
-            raise ValueError("the operators' images differ in size (Nx, Ny)")
+        local = all(getattr(o, "coefficient_layout", "dense") == "local" for o in self.ops)
+        if not local and any((int(o.Nx), int(o.Ny)) != (self.Nx, self.Ny) for o in self.ops):
+            raise ValueError("the operators' images differ in size (Nx, Ny): allowed only for local-basis operators "
+                             "(flat coefficients; Nx, Ny are then the first operator's)")
         self.shapes = [tuple(o.coeff_shape) for o in self.ops]
         self.n = [int(np.prod(s)) for s in self.shapes]
         self.off = np.r_[0, np.cumsum(self.n)].astype(np.int64)
