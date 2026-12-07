@@ -4,6 +4,16 @@
 
 Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3.0.dev0 d4f7ffe) except where noted.
 
+### Your own axes: cfg keys beam_direction and rotation_axis
+- New optional cfg keys `beam_direction` (default `[1, 0, 0]`) and `rotation_axis` (default `[0, 0, 1]`): the beam and
+  the rotation axis in the user's axes (a beamline's, e.g. cSAXS: beam `[0, 0, 1]`, axis `[0, 1, 0]`; or the sample's
+  RD, TD, ND). `eta_0_direction` / `eta_90_direction`, the orientations of the basis and `op.orientations` (new: the
+  basis orientations, refined ones included, as (K, 3, 3) matrices) are then in those axes; the operators convert at
+  the boundary and work in the default axes inside (`Scan.frame`). Without the keys nothing changes (bitwise).
+  `geometry_from_pyfai(..., frame=cfg)` returns the eta directions in the cfg's axes. The differentiable tools
+  (`set_pf_parameters`, `rotate_orientations`, `op.grid_rot_cpu`) stay in the default axes.
+- orix is a required dependency (was optional: `.[odf]`, `.[examples]`); `OrientationSet.uniform` needs it.
+
 ### Angles in radians, normalized="auto", wavelength from the material (round 3)
 - Every angle in diffractom is in radians, except the lattice angles alpha, beta, gamma of a unit cell (degrees, as
   in CIF files). Before, these were in degrees: the cfg angles `rotation_angles`, `rotation_bin_width`, `eta_angles`

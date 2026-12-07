@@ -55,7 +55,7 @@ class OrientationSet:
     @renamed_degree_keywords(resolution_deg="resolution")
     def uniform(cls, resolution: float, symmetry: str, sigma) -> "OrientationSet":
         """A uniform grid of the fundamental zone of the crystal system's point group: the cubochoric sampling
-        (Rosca et al. 2014, through orix.sampling.get_sample_fundamental; needs orix). resolution (radians): every
+        (Rosca et al. 2014, through orix.sampling.get_sample_fundamental). resolution (radians): every
         orientation lies within about this angle of a grid point; neighbors are about 0.7 resolution apart. The
         number of orientations grows as resolution**-3 (cubic: 30 443 at np.deg2rad(3), 100 347 at np.deg2rad(2)).
         sigma: the kernel width (radians), one value or one per orientation."""
