@@ -159,14 +159,18 @@ class FISTAHuber:
     """
 
     def __init__(self, operator, *, prox_kind="nonneg", lam=0.0, L=None, tau=None, tv_niter=50, huber_delta=1e-2,
-                 support="fov", fused=True, stream_threads=None, fuse_next_forward=True):
+                 support="fov", fused=True, stream_threads=None, fuse_next_forward=True, l1=0.0):
         """Set up FISTA-Huber solver.
 
         Parameters
         ----------
         operator : SinglePhaseForwardOperator, LocalSinglePhaseForwardOperator or MatrixTomographicOperator
         prox_kind : str
-            One of 'nonneg', 'l1', 'nonneg_l1', 'nonneg_tv'.
+            One of 'nonneg', 'l1', 'nonneg_l1', 'nonneg_tv', 'tv_metric'. 'nonneg_tv' (diffractom <= 0.4, kept for
+            FISTAHuber): Chambolle's TV prox with weight lam (not lam tau: the objective is f + lam L TV), then
+            x >= 0 and the support. 'tv_metric' (the FISTA solver class): the exact prox of tau (lam TV + l1 sum(x))
+            with x >= 0 on the support (optimization.tv_metric; TV over the support's coefficients, as PDHG and
+            SPDHG), so the objective is f + lam TV + l1 sum(x).
         lam : float
             Regularisation weight.
         L : float, optional
@@ -217,8 +221,11 @@ class FISTAHuber:
         self.k_huber_loss = cl.Kernel(self.fista_prg, "huber_loss")
 
         self.prox_kernels = ProxKernels(self.ctx)
-        if prox_kind == "nonneg_tv" and getattr(operator, "coefficient_layout", "dense") != "dense":
-            raise ValueError("prox_kind 'nonneg_tv' needs (K, Ny, Nx) coefficient images")
+        if prox_kind in ("nonneg_tv", "tv_metric") and getattr(operator, "coefficient_layout", "dense") != "dense":
+            raise ValueError(f"prox_kind {prox_kind!r} needs (K, Ny, Nx) coefficient images")
+        self.l1 = float(l1)
+        if self.l1 and prox_kind != "tv_metric":
+            raise ValueError("l1 is the L1 weight next to TV (prox_kind 'tv_metric'); use prox_kind 'nonneg_l1' and lam")
         self.support_gpu = support_mask_to_gpu(self.queue, operator, support)
         self.tv_kernels = TVProxKernels(self.ctx)
 
@@ -283,6 +290,11 @@ class FISTAHuber:
                     return_stats=True
                 )
                 self._last_tv_residual = tv_res
+
+            elif self.prox_kind == "tv_metric":
+                b = self._tv_buffers
+                cl.enqueue_copy(self.queue, b["z"].data, x_gpu.data)
+                b["tvm"].prox(x_gpu, b["z"], None, b["E"], th=self.tau, lam=self.l1)
 
             else:
                 raise ValueError(f"Unknown prox_kind: {self.prox_kind}")
@@ -364,6 +376,14 @@ class FISTAHuber:
             g_batch = None
 
         # TV buffers: allocate once per run, reuse each iter
+        if self.prox_kind == "tv_metric":
+            from .tv_metric import MetricTV
+            E = clarray.empty(q, x.shape, np.float32)
+            E.fill(1.0)
+            if self.support_gpu is not None:
+                apply_support(q, self.prox_kernels, E, self.support_gpu)
+            self._tv_buffers = {"z": clarray.empty(q, x.shape, np.float32), "E": E,
+                                "tvm": MetricTV(q, x.shape, self.lam, self.tv_niter)}
         if self.prox_kind == "nonneg_tv":
             self._tv_buffers = {
                 "y":  clarray.empty(q, x.shape, np.float32),
@@ -487,6 +507,10 @@ class FISTAHuber:
                 else:
                     gval = self.lam * float(clarray.sum(clmath.fabs(x)).get())
 
+            elif self.prox_kind == "tv_metric":
+                tvb = self._tv_buffers
+                gval = self.lam * tvb["tvm"].value(x, tvb["E"]) + self.l1 * float(clarray.sum(x).get())
+
             elif self.prox_kind == "nonneg_tv" and self.lam != 0.0:
                 tvb = self._tv_buffers
                 K, Ny, Nx = map(int, x.shape)
@@ -579,6 +603,11 @@ class FISTAHuber:
         for arr in uploaded:  # data and weights uploaded from NumPy arrays
             arr.base_data.release()
 
+        if self.prox_kind == "tv_metric":
+            self._tv_buffers["tvm"].free()
+            for k_ in ("z", "E"):
+                self._tv_buffers[k_].base_data.release()
+            del self._tv_buffers
         if self.prox_kind == "nonneg_tv":
             for arr in self._tv_buffers.values():
                 arr.base_data.release()

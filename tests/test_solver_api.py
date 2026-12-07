@@ -36,6 +36,14 @@ def test_loss_values():
     assert np.isclose(p(mu, per_point=True), poisson_deviance(b, mu, gain=2.0, weights=w, rows=rows, per_point=True))
 
 
+def test_least_squares_is_huber_without_delta():
+    b, mu, w = _data()
+    assert isinstance(LeastSquares(b), Huber) and Huber(b).huber_delta == np.inf
+    assert np.isclose(LeastSquares(b, weights=w)(mu), Huber(b, weights=w)(mu), rtol=1e-12)
+    with pytest.raises(ValueError):
+        Huber(b, 0.0)
+
+
 def test_solver_weights_mask_held_out_rows():
     b, _, w = _data()
     rows = np.array([True, False, True, True, False, True])
@@ -45,14 +53,13 @@ def test_solver_weights_mask_held_out_rows():
 
 
 def test_unsupported_combinations_raise():
+    """Every solver takes every loss with L1 and TV; TreeTV (experimental, local basis) is SPDHG's only."""
+    from diffractom import TreeTV
     b, _, _ = _data()
     op = object()
-    with pytest.raises(NotImplementedError, match="PDHG with a Huber loss"):
-        PDHG(op, Huber(b, 1.0))
-    with pytest.raises(NotImplementedError, match="SPDHG with a Huber loss"):
-        SPDHG(op, Huber(b, 1.0))
-    with pytest.raises(NotImplementedError, match="does not support TV"):
-        FISTA(op, Poisson(b), TV(0.1))
+    for solver in (FISTA, PDHG, OSEM):
+        with pytest.raises(NotImplementedError, match="TreeTV"):
+            solver(op, Poisson(b), TreeTV(object(), 0.1))
     with pytest.raises(TypeError):
         FISTA(op, b)
     with pytest.raises(TypeError):

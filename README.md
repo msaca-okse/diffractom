@@ -21,7 +21,8 @@ deformed samples, where the spots merge into rings.
   Radon transform then sums the pixels along the beam at every translation.
 - **Inverse problem.** The default data term is the Poisson likelihood of the detected photons, minimised for
   non-negative coefficients by stochastic primal-dual iterations over subsets of the rotation angles (SPDHG).
-  Least-squares and Huber data terms (FISTA, also with ℓ1 or total-variation regularisation) are available.
+  Least-squares and Huber data terms are available too; every solver takes every data term, with ℓ1 and
+  total-variation regularization.
 - **Crystal frame.** Orientation matrices U map the crystal Cartesian frame to the sample frame, with the
   crystal frame of ImageD11 (Busing & Levy: a* along x, b* in the xy-plane, c along z), so U from ImageD11
   indexing can be used directly. Before version 0.3 diffractom put a along x, which differs for hexagonal,
@@ -195,19 +196,21 @@ solver = SPDHG(op, loss, TV(0.1), subsets=8)     # regularizers: L1(weight), TV(
 x = solver.run(30)                               # from x0=None (zeros) or x0=x
 ```
 
-| solver | loss | regularizers | step parameters |
-|---|---|---|---|
-| `SPDHG(op, loss, reg, subsets=M)` (recommended) | Poisson | L1, TV, TreeTV | `rho="auto"` |
-| `PDHG(op, loss, reg)` | Poisson | L1 | `rho="auto"` |
-| `FISTA(op, loss, reg)` | LeastSquares, Huber | L1, TV | `L="auto"` (power iteration) |
-| `FISTA(op, loss, reg)` | Poisson | L1 | none (backtracking) |
-| `OSEM(op, loss, reg, subsets=M)` | Poisson | L1 | none |
+Every solver takes every loss (`Poisson`, `Huber`; `LeastSquares` is `Huber`
+without `delta`) with `L1`, `TV` or both, and they reach the same minimum:
+
+| solver | when |
+|---|---|
+| `SPDHG(op, loss, reg, subsets=M)` | the default: the fewest passes over the data |
+| `PDHG(op, loss, reg)` | deterministic primal-dual |
+| `FISTA(op, loss, reg)` | accelerated proximal gradient |
+| `OSEM(op, loss, reg, subsets=M)` | multiplicative updates (EM; `subsets=None`: MLEM) |
 
 The coefficients are always non-negative (and zero outside `support`, see above).
-The step parameters are set automatically and `solver.describe()` reports them;
-other combinations raise an error. A loss also scores a prediction:
-`loss(op.direct(x), rows=held, per_point=True)`. The solver classes of diffractom
-0.4 (`SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`, `OSEMPoisson`, `FISTAHuber`)
+The step parameters are set automatically and `solver.describe()` reports them.
+A loss also scores a prediction: `loss(op.direct(x), rows=held, per_point=True)`.
+`TreeTV(tree, weight)` (experimental, with the local basis) runs with SPDHG.
+The solver classes of diffractom 0.3 (`SPDHGPoisson`, `PDHGPoisson`, `FISTAPoisson`, `OSEMPoisson`, `FISTAHuber`)
 still work and warn that they are deprecated.
 
 Photon-counting data are Poisson distributed, so the Poisson loss (the deviance
@@ -264,11 +267,10 @@ should be modelled (or removed in the reduction) rather than left to the
 orientations. The primal-dual step balance `rho` (`"auto"` by default) is
 discussed in the docstrings of `diffractom.optimization.spdhg_poisson`.
 
-`FISTA` with `LeastSquares(b, weights=...)` or `Huber(b, delta, weights=...)`
-minimizes a weighted least-squares or Huber misfit instead (step 1/L, `L="auto"`
-from a power iteration, or a given `L`), with the regularizers `L1` and `TV`. The
-`weights` are one per segment (eta bin, ring) or one per data point, zero excluding
-it. See [docs/DOCUMENTATION.md](docs/DOCUMENTATION.md) for the full API.
+`LeastSquares(b, weights=...)` or `Huber(b, delta, weights=...)` minimize a
+weighted least-squares or Huber misfit instead, with any solver. The `weights` are
+one per ring, one per segment (eta bin, ring) or one per data point, zero
+excluding it. See [docs/DOCUMENTATION.md](docs/DOCUMENTATION.md) for the full API.
 
 ### Subsets of the rotation angles
 

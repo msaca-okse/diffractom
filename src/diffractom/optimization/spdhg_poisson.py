@@ -54,7 +54,7 @@ import pyopencl.array as clarray
 
 from .fista_poisson import KERNELS as POISSON_KERNELS, _periodic
 from .launch import elementwise, reduction
-from .pdhg_poisson import KERNELS as PDHG_KERNELS, RHO_AUTO
+from .pdhg_poisson import KERNELS as PDHG_KERNELS, RHO_AUTO, rho_least_squares
 from .prox import support_mask_to_gpu
 from .streaming import _Pinned, batch_pass, host_map, streamer_for
 from ..utils.arrays import as_host, check_device, supports_streaming
@@ -85,6 +85,51 @@ __kernel void dual_update_sub(__global float *y, __global float *d, __global con
             const double v = (double)y[i] + (double)si * d[i] + (double)si * r;
             const double dd = v - sc;
             yn = (float)(0.5 * (v + sc - sqrt(dd * dd + 4.0 * (double)si * sc * (double)b[i])));
+        }
+        d[i] = yn - y[i];
+        y[i] = yn;
+    }
+}
+
+// least squares (huber = 0) and Huber (huber = 1, delta in the argument eps): as dual_update_ls / dual_update_huber
+// of PDHGPoisson, on the rows of subset omegas (d: A x in, the dual change out)
+__kernel void dual_update_sub_ls(__global float *y, __global float *d, __global const float *sig,
+                                 __global const float *b, __global const float *w, const ulong pw,
+                                 __global const float *g, const ulong pg, __global const float *bg, const ulong pbg,
+                                 const float eps, __global const int *omegas, const ulong row, const ulong n)
+{
+    for (size_t t = get_global_id(0); t < n; t += get_global_size(0)) {
+        const size_t s = t / row;
+        const size_t i = (size_t)omegas[s] * row + (t - s * row);
+        const float wi = pv2(w, pw, i, 1.0f);
+        const float si = sig[i];
+        float yn = 0.0f;
+        if (wi != 0.0f && si != 0.0f) {
+            const double v = (double)y[i] + (double)si * d[i];
+            const double c = (double)b[i] - (double)pv2(bg, pbg, i, 0.0f);
+            yn = (float)((v - (double)si * c) / (1.0 + (double)si / (double)wi));
+        }
+        d[i] = yn - y[i];
+        y[i] = yn;
+    }
+}
+
+__kernel void dual_update_sub_huber(__global float *y, __global float *d, __global const float *sig,
+                                    __global const float *b, __global const float *w, const ulong pw,
+                                    __global const float *g, const ulong pg, __global const float *bg, const ulong pbg,
+                                    const float delta, __global const int *omegas, const ulong row, const ulong n)
+{
+    for (size_t t = get_global_id(0); t < n; t += get_global_size(0)) {
+        const size_t s = t / row;
+        const size_t i = (size_t)omegas[s] * row + (t - s * row);
+        const float wi = pv2(w, pw, i, 1.0f);
+        const float si = sig[i];
+        float yn = 0.0f;
+        if (wi != 0.0f && si != 0.0f) {
+            const double v = (double)y[i] + (double)si * d[i];
+            const double c = (double)b[i] - (double)pv2(bg, pbg, i, 0.0f);
+            const double lim = (double)wi * (double)delta;
+            yn = (float)fmin(lim, fmax(-lim, (v - (double)si * c) / (1.0 + (double)si / (double)wi)));
         }
         d[i] = yn - y[i];
         y[i] = yn;
@@ -300,7 +345,7 @@ class SPDHGPoisson:
     """SPDHG over omega subsets for the Poisson deviance (module docstring)."""
 
     def __init__(self, operator, *, subsets=8, prox_kind="nonneg", lam=0.0, support="fov", eps_counts=1e-3, rho="auto",
-                 seed=0, resident="auto", tv=0.0, tv_prob=None, tv_tree=None):
+                 seed=0, resident="auto", tv=0.0, tv_prob=None, tv_tree=None, loss="poisson", huber_delta=np.inf):
         """subsets: the number of interleaved angle subsets, or a list of angle-index arrays (both passed to
         operator.set_omega_subsets, which needs the native or FFT projector and a sparse PF mode; also the
         local-basis operator). Angles in no subset are not fitted (e.g. held out for validation). seed: the order of
@@ -322,7 +367,18 @@ class SPDHGPoisson:
         / 0.1; it fills low-density voxels the data prefer empty). Hence tv = 0 by default. tv_prob: the probability
         of the TV block (default 1 / (M + 1); 0.5 gave the same results there at more TV iterations). tv_tree: an
         OrientationTree (optimization/orientation_tree.py): the hierarchical total variation over its nested orientation
-        cells instead of one image per orientation (local coefficient layout only); tv is then per degree."""
+        cells instead of one image per orientation (local coefficient layout only); tv is then per degree.
+
+        loss: "poisson" (default), "least_squares" (w / 2 (A x + bg - b)^2) or "huber" (w h_delta(A x + bg - b),
+        huber_delta in data units): the dual step of PDHGPoisson's loss of the same name on the subset's rows; the
+        "auto" rho of the last two is PDHGPoisson's for least squares (the weights and the operator's row sums), and
+        lam, tv are then in the units of that loss."""
+        if loss not in ("poisson", "least_squares", "huber"):
+            raise ValueError("loss must be 'poisson', 'least_squares' or 'huber'")
+        if loss == "huber" and not np.isfinite(huber_delta):
+            loss = "least_squares"
+        self.loss_kind = loss
+        self.huber_delta = float(huber_delta)
         if prox_kind not in ("nonneg", "nonneg_l1"):
             raise ValueError("SPDHGPoisson supports prox_kind 'nonneg' and 'nonneg_l1'")
         if not (resident in ("auto", "all", "none") or set(resident) <= set(NAMES + TV_NAMES)):
@@ -355,12 +411,17 @@ class SPDHGPoisson:
         self._inv_p_data = float(self.M) if self.tv == 0 else 1.0 / self._p_data
         self._last = None   # the last subset of the previous epoch
         self.support_gpu = support_mask_to_gpu(self.queue, operator, support)
-        self.k = _K(cl.Program(self.ctx, KERNELS).build(),
+        self._prg = cl.Program(self.ctx, KERNELS).build()
+        self.k = _K(self._prg,
                     ("dual_update_sub", "spdhg_update", "tinit", "tmin", "tfinal", "tv_dual_dense",
                      "tv_adjoint_dense", "tv_value_dense", "tv_dual_local", "tv_adjoint_local", "tv_value_local", "tree_sums", "tree_scatter"))
         self.pk = _K(cl.Program(self.ctx, POISSON_KERNELS).build(),
                      ("poisson_value_grad", "support_ones", "project_support"))
-        self.dk = _K(cl.Program(self.ctx, PDHG_KERNELS).build(), ("dual_steps", "set_mask_ones", "mean_counted"))
+        self.dk = _K(cl.Program(self.ctx, PDHG_KERNELS).build(), ("dual_steps", "set_mask_ones", "mean_counted",
+                                                                  "ls_value", "huber_value"))
+        if loss != "poisson":
+            self.k.dual_update_sub = cl.Kernel(self._prg, f"dual_update_sub_{'ls' if loss == 'least_squares' else 'huber'}")
+        self._dual_scalar = np.float32(self.huber_delta if loss == "huber" else eps_counts)
         self.state = None
 
     # ---------------------------------------------------------------- helpers
@@ -386,6 +447,15 @@ class SPDHGPoisson:
 
     def _deviance(self, mu):
         g, l, n, ng = reduction(mu.size)
+        if self.loss_kind == "least_squares":
+            self.dk.ls_value(self.queue, g, l, mu.data, self.b.data, self.w.data, np.uint64(self.pw), self.bg.data,
+                             np.uint64(self.pbg), n, self._part.data, cl.LocalMemory(8 * l[0]))
+            return float(self._part[:ng].get().sum())
+        if self.loss_kind == "huber":
+            self.dk.huber_value(self.queue, g, l, mu.data, self.b.data, self.w.data, np.uint64(self.pw), self.bg.data,
+                                np.uint64(self.pbg), np.float32(self.huber_delta), n, self._part.data,
+                                cl.LocalMemory(8 * l[0]))
+            return float(self._part[:ng].get().sum())
         self.pk.poisson_value_grad(self.queue, g, l, mu.data, self.b.data, self.w.data, np.uint64(self.pw),
                                    self.g.data, np.uint64(self.pg), self.bg.data, np.uint64(self.pbg),
                                    np.float32(self.eps_counts), np.int32(0), np.int32(0), np.float32(1.0), n,
@@ -409,7 +479,7 @@ class SPDHGPoisson:
         n_sub = len(self.subsets[m]) * row
         self.k.dual_update_sub(self.queue, (min(n_sub, 1 << 24),), None, self.y.data, self.D.data, self.sig.data,
                                self.b.data, self.w.data, np.uint64(self.pw), self.g.data, np.uint64(self.pg),
-                               self.bg.data, np.uint64(self.pbg), np.float32(self.eps_counts),
+                               self.bg.data, np.uint64(self.pbg), self._dual_scalar,
                                self.op._sub_omegas[m].data, np.uint64(row), np.uint64(n_sub))
 
     def _choose_resident(self, x_on_gpu, cshape):
@@ -560,7 +630,9 @@ class SPDHGPoisson:
         self.dz = clarray.empty(q, (npix * kmax,), np.float32)
 
         rho = self.rho
-        if rho == "auto":
+        if rho == "auto" and self.loss_kind != "poisson":
+            rho = rho_least_squares(op, self.support_gpu, self.w, self.pw, dshape, cshape)
+        elif rho == "auto":
             rg, rl, rn, rng_ = reduction(int(np.prod(dshape)))
             self.dk.mean_counted(q, rg, rl, self.b.data, self.w.data, np.uint64(self.pw), rn, self._part.data,
                                  cl.LocalMemory(2 * 8 * rl[0]))
@@ -787,7 +859,9 @@ class SPDHGPoisson:
         dz = clarray.empty(q, cshape, np.float32)
 
         rho = self.rho
-        if rho == "auto":
+        if rho == "auto" and self.loss_kind != "poisson":
+            rho = rho_least_squares(op, self.support_gpu, self.w, self.pw, dshape, cshape)
+        elif rho == "auto":
             rg, rl, rn, rng_ = reduction(int(np.prod(dshape)))
             self.dk.mean_counted(q, rg, rl, self.b.data, self.w.data, np.uint64(self.pw), rn, self._part.data,
                                  cl.LocalMemory(2 * 8 * rl[0]))

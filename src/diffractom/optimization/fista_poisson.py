@@ -324,14 +324,17 @@ class FISTAPoisson:
     """
 
     def __init__(self, operator, *, prox_kind="nonneg", lam=0.0, support="fov", eps_counts=1e-3, floor_counts=1.0,
-                 refresh=DEFAULT_REFRESH, refresh_on_failure=True, max_backtracks=60, start="wls", n_start=20):
+                 refresh=DEFAULT_REFRESH, refresh_on_failure=True, max_backtracks=60, start="wls", n_start=20,
+                 tv=0.0, tv_niter=20):
         """
         Parameters
         ----------
         operator : SinglePhaseForwardOperator or another operator with direct_cl / adjoint_cl, coeff_shape and
             data_shape (A >= 0 elementwise, as for every diffraction operator here).
-        prox_kind : 'nonneg' or 'nonneg_l1' (adds lam * sum(x)); the SQS metric is diagonal, so only element-wise
-            proximal operators are available (no TV).
+        prox_kind : 'nonneg' or 'nonneg_l1' (adds lam * sum(x)).
+        tv, tv_niter : the weight of the total variation of every orientation's image (photons per coefficient unit,
+            as lam; 0: none) and the inner iterations of its proximal step in the SQS metric (optimization.tv_metric,
+            warm-started). TV needs the coefficients on the GPU (a pyopencl x0; not streamed).
         support : "fov" (default), None or an (Ny, Nx) boolean array, as in FISTAHuber.
         eps_counts : offset of the prediction in counts (eps_counts * g_i data units): keeps the logarithm finite
             where the model predicts nothing; small compared with one count.
@@ -359,6 +362,10 @@ class FISTAPoisson:
             warnings.warn(f"lam={lam} is ignored with prox_kind={prox_kind!r}; use prox_kind='nonneg_l1'",
                           stacklevel=2)
         self.lam = float(lam) if prox_kind == "nonneg_l1" else 0.0
+        self.tv = float(tv)
+        self.tv_niter = int(tv_niter)
+        if self.tv < 0:
+            raise ValueError("tv must be >= 0")
         self.eps_counts = float(eps_counts)
         self.floor_counts = float(floor_counts)
         self.refresh = tuple(int(r) for r in refresh)
@@ -476,6 +483,8 @@ class FISTAPoisson:
         _, _, _, ng = reduction(max(int(np.prod(dshape)), int(np.prod(cshape))))
         self._part = clarray.empty(q, (3 * ng,), np.float64)
         if streamed:
+            if self.tv > 0:
+                raise ValueError("FISTAPoisson with tv > 0 needs the coefficients on the GPU (a pyopencl x0)")
             return self._run_streamed(x, niter, verbose, diagnostics_interval, state, callback, t_start, uploaded)
 
         # ---- buffers ----
@@ -525,8 +534,19 @@ class FISTAPoisson:
         self._metric(Ax, Axn, xn, D)  # at the starting prediction
         t_metric = time.perf_counter() - t_start
 
+        tvp = None
+        if self.tv > 0:
+            from .tv_metric import MetricTV
+            tvp = MetricTV(q, cshape, self.tv, self.tv_niter)
+            if state is not None and "qx" in state:
+                tvp.qx.set(as_host(state["qx"], cshape, "state['qx']"))
+                tvp.qy.set(as_host(state["qy"], cshape, "state['qy']"))
+
+        def reg(xa, xs):  # lam sum(x) + tv TV(x) (TV over the free coefficients, D > 0)
+            return self.lam * xs + (self.tv * tvp.value(xa, D) if tvp is not None else 0.0)
+
         f_x = self._data_term(Ax, False)
-        F_x = f_x + self.lam * float(clarray.sum(x).get())
+        F_x = f_x + reg(x, float(clarray.sum(x).get()))
         self.iter_stats = []
         n_bt_total, n_restart, n_metric = 0, 0, 0
         red_g, red_l, red_n, red_ng = reduction(x.size)
@@ -539,8 +559,11 @@ class FISTAPoisson:
             n_bt = 0
             local = False  # metric recomputed at y in this iteration
             while True:
-                self.k["metric_step"](q, gx, None, xn.data, y.data, grad.data, D.data, np.float32(theta),
-                                      np.float32(self.lam), nx)
+                if tvp is None:
+                    self.k["metric_step"](q, gx, None, xn.data, y.data, grad.data, D.data, np.float32(theta),
+                                          np.float32(self.lam), nx)
+                else:  # the TV prox in the metric theta D (with the L1 shift)
+                    tvp.prox(xn, y, grad, D, th=theta, lam=self.lam)
                 op.direct_cl(xn, Axn)
                 f_n = self._data_term(Axn, False)
                 self.k["step_sums"](q, red_g, red_l, xn.data, y.data, grad.data, D.data, red_n, self._part.data,
@@ -569,7 +592,7 @@ class FISTAPoisson:
                                        f"{it}, mode {self._mode}: f(y) {f_y:.10e}, f(x_new) {f_n:.10e}, derivative "
                                        f"{lin:.4e}, quadratic term {quad:.4e}, theta {theta:.3g})")
             n_bt_total += n_bt
-            F_n = f_n + self.lam * xsum
+            F_n = f_n + reg(xn, xsum)
             restarted = F_n > F_x
             if restarted:  # function-value restart
                 t_mom = 1.0
@@ -586,7 +609,7 @@ class FISTAPoisson:
             if switch:  # end of the start phase: the deviance from here
                 self._mode = 0
                 f_x = self._data_term(Ax, False)
-                F_x = f_x + self.lam * xsum
+                F_x = f_x + reg(x, xsum)
             refreshed = (it in self.refresh or switch) and k + 1 < niter and self._mode == 0
             if refreshed:  # metric at the current prediction, momentum restart
                 self._metric(Ax, Axn, xn, D)
@@ -611,6 +634,9 @@ class FISTAPoisson:
         q.finish()
         done = len(self.iter_stats)
         self.state = {"it": it0 + done, "t": t_mom, "theta": theta, "y": y.get(), "wls_until": wls_until}
+        if tvp is not None:
+            self.state.update(qx=tvp.qx.get(), qy=tvp.qy.get())
+            tvp.free()
         self.final_stats = {"niter": done, "final_f": f_x, "final_obj": F_x, "backtracks": n_bt_total,
                             "metric_updates_on_failure": n_metric,
                             "adjoint_scale": self.adjoint_scale,

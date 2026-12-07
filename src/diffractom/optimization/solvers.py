@@ -8,20 +8,29 @@ The coefficients are non-negative and zero outside `support` ("fov": the disk se
 constraint; or an (Ny, Nx) bool array). Step sizes are set automatically ("auto"); solver.describe() says what runs
 and with which steps. Advanced options of the algorithms go through **options (see each class).
 
-Available combinations (others raise NotImplementedError):
+Every solver takes every loss (Poisson; Huber, with least squares as LeastSquares = Huber with delta = inf) and the
+regularizers L1 and TV, alone or together; all minimize the same objective (loss + L1 + TV, x >= 0 on the support).
+TreeTV (experimental, with the local basis) is available with SPDHG only. Steps and cost::
 
-    algorithm  loss                         regularizers        notes
-    FISTA      LeastSquares, Huber          L1 or TV            step 1 / L, L = 1.1 x ||A||^2 x max(w) by power iteration
-    FISTA      Poisson                      L1                  diagonal majorizer (SQS) metric with backtracking
-    PDHG       Poisson, LeastSquares        L1                  diagonal preconditioning, rho = sigma / tau
-    SPDHG      Poisson                      L1, TV, TreeTV      angle subsets; held-out angles in no subset
-    OSEM       Poisson                      L1                  multiplicative EM updates: no step size
+    algorithm  steps                                              per iteration
+    FISTA      Huber: 1 / L, L = 1.1 x ||A||^2 x max(w) (power      one forward, one adjoint (TV: its prox, inner
+               iteration); Poisson: diagonal (SQS) metric with      iterations on the coefficients)
+               backtracking
+    PDHG       diagonal preconditioning, rho = sigma / tau           one forward, one adjoint
+    SPDHG      as PDHG, over angle subsets (held-out angles in       an epoch: about one forward and one adjoint
+               no subset)
+    OSEM       multiplicative updates (EM for Poisson, ISRA for      an epoch: one forward and one adjoint (Huber:
+               Huber), no step size                                 two adjoints)
 
 Coefficients x0 (or the returned x): a NumPy array (streamed from host memory through the GPU for operators with
 orientation batches: build the operator with reserve_coefficient_arrays=0) or a pyopencl array (everything on the GPU).
-FISTA with TV cannot stream: a NumPy x0 is copied to the GPU and the result returned as a NumPy array.
+With TV, FISTA and PDHG cannot stream: a NumPy x0 is copied to the GPU and the result returned as a NumPy array (OSEM
+always works on the GPU; SPDHG streams with TV).
 
-The algorithms are the engines FISTAHuber, FISTAPoisson, PDHGPoisson, SPDHGPoisson and OSEMPoisson (same results).
+The algorithms are the engines FISTAHuber, FISTAPoisson, PDHGPoisson, SPDHGPoisson and OSEMPoisson. FISTA with TV uses
+the exact proximal step of the TV weight (FISTAHuber's prox_kind "tv_metric"); the deprecated FISTAHuber with
+prox_kind "nonneg_tv" kept the step of diffractom <= 0.3, whose TV weight was lam x L (FISTAHuber(lam=c) matches
+FISTA(TV(c * L)) approximately).
 """
 from __future__ import annotations
 
@@ -35,28 +44,39 @@ def _zeros(op):
     return np.zeros(op.coeff_shape, np.float32)
 
 
-def _prox(regs, allowed, algorithm, loss):
-    """prox_kind and lam of the engines from the regularizers."""
-    for r in regs:
-        if type(r) not in allowed:
-            raise NotImplementedError(f"{algorithm} with a {type(loss).__name__} loss does not support {type(r).__name__}"
-                                      f" (available: {', '.join(t.__name__ for t in allowed) or 'none'})")
+def _weights(regs, algorithm, tree=False):
+    """The L1 weight, the TV weight and the TreeTV regularizer (or None) of a list of regularizers."""
     kinds = {type(r): r for r in regs}
-    if L1 in kinds and TV in kinds:
-        raise NotImplementedError("L1 and TV together are not available")
-    if TV in kinds and algorithm == "FISTA":
-        return "nonneg_tv", kinds[TV].weight
-    if L1 in kinds:
-        return "nonneg_l1", kinds[L1].weight
-    return "nonneg", 0.0
+    if TreeTV in kinds and not tree:
+        raise NotImplementedError(f"{algorithm} does not support TreeTV (experimental, with the local basis: SPDHG "
+                                  f"only)")
+    if TV in kinds and TreeTV in kinds:
+        raise NotImplementedError("TV and TreeTV together are not available")
+    l1 = kinds[L1].weight if L1 in kinds else 0.0
+    tv = kinds[TV].weight if TV in kinds else 0.0
+    return l1, tv, kinds.get(TreeTV)
 
 
-def _check_loss(loss, kinds, algorithm):
+def _check_loss(loss, algorithm):
     if not isinstance(loss, Loss):
-        raise TypeError(f"{algorithm}: the loss must be LeastSquares, Huber or Poisson, not {type(loss).__name__}")
-    if not isinstance(loss, kinds):
-        raise NotImplementedError(f"{algorithm} with a {type(loss).__name__} loss is not available "
-                                  f"({algorithm} supports {', '.join(k.__name__ for k in kinds)})")
+        raise TypeError(f"{algorithm}: the loss must be Poisson, Huber or LeastSquares, not {type(loss).__name__}")
+
+
+def _loss_kind(loss):
+    """The engines' name of the loss: "poisson", "least_squares" or "huber"."""
+    if isinstance(loss, Poisson):
+        return "poisson"
+    return "least_squares" if not np.isfinite(loss.huber_delta) else "huber"
+
+
+def _on_gpu(op, x0, run):
+    """run(x) with x on the GPU: a NumPy x0 is uploaded and the result returned as NumPy (x0 unchanged)."""
+    import pyopencl.array as clarray
+    if isinstance(x0, clarray.Array):
+        return run(x0)
+    xd = clarray.to_device(op.queue, np.ascontiguousarray(x0, np.float32).reshape(op.coeff_shape))
+    x = run(xd)
+    return x.get() if isinstance(x, clarray.Array) else x
 
 
 class _Solver:
@@ -91,35 +111,40 @@ class _Solver:
 
 
 class FISTA(_Solver):
-    """FISTA (accelerated proximal gradient) for LeastSquares, Huber (with L1 or TV) or Poisson (with L1).
+    """FISTA (accelerated proximal gradient) for any loss with L1 and / or TV.
 
     L : "auto" (1.1 x ||A||^2 x max(w), power iteration) or the Lipschitz constant of the gradient (LeastSquares,
         Huber; or give the step tau = 1 / L as an option); the Poisson loss uses a diagonal majorizer instead (no L).
     options : passed to the engine: FISTAHuber (tv_niter, fused, stream_threads, fuse_next_forward) or FISTAPoisson
-        (floor_counts, refresh, refresh_on_failure, max_backtracks, start, n_start).
+        (floor_counts, refresh, refresh_on_failure, max_backtracks, start, n_start, tv_niter). tv_niter: inner
+        iterations of the TV prox (warm-started; default 50 for Huber, 20 for Poisson).
     run(n_iter, x0=None) -> x
     """
     algorithm = "FISTA"
 
     def __init__(self, operator, loss, regularizer=None, *, support="fov", L="auto", **options):
         super().__init__(operator, loss, regularizer, support=support)
-        _check_loss(loss, (LeastSquares, Huber, Poisson), "FISTA")
+        _check_loss(loss, "FISTA")
+        l1, tv, _ = _weights(self.regularizers, "FISTA")
+        self._tv = tv
         if isinstance(loss, Poisson):
             from .fista_poisson import FISTAPoisson
-            prox_kind, lam = _prox(self.regularizers, (L1,), "FISTA", loss)
-            self.engine = FISTAPoisson(operator, prox_kind=prox_kind, lam=lam, support=support,
-                                       eps_counts=loss.eps_counts, **options)
+            self.engine = FISTAPoisson(operator, prox_kind="nonneg_l1" if l1 else "nonneg", lam=l1, support=support,
+                                       eps_counts=loss.eps_counts, tv=tv, **options)
             self.L = None
         else:
             from .fista_huber import FISTAHuber
-            prox_kind, lam = _prox(self.regularizers, (L1, TV), "FISTA", loss)
+            if tv:
+                prox_kind, lam, extra = "tv_metric", tv, {"l1": l1}
+            else:
+                prox_kind, lam, extra = ("nonneg_l1" if l1 else "nonneg"), l1, {}
             auto = isinstance(L, str) and L == "auto"
             if auto and options.get("tau") is not None:
                 self.L = None                       # a given step tau (= 1 / L)
             else:
                 self.L = self._lipschitz() if auto else float(L)
             self.engine = FISTAHuber(operator, prox_kind=prox_kind, lam=lam, L=self.L, huber_delta=loss.huber_delta,
-                                     support=support, **options)
+                                     support=support, **extra, **options)
 
     def _lipschitz(self):
         from ..utils.arrays import supports_streaming
@@ -144,8 +169,10 @@ class FISTA(_Solver):
         x0 = _zeros(self.op) if x0 is None else x0
         w = self.loss.solver_weights()
         if isinstance(self.loss, Poisson):
-            return self.engine.run(x0, self.loss.b, n_iter, weights=w, gain=self.loss.gain,
-                                   background=self.loss.background, **run_options)
+            def run(x):
+                return self.engine.run(x, self.loss.b, n_iter, weights=w, gain=self.loss.gain,
+                                       background=self.loss.background, **run_options)
+            return _on_gpu(self.op, x0, run) if self._tv else run(x0)
         import pyopencl.array as clarray
         if not self.engine.fused and not isinstance(x0, clarray.Array):
             # TV (or fused=False) cannot stream the coefficients: run on the GPU, NumPy in and out (x0 unchanged)
@@ -156,26 +183,28 @@ class FISTA(_Solver):
 
 
 class PDHG(_Solver):
-    """Primal-dual hybrid gradient (Chambolle-Pock, diagonal preconditioning) for the Poisson or the least-squares loss
-    (with L1). No step size to choose and no power iteration.
+    """Primal-dual hybrid gradient (Chambolle-Pock, diagonal preconditioning) for any loss with L1 and / or TV (a second
+    dual block). No step size to choose and no power iteration.
 
-    rho : "auto" or sigma / tau. Poisson: 3e4 / mean(b)^2 (the mean over the counted data); least squares: 1e-4 x (the
-        mean over the counted data of w (A 1))^2.
+    rho : "auto" or sigma / tau. Poisson: 3e4 / mean(b)^2 (the mean over the counted data); Huber and least squares:
+        1e-4 x (the mean over the counted data of w (A 1))^2.
     run(n_iter, x0=None) -> x
     """
     algorithm = "PDHG"
 
     def __init__(self, operator, loss, regularizer=None, *, support="fov", rho="auto"):
         super().__init__(operator, loss, regularizer, support=support)
-        _check_loss(loss, (Poisson, LeastSquares), "PDHG")
-        prox_kind, lam = _prox(self.regularizers, (L1,), "PDHG", loss)
+        _check_loss(loss, "PDHG")
+        l1, tv, _ = _weights(self.regularizers, "PDHG")
+        self._tv = tv
+        prox_kind = "nonneg_l1" if l1 else "nonneg"
         from .pdhg_poisson import PDHGPoisson
         if isinstance(loss, Poisson):
-            self.engine = PDHGPoisson(operator, prox_kind=prox_kind, lam=lam, support=support,
-                                      eps_counts=loss.eps_counts, rho=rho)
+            self.engine = PDHGPoisson(operator, prox_kind=prox_kind, lam=l1, support=support,
+                                      eps_counts=loss.eps_counts, rho=rho, tv=tv)
         else:
-            self.engine = PDHGPoisson(operator, prox_kind=prox_kind, lam=lam, support=support, rho=rho,
-                                      loss="least_squares")
+            self.engine = PDHGPoisson(operator, prox_kind=prox_kind, lam=l1, support=support, rho=rho,
+                                      loss=_loss_kind(loss), huber_delta=loss.huber_delta, tv=tv)
 
     @property
     def rho(self):
@@ -188,9 +217,12 @@ class PDHG(_Solver):
         """n_iter iterations from x0 (default zeros); returns x. run_options: verbose, diagnostics_interval, callback,
         state."""
         x0 = _zeros(self.op) if x0 is None else x0
-        return self.engine.run(x0, self.loss.b, n_iter, weights=self.loss.solver_weights(),
-                               gain=getattr(self.loss, "gain", None), background=getattr(self.loss, "background", None),
-                               **run_options)
+
+        def run(x):
+            return self.engine.run(x, self.loss.b, n_iter, weights=self.loss.solver_weights(),
+                                   gain=getattr(self.loss, "gain", None),
+                                   background=getattr(self.loss, "background", None), **run_options)
+        return _on_gpu(self.op, x0, run) if self._tv else run(x0)
 
 
 def _subsets(loss, subsets):
@@ -204,11 +236,11 @@ def _subsets(loss, subsets):
 
 
 class SPDHG(_Solver):
-    """Stochastic PDHG over interleaved subsets of the rotation angles for the Poisson loss (with L1, TV or TreeTV).
-    An epoch costs about one forward and one adjoint.
+    """Stochastic PDHG over interleaved subsets of the rotation angles for any loss with L1 and / or TV (or TreeTV,
+    experimental, with the local basis). An epoch costs about one forward and one adjoint.
 
     subsets : the number of interleaved angle subsets (of the loss's fitted rows), or a list of angle-index arrays.
-    rho : "auto" (3e4 / mean(b)^2) or sigma / tau.
+    rho : "auto" (as PDHG's) or sigma / tau.
     options : passed to SPDHGPoisson (seed, resident, tv_prob).
     run(n_epochs, x0=None) -> x
     """
@@ -216,20 +248,16 @@ class SPDHG(_Solver):
 
     def __init__(self, operator, loss, regularizer=None, *, subsets=8, support="fov", rho="auto", **options):
         super().__init__(operator, loss, regularizer, support=support)
-        _check_loss(loss, (Poisson,), "SPDHG")
-        regs = {type(r): r for r in self.regularizers}
-        for t in regs:
-            if t not in (L1, TV, TreeTV):
-                raise NotImplementedError(f"SPDHG does not support {t.__name__}")
-        if TV in regs and TreeTV in regs:
-            raise NotImplementedError("TV and TreeTV together are not available")
-        tv = regs[TV].weight if TV in regs else regs[TreeTV].weight if TreeTV in regs else 0.0
-        tv_tree = regs[TreeTV].tree if TreeTV in regs else None
+        _check_loss(loss, "SPDHG")
+        l1, tv, tree = _weights(self.regularizers, "SPDHG", tree=True)
+        if tree is not None:
+            tv = tree.weight
         from .spdhg_poisson import SPDHGPoisson
+        extra = {"eps_counts": loss.eps_counts} if isinstance(loss, Poisson) else \
+            {"loss": _loss_kind(loss), "huber_delta": loss.huber_delta}
         self.engine = SPDHGPoisson(operator, subsets=_subsets(loss, subsets),
-                                   prox_kind="nonneg_l1" if L1 in regs else "nonneg",
-                                   lam=regs[L1].weight if L1 in regs else 0.0, support=support,
-                                   eps_counts=loss.eps_counts, rho=rho, tv=tv, tv_tree=tv_tree, **options)
+                                   prox_kind="nonneg_l1" if l1 else "nonneg", lam=l1, support=support,
+                                   rho=rho, tv=tv, tv_tree=tree.tree if tree is not None else None, **extra, **options)
 
     @property
     def rho(self):
@@ -244,29 +272,34 @@ class SPDHG(_Solver):
         """n_epochs passes over all subsets from x0 (default zeros); returns x. run_options: verbose,
         diagnostics_interval, callback, state."""
         x0 = _zeros(self.op) if x0 is None else x0
-        return self.engine.run(x0, self.loss.b, n_epochs, weights=self.loss.weights, gain=self.loss.gain,
-                               background=self.loss.background, **run_options)
+        return self.engine.run(x0, self.loss.b, n_epochs, weights=self.loss.weights,
+                               gain=getattr(self.loss, "gain", None),
+                               background=getattr(self.loss, "background", None), **run_options)
 
 
 class OSEM(_Solver):
-    """Ordered-subsets EM (MLEM with subsets=None) for the Poisson loss (with L1): multiplicative updates, no step
-    size, x stays non-negative.
+    """Ordered-subsets EM (MLEM with subsets=None) for any loss with L1 and / or TV: multiplicative updates (EM for
+    the Poisson loss, ISRA for Huber and least squares), no step size, x stays non-negative. TV: the EM-TV step
+    (optimization.osem_poisson). The weights enter per subset as weight / M (the same objective as the other
+    solvers).
 
     subsets : the number of interleaved angle subsets (of the loss's fitted rows), a list of angle-index arrays, or
         None (MLEM over the fitted angles).
-    options : passed to OSEMPoisson (seed, store_sensitivities).
+    options : passed to OSEMPoisson (seed, store_sensitivities, tv_niter).
     run(n_epochs, x0=None, start_floor=0.01) -> x
     """
     algorithm = "OSEM"
 
     def __init__(self, operator, loss, regularizer=None, *, subsets=8, support="fov", **options):
         super().__init__(operator, loss, regularizer, support=support)
-        _check_loss(loss, (Poisson,), "OSEM")
-        prox_kind, lam = _prox(self.regularizers, (L1,), "OSEM", loss)
+        _check_loss(loss, "OSEM")
+        l1, tv, _ = _weights(self.regularizers, "OSEM")
         from .osem_poisson import OSEMPoisson
         self._mlem = subsets is None
-        self.engine = OSEMPoisson(operator, subsets=_subsets(loss, subsets), lam=lam, support=support,
-                                  eps_counts=loss.eps_counts, **options)
+        extra = {"eps_counts": loss.eps_counts} if isinstance(loss, Poisson) else \
+            {"loss": _loss_kind(loss), "huber_delta": loss.huber_delta}
+        self.engine = OSEMPoisson(operator, subsets=_subsets(loss, subsets), lam=l1, support=support, tv=tv,
+                                  **extra, **options)
 
     def _steps(self):
         return "MLEM (all fitted angles)" if self._mlem else f"{self.engine.M} angle subsets"
@@ -277,5 +310,5 @@ class OSEM(_Solver):
         diagnostics_interval, callback."""
         x0 = _zeros(self.op) if x0 is None else x0
         w = self.loss.solver_weights() if self._mlem else self.loss.weights
-        return self.engine.run(x0, self.loss.b, n_epochs, weights=w, gain=self.loss.gain,
-                               background=self.loss.background, **run_options)
+        return self.engine.run(x0, self.loss.b, n_epochs, weights=w, gain=getattr(self.loss, "gain", None),
+                               background=getattr(self.loss, "background", None), **run_options)
