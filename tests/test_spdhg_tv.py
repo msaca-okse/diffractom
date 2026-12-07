@@ -13,8 +13,8 @@ def _context():
 
 def _cfg(n=8, n_omega=8, n_eta=12):
     return {"Nx": n, "Ny": n, "translations": np.arange(n + 1),
-            "rotation_angles": (np.arange(n_omega) + 0.5) * 180 / n_omega, "rotation_motion": "continuous",
-            "eta_angles": (np.arange(n_eta) + 0.5) * 360 / n_eta, "energy": 12.398 / 0.35,
+            "rotation_angles": np.deg2rad((np.arange(n_omega) + 0.5) * 180 / n_omega), "rotation_motion": "continuous",
+            "eta_angles": np.deg2rad((np.arange(n_eta) + 0.5) * 360 / n_eta), "energy": 12.398 / 0.35,
             "eta_0_direction": [0, -1, 0], "eta_90_direction": [0, 0, -1]}
 
 

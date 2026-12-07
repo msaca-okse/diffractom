@@ -10,7 +10,6 @@ from .utils.counting import pyfai_gain, gain_from_pairs
 from .utils.scan import geometry_from_pyfai, rotation_angles_from_frames
 from .operators.single_phase_forward_operator import SinglePhaseForwardOperator
 from .operators._cfg import upgrade_cfg
-from .operators.power import estimate_L_power
 from .operators.quadrature import QuadratureRule
 from .operators.matrix_tomographic_operator import MatrixTomographicOperator
 from .operators.sum_operator import SumOperator
@@ -21,16 +20,7 @@ from .optimization.solvers import FISTA, PDHG, SPDHG, OSEM
 from .optimization import FISTAHuber, FISTAPoisson, PDHGPoisson, SPDHGPoisson, OSEMPoisson  # deprecated
 from .optimization.em_scales import em_scales
 from .optimization.orientation_tree import OrientationTree
-from .optimization.fista_sum import FISTASum, estimate_L_sum
-from .optimization.streaming import estimate_L_power_streamed
-
-from .utils.reinterpolation import (
-    build_so3_interpolation_kernel,
-    interpolate_so3,
-    build_s2_interpolation_kernel,
-    interpolate_s2,
-    project_rotations_to_s2,
-)
+from .optimization.fista_sum import FISTASum
 
 __all__ = [
     "IntensityModel",
@@ -44,7 +34,6 @@ __all__ = [
     "SinglePhaseForwardOperator",
     "upgrade_cfg",
     "QuadratureRule",
-    "estimate_L_power",
     "LeastSquares",
     "Huber",
     "Poisson",
@@ -63,21 +52,20 @@ __all__ = [
     "em_scales",
     "OrientationTree",
     "FISTASum",
-    "estimate_L_sum",
-    "estimate_L_power_streamed",
     "MatrixTomographicOperator",
     "SumOperator",
     "BraggEdgeTomographicOperator",
     "bragg_edge_matrix",
-    "build_so3_interpolation_kernel",
-    "interpolate_so3",
-    "build_s2_interpolation_kernel",
-    "interpolate_s2",
-    "project_rotations_to_s2",
 ]
 
-# moved to diffractom.experimental (the local basis is still being tested); the old names work with a warning
-_MOVED = {"LocalSinglePhaseForwardOperator": "diffractom.experimental", "LocalSupport": "diffractom.experimental"}
+# moved out of the top level; the old names work with a warning: the local basis (still being tested), the step-size
+# estimators (the solvers estimate L themselves, L="auto") and the SO(3)/S2 reinterpolation helpers
+_MOVED = {"LocalSinglePhaseForwardOperator": "diffractom.experimental", "LocalSupport": "diffractom.experimental",
+          "estimate_L_power": "diffractom.operators.power", "estimate_L_sum": "diffractom.optimization.fista_sum",
+          "estimate_L_power_streamed": "diffractom.optimization.streaming",
+          **{n: "diffractom.utils.reinterpolation" for n in ("build_so3_interpolation_kernel", "interpolate_so3",
+                                                             "build_s2_interpolation_kernel", "interpolate_s2",
+                                                             "project_rotations_to_s2")}}
 
 
 def __getattr__(name):

@@ -12,8 +12,8 @@ def _operator(ctx, queue, K=4, n=6, n_omega=10, n_eta=72):
     """As test_raw_detector's, with the PF cut at 6 sigma (the 4-sigma default's support jump is ~1 % of dPF/dsigma,
     which central differences see and the analytic derivative leaves out)."""
     from diffractom import OrientationSet, SinglePhaseForwardOperator
-    cfg = {"Nx": n, "Ny": n, "translations": np.arange(n + 1), "rotation_angles": (np.arange(n_omega) + 0.5) * 180 / n_omega,
-           "rotation_motion": "continuous", "eta_angles": (np.arange(n_eta) + 0.5) * 360 / n_eta,
+    cfg = {"Nx": n, "Ny": n, "translations": np.arange(n + 1), "rotation_angles": np.deg2rad((np.arange(n_omega) + 0.5) * 180 / n_omega),
+           "rotation_motion": "continuous", "eta_angles": np.deg2rad((np.arange(n_eta) + 0.5) * 360 / n_eta),
            "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0], "eta_90_direction": [0, 0, -1]}
     np.random.seed(5)
     grid = OrientationSet.random_fundamental_zone(K, "cubic", np.deg2rad(5.0))

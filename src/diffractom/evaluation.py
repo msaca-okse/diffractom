@@ -27,6 +27,35 @@ def interleaved_subsets(fitted, n_subsets):
     return [idx[m::int(n_subsets)] for m in range(int(n_subsets))]
 
 
+
+def total_variation(x, support=None):
+    """The total variation TV(x) of (K, Ny, Nx) coefficients, as the regularizer TV(weight) uses it: the isotropic
+    total variation of every orientation's image (forward differences, none across the image edge), summed over the
+    orientations. support: an (Ny, Nx) bool mask; differences then only between two voxels inside it (the solvers'
+    definition when they are given a support). NumPy or pyopencl arrays; accumulated in float64.
+
+    The TV weight that makes the term about c of the loss D at a first fit x0 (c ~ 0.01-0.1, chosen on held-out data):
+    TV(c * D / total_variation(x0))."""
+    x = _host(x)
+    if x.ndim != 3:
+        raise ValueError(f"total_variation needs (K, Ny, Nx) coefficients, got shape {x.shape}")
+    x = x.astype(np.float64)
+    gx = np.zeros_like(x)
+    gy = np.zeros_like(x)
+    gx[:, :, :-1] = np.diff(x, axis=2)
+    gy[:, :-1, :] = np.diff(x, axis=1)
+    if support is not None:
+        m = np.asarray(_host(support), bool)
+        if m.shape != x.shape[1:]:
+            raise ValueError(f"support must have shape {x.shape[1:]}, got {m.shape}")
+        mx = np.zeros_like(m)
+        my = np.zeros_like(m)
+        mx[:, :-1] = m[:, :-1] & m[:, 1:]
+        my[:-1, :] = m[:-1, :] & m[1:, :]
+        gx *= mx
+        gy *= my
+    return float(np.sqrt(gx ** 2 + gy ** 2).sum())
+
 def _host(a):
     if a is None:
         return None

@@ -8,19 +8,21 @@ the scan in that frame and can be written before any data are loaded:
     translations            (My,) positions of the translation scan, equally spaced, any length unit
     rotation_axis_position  where the beam crosses the rotation axis, same unit (default: the middle of translations)
     voxel_size              voxel edge, same unit (default: one translation step)
-    rotation_angles         (N_Omega,) rotation angle of every data bin (its center), degrees, any spacing
+    rotation_angles         (N_Omega,) rotation angle of every data bin (its center), radians, any spacing
     rotation_motion         "continuous" (the sample turns during the exposure of a bin) or "step" (it stands still)
-    rotation_bin_width      continuous only: the rotation each bin covers, degrees, scalar or (N_Omega,)
+    rotation_bin_width      continuous only: the rotation each bin covers, radians, scalar or (N_Omega,)
                             (default: the spacing of equally spaced rotation_angles)
-    eta_angles              (N_eta,) azimuth of every azimuthal bin (its center), degrees, equally spaced
+    eta_angles              (N_eta,) azimuth of every azimuthal bin (its center), radians, equally spaced
     eta_0_direction         direction of azimuth 0 (perpendicular to the beam; sample frame at rotation angle 0)
-    eta_90_direction        direction of azimuth 90 degrees
+    eta_90_direction        direction of azimuth pi / 2
     wavelength or energy    X-ray wavelength (Angstrom) or energy (keV; wavelength = 12.398 / energy)
 
 Optional: N_Omega_subdivisions, N_eta_subdivisions (quadrature nodes per bin with quadrature="midpoint").
 
-The keys of diffractom <= 0.3 (OLD_KEYS) still work, with a DeprecationWarning, and give the same results to the last
-bit. resolve_cfg() turns either form into a Scan, which is what the operators use.
+Angles are in radians since diffractom 0.4 (before: degrees); a cfg whose angles exceed 4 pi in magnitude raises a
+ValueError (they look like degrees). The keys of diffractom <= 0.3 (OLD_KEYS: angle_range, eta_angle_range in degrees)
+still work, with a DeprecationWarning, and give the same results to the last bit. resolve_cfg() turns either form into
+a Scan, which is what the operators use.
 """
 from __future__ import annotations
 
@@ -30,6 +32,8 @@ import warnings
 from dataclasses import dataclass
 
 import numpy as np
+
+from ..utils.angles import check_radians
 
 HC_KEV_A = 12.398           # wavelength (Angstrom) = HC_KEV_A / energy (keV), as in all earlier versions
 
@@ -62,6 +66,7 @@ _NEW_ONLY = frozenset({"translations", "rotation_axis_position", "rotation_angle
 MOTIONS = ("continuous", "step")
 BEAM_DIRECTION = (1.0, 0.0, 0.0)
 ROTATION_AXIS = (0.0, 0.0, 1.0)
+SCAN_LIMIT = 4 * np.pi      # |angle| above this in a cfg: given in degrees (a ValueError)
 UNIFORM_RTOL = 1e-9         # bins equally wide and contiguous to this precision: computed as in diffractom <= 0.3
 SPACING_RTOL = 0.01         # translations, and rotation angles without widths: equal steps to this precision
 
@@ -137,7 +142,8 @@ def wavelength_of(cfg):
     """The wavelength (Angstrom) of a cfg: cfg['wavelength'], or 12.398 / cfg['energy'] (keV)."""
     has_w, has_e = cfg.get("wavelength") is not None, cfg.get("energy") is not None
     if has_w == has_e:
-        raise ValueError("cfg needs exactly one of 'wavelength' (Angstrom) and 'energy' (keV)")
+        raise ValueError("cfg needs exactly one of 'wavelength' (Angstrom) and 'energy' (keV), or a material made "
+                         "with a wavelength (Material.from_cif(..., wavelength_A=...)), whose wavelength is then used")
     return float(cfg["wavelength"]) if has_w else HC_KEV_A / float(cfg["energy"])
 
 
@@ -153,7 +159,7 @@ def _direction(v, name):
 
 
 def _uniform_range(c, w):
-    """[a0, a1] (degrees) if the bins with centers c and widths w (degrees) are equally wide and contiguous."""
+    """[a0, a1] if the bins with centers c and widths w are equally wide and contiguous (else None)."""
     n = len(c)
     if n == 1:
         return np.array([c[0] - w[0] / 2, c[0] + w[0] / 2])
@@ -171,6 +177,20 @@ def _equal_steps(t, name, rtol=SPACING_RTOL):
     if d == 0 or np.any(np.abs(np.diff(t) - d) > rtol * abs(d)):
         raise ValueError(f"{name} must be equally spaced (steps {np.diff(t).min():g} .. {np.diff(t).max():g})")
     return float(d)
+
+
+def with_material_wavelength(cfg, material):
+    """cfg with the material's wavelength when it gives none (neither 'wavelength' nor 'energy'); a warning when both
+    give one and they differ (by more than 1e-4 relative: the two conversions from keV differ by 3e-5)."""
+    lam_m = getattr(material, "wavelength_A", None)
+    if cfg.get("wavelength") is None and cfg.get("energy") is None:
+        return cfg if lam_m is None else {**cfg, "wavelength": lam_m}
+    if lam_m is not None:
+        lam_c = wavelength_of(cfg)
+        if abs(lam_c - lam_m) > 1e-4 * lam_m:
+            warnings.warn(f"the cfg wavelength ({lam_c:.6g} A) differs from the material's ({lam_m:.6g} A); the "
+                          f"operator uses the cfg's (give the wavelength in one place only)", stacklevel=3)
+    return cfg
 
 
 def _resolve_old(cfg):
@@ -226,7 +246,8 @@ def _resolve_new(cfg):
         raise ValueError(f"rotation_motion must be 'continuous' or 'step', not {motion!r}")
     c = np.asarray(cfg["rotation_angles"], np.float64).reshape(-1)
     if len(c) == 0 or not np.all(np.isfinite(c)):
-        raise ValueError("rotation_angles must hold at least one finite angle (degrees)")
+        raise ValueError("rotation_angles must hold at least one finite angle (radians)")
+    check_radians(c, "rotation_angles", SCAN_LIMIT)
     width = cfg.get("rotation_bin_width")
     if motion == "step":
         if width is not None and np.any(np.asarray(width) != 0):
@@ -235,26 +256,28 @@ def _resolve_new(cfg):
         w = np.zeros(len(c))
     elif width is None:
         if len(c) == 1:
-            raise ValueError("one rotation bin: give its rotation_bin_width (degrees)")
+            raise ValueError("one rotation bin: give its rotation_bin_width (radians)")
         w = np.full(len(c), abs(_equal_steps(c, "rotation_angles (without rotation_bin_width)")))
     else:
-        w = np.broadcast_to(np.abs(np.asarray(width, np.float64)), c.shape).astype(np.float64)
+        w = np.broadcast_to(np.abs(np.asarray(check_radians(width, "rotation_bin_width", SCAN_LIMIT), np.float64)),
+                            c.shape).astype(np.float64)
     rng = _uniform_range(c, w) if motion == "continuous" else None
-    if rng is not None:                     # equally wide contiguous bins: as diffractom <= 0.3 computed them
-        angle_range = rng / 180 * np.pi
+    if rng is not None:                     # equally wide contiguous bins: the expressions of diffractom <= 0.3
+        angle_range = rng
         delta = (angle_range[1] - angle_range[0]) / len(c)
         angles = np.linspace(angle_range[0], angle_range[1], len(c), endpoint=False) + delta / 2
         widths = np.full(len(c), abs(delta))
     else:
-        angle_range, angles, widths = None, c / 180 * np.pi, w / 180 * np.pi
+        angle_range, angles, widths = None, c, w
     # azimuth
     e = np.asarray(cfg["eta_angles"], np.float64).reshape(-1)
     if len(e) < 2:
-        raise ValueError("eta_angles: at least two azimuthal bins (their centers, degrees)")
+        raise ValueError("eta_angles: at least two azimuthal bins (their centers, radians)")
+    check_radians(e, "eta_angles", SCAN_LIMIT)
     d_eta = (e[-1] - e[0]) / (len(e) - 1)
     if d_eta == 0 or np.any(np.abs(np.diff(e) - d_eta) > 1e-6 * abs(d_eta)):
         raise ValueError("eta_angles must be equally spaced (the centers of equally wide azimuthal bins)")
-    eta_angle_range = np.array([e[0] - d_eta / 2, e[-1] + d_eta / 2]) / 180 * np.pi
+    eta_angle_range = np.array([e[0] - d_eta / 2, e[-1] + d_eta / 2])
     eta_delta = (eta_angle_range[1] - eta_angle_range[0]) / len(e)
     eta_angles = np.linspace(eta_angle_range[0], eta_angle_range[1], len(e), endpoint=False) + eta_delta / 2
     d0 = _direction(cfg["eta_0_direction"], "eta_0_direction")
@@ -309,7 +332,7 @@ def single_pixel_cfg(cfg):
 
 def upgrade_cfg(cfg):
     """The new-key form of a cfg with the keys of diffractom <= 0.3 (e.g. one stored in an old reconstruction file).
-    Lengths come out in translation steps (translations = 0, 1, ..., My - 1)."""
+    Lengths come out in translation steps (translations = 0, 1, ..., My - 1), angles in radians."""
     if not uses_old_keys(cfg):
         return dict(cfg)
     scan = resolve_cfg(cfg, warn=False)            # checks the old keys
@@ -317,11 +340,11 @@ def upgrade_cfg(cfg):
     out["translations"] = np.arange(scan.My, dtype=np.float64)
     if scan.cor_offset != 0:
         out["rotation_axis_position"] = (scan.My - 1) / 2 - scan.cor_offset
-    a0, a1 = (float(v) for v in cfg["angle_range"])
+    a0, a1 = (float(v) for v in np.deg2rad(cfg["angle_range"]))          # old keys: degrees
     n = scan.N_Omega
     out["rotation_angles"] = a0 + (np.arange(n) + 0.5) * (a1 - a0) / n
     out["rotation_motion"] = "continuous"
-    e0, e1 = (float(v) for v in cfg.get("eta_angle_range", [0, 360]))
+    e0, e1 = (float(v) for v in np.deg2rad(cfg.get("eta_angle_range", [0, 360])))
     out["eta_angles"] = e0 + (np.arange(scan.N_eta) + 0.5) * (e1 - e0) / scan.N_eta
     out["eta_0_direction"] = [float(v) for v in scan.eta_0_direction]
     out["eta_90_direction"] = [float(v) for v in scan.eta_90_direction]

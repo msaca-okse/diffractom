@@ -41,7 +41,7 @@ def test_mode_lies_between_the_kernels():
     assert np.all(err < 0.5), err
     assert np.all(err < err_start), (err, err_start)
     assert np.all(np.isnan(res["orientations"][0, 2]))            # no positive coefficient: no orientation
-    assert np.all(res["spread_deg"][0, :2] > 0)
+    assert np.all(res["spread"][0, :2] > 0)
 
 
 def test_symmetry_equivalent_basis_gives_the_same_orientation():
@@ -65,4 +65,4 @@ def test_single_kernel_stays_put_and_top_k():
     c = np.array([1.0, 0.3])[:, None, None]
     res = mean_shift_orientations(c, basis, np.radians(1.0), top_k=1)
     assert _misorientation_deg(res["orientations"][0, 0], basis[0]) < 1e-6
-    assert res["shift_deg"][0, 0] < 1e-6
+    assert res["shift"][0, 0] < 1e-6

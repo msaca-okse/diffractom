@@ -73,7 +73,7 @@ def test_from_candidates_symmetry_and_tolerance():
     basis = Rotation.from_euler("z", [[0], [10], [20]], degrees=True).as_matrix()
     # candidate 0.5 deg from orientation 1, written as a symmetric equivalent (90 deg about x: cubic)
     cand = (Rotation.from_euler("z", 10.5, degrees=True) * Rotation.from_euler("x", 90, degrees=True)).as_matrix()
-    s = LocalSupport.from_candidates(basis, [3], [4], cand[None], "cubic", (8, 8), tol_deg=1.0, dilate=0)
+    s = LocalSupport.from_candidates(basis, [3], [4], cand[None], "cubic", (8, 8), tol=np.deg2rad(1.0), dilate=0)
     assert list(s.k) == [1] and list(s.iy) == [3] and list(s.ix) == [4]
-    s = LocalSupport.from_candidates(basis, [3], [4], cand[None], "cubic", (8, 8), tol_deg=0.3, dilate=0)
+    s = LocalSupport.from_candidates(basis, [3], [4], cand[None], "cubic", (8, 8), tol=np.deg2rad(0.3), dilate=0)
     assert s.n_pairs == 0

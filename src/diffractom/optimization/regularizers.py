@@ -32,7 +32,7 @@ class TV(Regularizer):
 
 
 class TreeTV(Regularizer):
-    """The hierarchical total variation over an OrientationTree's nested cells (weight per degree)."""
+    """The hierarchical total variation over an OrientationTree's nested cells (weight per radian)."""
 
     def __init__(self, tree, weight):
         super().__init__(weight)

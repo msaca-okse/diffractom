@@ -10,7 +10,8 @@ refinements at half the spacing around the orientations with weight. A TT basis 
 support of the fine ODF (thinned to a minimum distance) or a sample drawn from it.
 
 Orientations are rotation matrices U (crystal -> sample frame) as OrientationSet holds them, or their unit
-quaternions (x, y, z, w); the crystal symmetry acts from the right (U and U S are the same).
+quaternions (x, y, z, w); the crystal symmetry acts from the right (U and U S are the same). Angles (spacings, kernel
+widths, distances, misorientations) are in radians.
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ from .operators._cfg import single_pixel_cfg
 from .operators.single_phase_forward_operator import SinglePhaseForwardOperator
 from .optimization.fista_huber import FISTAHuber
 from .optimization.streaming import estimate_L_power_streamed
+from .utils.angles import check_radians, renamed_degree_keywords
 from .utils.orientations import OrientationSet
 
 POINT_GROUPS = {
@@ -55,13 +57,14 @@ def symmetry_rotations(symmetry) -> Rotation:
     return Rotation.from_matrix(np.asarray(mats, dtype=np.float64).reshape(-1, 3, 3))
 
 
-def chord(theta_deg):
-    """Quaternion distance |q1 - q2| of two rotations theta apart: 2 sin(theta / 4)."""
-    return 2.0 * np.sin(np.deg2rad(theta_deg) / 4.0)
+def chord(theta):
+    """Quaternion distance |q1 - q2| of two rotations theta (radians) apart: 2 sin(theta / 4)."""
+    return 2.0 * np.sin(np.asarray(theta) / 4.0)
 
 
-def chord_to_deg(d):
-    return np.degrees(4.0 * np.arcsin(np.clip(d / 2.0, 0.0, 1.0)))
+def chord_to_angle(d):
+    """The rotation angle (radians) between two rotations whose quaternions are d apart (the inverse of chord)."""
+    return 4.0 * np.arcsin(np.clip(d / 2.0, 0.0, 1.0))
 
 
 def equivalents(q, sym: Rotation):
@@ -81,15 +84,16 @@ def to_fundamental_zone(q, sym: Rotation, chunk=500_000):
     return out * np.where(out[:, 3:4] < 0, -1.0, 1.0)
 
 
-def thin(q, min_distance_deg, sym: Rotation, order=None):
+def thin(q, min_distance, sym: Rotation, order=None):
     """Greedy thinning with symmetry: visit q in `order` (default: as given) and keep an orientation
-    unless it is within min_distance of one already kept. Returns the kept indices."""
+    unless it is within min_distance (radians) of one already kept. Returns the kept indices."""
+    check_radians(min_distance, "min_distance")
     N = len(q)
     order = np.arange(N) if order is None else np.asarray(order)
     tree = cKDTree(equivalents(q, sym))
     used = np.zeros(N, bool)
     keep = []
-    r = chord(min_distance_deg)
+    r = chord(min_distance)
     for i in order:
         if used[i]:
             continue
@@ -98,27 +102,29 @@ def thin(q, min_distance_deg, sym: Rotation, order=None):
     return np.asarray(keep, dtype=np.int64)
 
 
-def thin_cells(q, cell_deg, order=None):
+def thin_cells(q, cell, order=None):
     """Approximate thinning for large sets (memory linear in N): bin the rotation vectors (q in the
-    fundamental zone) into cubic cells of size cell_deg and keep the first orientation of every cell
+    fundamental zone) into cubic cells of size cell (radians) and keep the first orientation of every cell
     in `order`. Kept orientations average one per cell; neighbours across a cell face can be close,
     and equivalents across the zone boundary are not merged (both harmless for a basis)."""
     order = np.arange(len(q)) if order is None else np.asarray(order)
-    keys = np.floor(Rotation.from_quat(q[order]).as_rotvec() / np.deg2rad(cell_deg)).astype(np.int64)
+    keys = np.floor(Rotation.from_quat(q[order]).as_rotvec() / check_radians(cell, "cell")).astype(np.int64)
     _, first = np.unique(keys, axis=0, return_index=True)
     return order[np.sort(first)]
 
 
-def nearest_misorientation_deg(q_query, q_set, sym: Rotation):
-    """Misorientation (deg) from every q_query to the nearest orientation of q_set."""
+def nearest_misorientation(q_query, q_set, sym: Rotation):
+    """Misorientation (radians) from every q_query to the nearest orientation of q_set."""
     d, _ = cKDTree(equivalents(q_set, sym)).query(q_query)
-    return chord_to_deg(d)
+    return chord_to_angle(d)
 
 
-def uniform_fundamental_zone(spacing_deg, symmetry, method="cubochoric", seed=0):
-    """Near-uniform orientations of the fundamental zone, as quaternions (N, 4).
-    method "cubochoric" (orix.sampling.get_sample_fundamental; its `resolution` = spacing_deg) or
+@renamed_degree_keywords(spacing_deg="spacing")
+def uniform_fundamental_zone(spacing, symmetry, method="cubochoric", seed=0):
+    """Near-uniform orientations of the fundamental zone at a spacing (radians), as quaternions (N, 4).
+    method "cubochoric" (orix.sampling.get_sample_fundamental; its `resolution` = the spacing in degrees) or
     "random" (uniform random rotations, mapped into the zone, thinned to 0.7 spacing: no orix needed)."""
+    check_radians(spacing, "spacing")
     sym = symmetry_rotations(symmetry)
     if method == "cubochoric":
         from orix.sampling import get_sample_fundamental
@@ -127,16 +133,16 @@ def uniform_fundamental_zone(spacing_deg, symmetry, method="cubochoric", seed=0)
                 C = _frame_rotation(group, sym)
             except ValueError:
                 continue
-            r = get_sample_fundamental(resolution=spacing_deg, point_group=group, method="cubochoric")
+            r = get_sample_fundamental(resolution=float(np.rad2deg(spacing)), point_group=group, method="cubochoric")
             q = Rotation.from_quat(np.ascontiguousarray(r.data[:, [1, 2, 3, 0]]))
             # orix's hexagonal/trigonal groups are set up with a along x, diffractom's (ImageD11's) frame has a* along x:
             # if sym = Rz(phi) G_orix Rz(phi)^T, the orix samples U_o (covering with G_orix) map to U_o Rz(phi)^T
             return np.ascontiguousarray((q * C.inv()).as_quat())
         raise ValueError("the point group is not orix's group in any rotated setting; use method='random'")
     if method == "random":
-        n = int(3 * 8 * np.pi ** 2 / np.deg2rad(spacing_deg) ** 3 / len(sym))
+        n = int(3 * 8 * np.pi ** 2 / spacing ** 3 / len(sym))
         q = to_fundamental_zone(Rotation.random(n, random_state=seed).as_quat(), sym)
-        return q[thin(q, 0.7 * spacing_deg, sym)]
+        return q[thin(q, 0.7 * spacing, sym)]
     raise ValueError(f"unknown method {method!r}")
 
 
@@ -171,14 +177,16 @@ def bulk_data(data):
     return np.ascontiguousarray(np.asarray(data, dtype=np.float32).sum(axis=1, keepdims=True))
 
 
-def bulk_operator(cfg, material, orientations, sigma_deg, max_gb=4.0, sparse_batch_max=65536, **kwargs):
+@renamed_degree_keywords(sigma_deg="sigma")
+def bulk_operator(cfg, material, orientations, sigma, max_gb=4.0, sparse_batch_max=65536, **kwargs):
     """The texture operator on one pixel and one translation (bulk data = PF @ w) for the given
-    orientations (rotation matrices (K, 3, 3) or quaternions (K, 4)); kwargs go to
+    orientations (rotation matrices (K, 3, 3) or quaternions (K, 4)) with kernels of width sigma (radians, the
+    standard deviation; scalar or (K,)); kwargs go to
     SinglePhaseForwardOperator (normalized=..., ctx=..., queue=...). With one pixel a batch of
     orientations is tiny, so the sparse batches are made much larger than for TT (sparse_batch_max)."""
     o = np.asarray(orientations)
     mats = Rotation.from_quat(o).as_matrix() if o.shape[-1] == 4 else o
-    grid = OrientationSet(mats, np.deg2rad(sigma_deg))
+    grid = OrientationSet(mats, check_radians(sigma, "sigma"))
     # one pixel on one detector bin: no centre-of-rotation offset (the sum over translations removes it)
     return SinglePhaseForwardOperator(cfg=single_pixel_cfg(cfg), material=material,
                                       grid=grid,
@@ -188,11 +196,11 @@ def bulk_operator(cfg, material, orientations, sigma_deg, max_gb=4.0, sparse_bat
 @dataclass
 class ODFLevel:
     """One level of the coarse-to-fine ODF: orientations (quaternions), their weights w (the bulk
-    coefficients: volume per basis function), the grid spacing and kernel width (deg)."""
+    coefficients: volume per basis function), the grid spacing and kernel width (radians)."""
     q: np.ndarray
     w: np.ndarray
-    spacing_deg: float
-    sigma_deg: float
+    spacing: float
+    sigma: float
     residual: float = float("nan")  # || w (A x - b) || / || w b || of the bulk fit (reconstruct_odf)
     seconds: float = float("nan")
     objective: list = field(default_factory=list)
@@ -207,11 +215,11 @@ class ODFLevel:
         return s[np.argsort(-self.w[s], kind="stable")]
 
 
-def _children(q, spacing_deg, n_sub, sym):
+def _children(q, spacing, n_sub, sym):
     """A local n_sub^3 lattice of rotation-vector offsets at half the spacing around each orientation
     (n_sub = 4: offsets {-3/4, -1/4, 1/4, 3/4} spacing, the parent's cell and half of each neighbour;
     n_sub = 2: {-1/4, 1/4} spacing), mapped into the fundamental zone. Row p * n_sub^3 + o: parent p."""
-    h = np.deg2rad(spacing_deg)
+    h = float(spacing)
     t = (np.arange(n_sub) - (n_sub - 1) / 2) * h / 2
     off = Rotation.from_rotvec(np.stack(np.meshgrid(t, t, t, indexing="ij"), -1).reshape(-1, 3))
     R = Rotation.from_quat(q)
@@ -219,10 +227,11 @@ def _children(q, spacing_deg, n_sub, sym):
     return to_fundamental_zone(kids, sym)
 
 
-def refine_orientations(q, w, spacing_deg, symmetry, keep_rel=1e-3, keep_mass=None, n_sub=4,
+@renamed_degree_keywords(spacing_deg="spacing")
+def refine_orientations(q, w, spacing, symmetry, keep_rel=1e-3, keep_mass=None, n_sub=4,
                         exact_thinning_max=1_000_000, verbose=0):
     """The orientations of the next level of a coarse-to-fine ODF, from the orientations q (quaternions (N, 4)) of a
-    level with grid spacing spacing_deg and their fitted weights w (N,).
+    level with grid spacing `spacing` (radians) and their fitted weights w (N,).
 
     Kept: the orientations with weight above keep_rel x max, and of those (by decreasing weight) the strongest that
     hold the fraction keep_mass of the weight (None: all). Around every kept orientation: a local n_sub^3 lattice of
@@ -230,7 +239,8 @@ def refine_orientations(q, w, spacing_deg, symmetry, keep_rel=1e-3, keep_mass=No
     neighbour's), mapped into the fundamental zone and thinned greedily to 0.7 x the new spacing, children of the
     strongest parents first (exactly, with symmetry, up to exact_thinning_max children; beyond that by cell
     hashing, thin_cells with cells of 0.8 x the new spacing). Returns the quaternions of the next level (spacing
-    spacing_deg / 2)."""
+    spacing / 2)."""
+    check_radians(spacing, "spacing")
     sym = symmetry_rotations(symmetry)
     w = np.asarray(w).ravel()
     keep = np.flatnonzero(w > keep_rel * w.max())
@@ -238,7 +248,7 @@ def refine_orientations(q, w, spacing_deg, symmetry, keep_rel=1e-3, keep_mass=No
     if keep_mass is not None:
         cum = np.cumsum(w[keep], dtype=np.float64)
         keep = keep[:int(np.searchsorted(cum, keep_mass * w.sum())) + 1]
-    h = float(spacing_deg)
+    h = float(spacing)
     kids = _children(np.asarray(q)[keep], h, n_sub, sym)
     # rows are parent-major: strong parents' children first
     sel = thin(kids, 0.7 * h / 2, sym) if len(kids) <= exact_thinning_max else thin_cells(kids, 0.8 * h / 2)
@@ -248,14 +258,15 @@ def refine_orientations(q, w, spacing_deg, symmetry, keep_rel=1e-3, keep_mass=No
     return kids[sel]
 
 
-def reconstruct_odf(cfg, material, data, weights=None, spacing_deg=4.0, levels=5, sigma_factor=0.6,
+@renamed_degree_keywords(spacing_deg="spacing")
+def reconstruct_odf(cfg, material, data, weights=None, spacing=np.deg2rad(4.0), levels=5, sigma_factor=0.6,
                     niter=200, niter_first=50, keep_rel=1e-3, n_sub=4, grid_method="cubochoric",
                     huber_delta=1e30, max_gb=4.0, normalized=True, ctx=None, queue=None, verbose=1,
                     niter_between=None, keep_mass=None, exact_thinning_max=1_000_000, callback=None, fit=None):
     """
     Coarse-to-fine ODF from the data summed over translations.
 
-    Level 0: a uniform grid of the fundamental zone at `spacing_deg` (uniform_fundamental_zone); every
+    Level 0: a uniform grid of the fundamental zone at `spacing` (radians; uniform_fundamental_zone); every
     further level halves the spacing around the orientations whose weight exceeds keep_rel * max
     (children of the strongest parents first, thinned to 0.7 x the new spacing). Each level is a
     nonnegative FISTA fit (least squares with the default huber_delta) of the bulk data with kernels
@@ -281,8 +292,8 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing_deg=4.0, levels=5
     wseg = None if weights is None else np.asarray(weights, np.float32).ravel()
     wb = b[:, 0] * (1.0 if wseg is None else wseg)
     bnorm = float(np.linalg.norm(wb))
-    q = uniform_fundamental_zone(spacing_deg, sym, method=grid_method)
-    h = float(spacing_deg)
+    q = uniform_fundamental_zone(spacing, sym, method=grid_method)
+    h = float(spacing)
     out = []
     for lev in range(levels):
         sigma = sigma_factor * h
@@ -305,7 +316,7 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing_deg=4.0, levels=5
         r = op.direct(x)[:, 0] - b[:, 0]
         if wseg is not None:
             r *= wseg
-        level = ODFLevel(q=q, w=x.ravel().copy(), spacing_deg=h, sigma_deg=sigma,
+        level = ODFLevel(q=q, w=x.ravel().copy(), spacing=h, sigma=sigma,
                          residual=float(np.linalg.norm(r)) / bnorm, seconds=time.perf_counter() - t0,
                          objective=objective)
         op.free_memory()
@@ -313,7 +324,8 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing_deg=4.0, levels=5
         if callback is not None:
             callback(lev, level)
         if verbose:
-            print(f"ODF level {lev}: spacing {h:.3f} deg, sigma {sigma:.3f} deg, K {len(q)}, PF {op.pf_mode}, "
+            print(f"ODF level {lev}: spacing {np.degrees(h):.3f} deg, sigma {np.degrees(sigma):.3f} deg, K {len(q)}, "
+                  f"PF {op.pf_mode}, "
                   f"{level.seconds:.0f} s, relative residual {level.residual:.4f}", flush=True)
         if lev == levels - 1:
             break
@@ -323,7 +335,8 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing_deg=4.0, levels=5
     return out
 
 
-def reconstruct_odf_phases(cfg, phases, data, weights=None, spacing_deg=4.0, levels=4, sigma_factor=0.6,
+@renamed_degree_keywords(spacing_deg="spacing")
+def reconstruct_odf_phases(cfg, phases, data, weights=None, spacing=np.deg2rad(4.0), levels=4, sigma_factor=0.6,
                            niter=200, niter_first=60, keep_rel=1e-3, keep_mass=None, n_sub=4,
                            grid_method="cubochoric", huber_delta=np.inf, max_gb=4.0, normalized=False,
                            exact_thinning_max=1_000_000, verbose=1, **op_kwargs):
@@ -331,8 +344,8 @@ def reconstruct_odf_phases(cfg, phases, data, weights=None, spacing_deg=4.0, lev
     Coarse-to-fine bulk ODFs of several phases fitted together (data summed over translations), for
     data whose channels hold reflections of several phases (integration windows; operator option
     ``rings``). phases: list of dicts with "material", "rings" (as SinglePhaseForwardOperator) and either
-    "orientations" (a fixed basis, (K, 3, 3), refitted at every level; "sigma_deg" its kernel width) or
-    nothing (a free phase: uniform grid of its fundamental zone at spacing_deg, refined level by level
+    "orientations" (a fixed basis, (K, 3, 3), refitted at every level; "sigma" its kernel width, radians) or
+    nothing (a free phase: uniform grid of its fundamental zone at `spacing` (radians), refined level by level
     around its supported orientations as reconstruct_odf). The phases' predictions add up (FISTASum);
     normalized=False (structure-factor intensities) puts the phases on one scale, so the coefficients
     are volumes. Returns per phase a list of ODFLevel (fixed phases: one per level, same q).
@@ -349,13 +362,18 @@ def reconstruct_odf_phases(cfg, phases, data, weights=None, spacing_deg=4.0, lev
             qs.append(Rotation.from_matrix(np.asarray(ph["orientations"])).as_quat())
             fixed.append(True)
         else:
-            qs.append(uniform_fundamental_zone(spacing_deg, sym, method=grid_method))
+            qs.append(uniform_fundamental_zone(spacing, sym, method=grid_method))
             fixed.append(False)
     out = [[] for _ in phases]
-    h = float(spacing_deg)
+    check_radians(spacing, "spacing")
+    for ph in phases:
+        if "sigma_deg" in ph:
+            raise TypeError("reconstruct_odf_phases: the phase key sigma_deg was replaced by sigma (radians) in "
+                            "diffractom 0.4")
+    h = float(spacing)
     for lev in range(levels):
         t0 = time.perf_counter()
-        sig = [ph.get("sigma_deg", sigma_factor * h) if fx else sigma_factor * h for ph, fx in zip(phases, fixed)]
+        sig = [ph.get("sigma", sigma_factor * h) if fx else sigma_factor * h for ph, fx in zip(phases, fixed)]
         ops = [bulk_operator(cfg, ph["material"], q, sg, max_gb=max_gb, normalized=normalized, rings=ph["rings"],
                              **op_kwargs) for ph, q, sg in zip(phases, qs, sig)]
         L = 1.1 * estimate_L_sum(ops, niter=8, weights=wseg)
@@ -367,10 +385,10 @@ def reconstruct_odf_phases(cfg, phases, data, weights=None, spacing_deg=4.0, lev
             r *= wseg
         res = float(np.linalg.norm(r)) / bnorm
         for p, (q, x) in enumerate(zip(qs, xs)):
-            out[p].append(ODFLevel(q=q, w=x.ravel().copy(), spacing_deg=h, sigma_deg=sig[p], residual=res,
+            out[p].append(ODFLevel(q=q, w=x.ravel().copy(), spacing=h, sigma=sig[p], residual=res,
                                    seconds=time.perf_counter() - t0, objective=[f for _, f in solver.history]))
         if verbose:
-            print(f"level {lev}: spacing {h:.3f} deg, K per phase {[len(q) for q in qs]}, residual {res:.4f}, "
+            print(f"level {lev}: spacing {np.degrees(h):.3f} deg, K per phase {[len(q) for q in qs]}, residual {res:.4f}, "
                   f"weight per phase {[float(x.sum()) for x in xs]}, {time.perf_counter() - t0:.0f} s", flush=True)
         for op in ops:
             op.free_memory()
@@ -395,22 +413,24 @@ def reconstruct_odf_phases(cfg, phases, data, weights=None, spacing_deg=4.0, lev
 
 # --------------------------------------------------------------------------- the TT basis
 
-def basis_from_odf(level: ODFLevel, symmetry, rel=1e-2, min_distance_deg=0.2):
-    """The support of an ODF level (weight above rel * max), thinned to min_distance in order of
+@renamed_degree_keywords(min_distance_deg="min_distance")
+def basis_from_odf(level: ODFLevel, symmetry, rel=1e-2, min_distance=np.deg2rad(0.2)):
+    """The support of an ODF level (weight above rel * max), thinned to min_distance (radians) in order of
     decreasing weight: rotation matrices (K, 3, 3)."""
     s = level.support(rel)
-    keep = s[thin(level.q[s], min_distance_deg, symmetry_rotations(symmetry))]
+    keep = s[thin(level.q[s], min_distance, symmetry_rotations(symmetry))]
     return Rotation.from_quat(level.q[keep]).as_matrix()
 
 
-def sample_from_odf(level: ODFLevel, symmetry, n, min_distance_deg=0.2, alpha=1.0, seed=0):
+@renamed_degree_keywords(min_distance_deg="min_distance")
+def sample_from_odf(level: ODFLevel, symmetry, n, min_distance=np.deg2rad(0.2), alpha=1.0, seed=0):
     """n orientations drawn from the ODF level (probability ~ w^alpha; alpha < 1 favours weak
-    components), each jittered by a Gaussian of the level's kernel width, thinned to min_distance:
+    components), each jittered by a Gaussian of the level's kernel width, thinned to min_distance (radians):
     rotation matrices (K <= n, 3, 3)."""
     sym = symmetry_rotations(symmetry)
     rng = np.random.default_rng(seed)
     p = np.maximum(level.w, 0.0) ** alpha
     idx = rng.choice(len(level.q), n, p=p / p.sum())
-    jitter = Rotation.from_rotvec(rng.normal(scale=np.deg2rad(level.sigma_deg), size=(n, 3)))
+    jitter = Rotation.from_rotvec(rng.normal(scale=level.sigma, size=(n, 3)))
     q = to_fundamental_zone((Rotation.from_quat(level.q[idx]) * jitter).as_quat(), sym)
-    return Rotation.from_quat(q[thin(q, min_distance_deg, sym)]).as_matrix()
+    return Rotation.from_quat(q[thin(q, min_distance, sym)]).as_matrix()

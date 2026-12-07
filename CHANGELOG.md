@@ -4,13 +4,51 @@
 
 Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3.0.dev0 d4f7ffe) except where noted.
 
+### Angles in radians, normalized="auto", wavelength from the material (round 3)
+- Every angle in diffractom is in radians, except the lattice angles alpha, beta, gamma of a unit cell (degrees, as
+  in CIF files). Before, these were in degrees: the cfg angles `rotation_angles`, `rotation_bin_width`, `eta_angles`
+  (`np.deg2rad` of pyFAI's `integrate2d(...).azimuthal` and of motor angles); `rotation_angles_from_frames` (in and
+  out); the beam angles of the Bragg-edge operators; and the orientation-space parameters below. Parameters named
+  `*_deg` lost the suffix; calling with the old name raises a TypeError that names the new one. Values that cannot be
+  radians raise a ValueError (they look like degrees): cfg angles above 4 pi in magnitude, kernel widths, grid
+  spacings, distances and tolerances in orientation space above pi / 4 (`utils.angles.check_radians`). Small values
+  in degrees cannot be told apart: convert every call. The old cfg keys (`angle_range`, `eta_angle_range`) keep
+  their degrees; `upgrade_cfg` now returns radians. Results equal those of degree inputs to rounding (the angles
+  differ in the last bits: e.g. `np.deg2rad(7.5)` vs `7.5 / 180 * pi`).
+
+  | Before (degrees) | Now (radians) |
+  |---|---|
+  | `OrientationSet.uniform(resolution_deg, ...)`, `.prune(theta_deg)` | `uniform(resolution, ...)`, `prune(theta)` |
+  | `odf_basis`: `uniform_fundamental_zone(spacing_deg)`, `bulk_operator(sigma_deg)`, `refine_orientations(spacing_deg)`, `reconstruct_odf(spacing_deg=4.0)`, `reconstruct_odf_phases(spacing_deg=4.0)` (phase key `sigma_deg`), `basis_from_odf(min_distance_deg=0.2)`, `sample_from_odf(min_distance_deg=0.2)`, `thin(min_distance_deg)`, `thin_cells(cell_deg)`, `chord(theta_deg)`, `chord_to_deg`, `nearest_misorientation_deg`, `ODFLevel.spacing_deg / .sigma_deg` | `spacing`, `sigma`, `spacing=np.deg2rad(4.0)`, phase key `sigma`, `min_distance=np.deg2rad(0.2)`, `min_distance`, `cell`, `chord(theta)`, `chord_to_angle`, `nearest_misorientation`, `ODFLevel.spacing / .sigma` |
+  | `OrientationRefiner(max_rot_deg=0.2, sigma_min_deg="auto", sigma_max_deg=5.0)`; step info `rot_deg_median`, `rot_deg_max`, `sigma_deg_median`; `.sigma_min_deg` | `max_rot=np.deg2rad(0.2)`, `sigma_min`, `sigma_max=np.deg2rad(5.0)`; `rot_median`, `rot_max`, `sigma_median`; `.sigma_min` |
+  | `LocalSupport.from_candidates(tol_deg=1.0)`; `mean_shift_orientations(tol_deg)` outputs `shift_deg`, `spread_deg` | `tol=np.deg2rad(1.0)`; `tol`, outputs `shift`, `spread` |
+  | `orientation_search.select_candidates(sep_deg=8, link_deg=5)`, `refine_candidates(levels)` in degrees | `sep`, `link`, `levels` in radians |
+  | `OrientationTree(rotations, symmetry, radii_deg, top_edge)` | `radii`, `top_edge` in radians: a `TreeTV` weight is now per radian (the same penalty as before needs the old weight x 180 / pi) |
+  | `BraggEdgeTomographicOperator(beam_angles_deg=...)`, `bragg_edge_matrix(beam_angles_deg)`, `build_bragg_matrix_*(beam_angles_deg)` | `beam_angles` |
+  | `bragg_cell_integration`: `beam_directions(angles_deg)`, `CellIntegrator(h_arc_deg)`, `exact_cell_matrix(h_arc_deg)`, `VoronoiCells.piece_radii(margin_deg)` | `angles`, `h_arc`, `margin` |
+  | `segment_coverage(two_theta, eta_deg, ..., eta_edges_deg)`, `segment_coverage_pyfai(..., eta_edges_deg)` | `eta`, `eta_edges` |
+  | `differentiable.exit_classes(op, width_deg=2.0)` | `width=np.deg2rad(2.0)` |
+- `SinglePhaseForwardOperator(normalized="auto")` is the default: False for a material with atoms (ring
+  intensities from structure factors: `Material.from_cif`, `from_sites`), True for one without
+  (`from_lattice_parameters`, which could not run with the old default False). Scripts that ran before give the same
+  results.
+- The cfg may leave out `wavelength` / `energy`: the operator then takes the material's (`Material.wavelength_A`, set
+  by the factories' `wavelength_A` / `energy_keV`). A warning when both are given and differ.
+- `diffractom.evaluation.total_variation(x, support=None)`: TV(x) as the `TV` regularizer defines it (for the weight
+  recipe `TV(c * D / total_variation(x0))`).
+- Moved out of the top level (the old names still work, with a DeprecationWarning): `estimate_L_power`
+  (`diffractom.operators.power`), `estimate_L_sum` (`diffractom.optimization.fista_sum`),
+  `estimate_L_power_streamed` (`diffractom.optimization.streaming`), `build_so3_interpolation_kernel`,
+  `interpolate_so3`, `build_s2_interpolation_kernel`, `interpolate_s2`, `project_rotations_to_s2`
+  (`diffractom.utils.reinterpolation`).
+
 ### Data shape, orientation grids, experimental parts (round 2)
 - Data are shaped `(N_Omega, My, N_eta, N_rings)` (`op.data_shape`; `op.direct` returns that shape;
   `op.N_rings`). The flat `(N_Omega, My, N_eta * N_rings)` of earlier versions is still accepted, with a
   `DeprecationWarning` (the same array; an output buffer of that shape is written in place). Weights, gain and
   background may also be given per ring `(N_rings,)`; `em_scales(channels=)` one channel per ring. Results unchanged.
-- `OrientationSet.uniform(resolution_deg, symmetry, sigma)`: a cubochoric grid of the fundamental zone (orix);
-  every orientation within about `resolution_deg` of a grid point.
+- `OrientationSet.uniform(resolution, symmetry, sigma)`: a cubochoric grid of the fundamental zone (orix);
+  every orientation within about `resolution` of a grid point (radians since round 3).
 - The local basis (`LocalSinglePhaseForwardOperator`, `LocalSupport`) moved to `diffractom.experimental`; the
   top-level names still work, with a `DeprecationWarning`.
 - Every cfg key can be given as a keyword argument of the operator, by the same name (tested).

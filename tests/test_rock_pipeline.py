@@ -169,7 +169,7 @@ def test_orientation_refiner_recovers_orientations():
 
     x = solve(np.zeros(op.coeff_shape, np.float32))
     m0 = mis_deg()
-    ref = OrientationRefiner(op, b, gain=0.01, sigma_min_deg=0.5)
+    ref = OrientationRefiner(op, b, gain=0.01, sigma_min=np.deg2rad(0.5))
     f0 = ref.loss(x)
     x = ref.run(x, solve, 4, verbose=True)
     m1 = mis_deg()
@@ -181,7 +181,7 @@ def test_orientation_refiner_recovers_orientations():
 
 def test_orientation_refiner_takes_the_loss():
     """OrientationRefiner(op, Poisson loss) steps exactly as with the data, gain, weights and fitted rows given one by
-    one; sigma_min_deg "auto" is the smallest width the operator's quadrature integrates within its tolerance."""
+    one; sigma_min "auto" is the smallest width the operator's quadrature integrates within its tolerance."""
     from diffractom import Poisson
     from diffractom.differentiable import OrientationRefiner, set_pf_parameters
     from diffractom.differentiable.refine import quadrature_sigma_min
@@ -193,8 +193,8 @@ def test_orientation_refiner_takes_the_loss():
     rows = np.arange(op.data_shape[0]) % 3 != 0
     U0, s0 = np.asarray(op.grid_rot_cpu).copy(), np.asarray(op.sigma_cpu).copy()
     steps = []
-    for make in (lambda: OrientationRefiner(op, Poisson(b, gain=0.01, rows=rows), sigma_min_deg=0.5),
-                 lambda: OrientationRefiner(op, b, gain=0.01, fit_rows=rows, sigma_min_deg=0.5)):
+    for make in (lambda: OrientationRefiner(op, Poisson(b, gain=0.01, rows=rows), sigma_min=np.deg2rad(0.5)),
+                 lambda: OrientationRefiner(op, b, gain=0.01, fit_rows=rows, sigma_min=np.deg2rad(0.5))):
         set_pf_parameters(op, rotations=U0, sigma=s0)
         info = make().step(x_true)
         steps.append((info["f0"], info["f"], np.asarray(op.grid_rot_cpu).copy()))
@@ -204,7 +204,7 @@ def test_orientation_refiner_takes_the_loss():
 
 
 def test_orientation_refiner_sets_the_quadrature():
-    """sigma_min_deg "auto": the floor is a quarter of the smaller bin width; an operator whose rule does not
+    """sigma_min "auto": the floor is a quarter of the smaller bin width; an operator whose rule does not
     integrate kernels that narrow gets one that does (set_quadrature), and then computes exactly what an operator
     built with that rule computes, also after a step."""
     from diffractom import Poisson
@@ -219,7 +219,7 @@ def test_orientation_refiner_sets_the_quadrature():
     assert quadrature_sigma_min(op) > floor
     ref = OrientationRefiner(op, Poisson(b, gain=0.01))
     assert not op.quadrature.is_midpoint and quadrature_sigma_min(op) <= floor
-    assert np.isclose(np.radians(ref.sigma_min_deg), floor)
+    assert np.isclose(ref.sigma_min, floor)
     fresh = _operator(ctx, queue, "sparse", quadrature=op.quadrature)
     np.testing.assert_allclose(op.direct(x_true), fresh.direct(x_true), rtol=1e-5, atol=1e-6)
     ref.step(x_true)
@@ -311,7 +311,7 @@ def test_orientation_refiner_run_defaults():
     loss = Poisson(b, gain=0.01)
     set_pf_parameters(op, rotations=U1)
     x0 = SPDHG(op, loss).run(20)
-    ref = OrientationRefiner(op, loss, sigma_min_deg=0.5)
+    ref = OrientationRefiner(op, loss, sigma_min=np.deg2rad(0.5))
     seen, f_start = [], ref.loss(x0)
     ref.run(x0, tol=1e-3, max_steps=12, callback=lambda step, x: seen.append(step))
     h = ref.history
@@ -322,8 +322,8 @@ def test_orientation_refiner_run_defaults():
         assert small[-1] and small[-2]
     assert not any(a and b for a, b in zip(small[:-2], small[1:-1]))   # and it did not stop earlier
     set_pf_parameters(op, rotations=U1, sigma=s0)
-    ref2 = OrientationRefiner(op, loss, sigma_min_deg=0.5)
+    ref2 = OrientationRefiner(op, loss, sigma_min=np.deg2rad(0.5))
     ref2.run(x0, n_steps=3, tol=1.0)                      # a fixed count ignores the rule
     assert len(ref2.history) == 3
     with pytest.raises(ValueError):
-        OrientationRefiner(op, b, gain=0.01, sigma_min_deg=0.5).run(x0)   # no Poisson loss: solve= needed
+        OrientationRefiner(op, b, gain=0.01, sigma_min=np.deg2rad(0.5)).run(x0)   # no Poisson loss: solve= needed

@@ -21,6 +21,8 @@ each orientation).
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from ..utils.angles import check_radians, renamed_degree_keywords
+
 
 
 def _quat(mats):
@@ -53,8 +55,9 @@ def symmetry_quaternions(symmetry):
     return _quat(mats)
 
 
+@renamed_degree_keywords(tol_deg="tol")
 def mean_shift_orientations(coeffs, grid_mats, sigmas, symmetry="cubic", support=None, top_k=24, max_iter=50,
-                        tol_deg=1e-3, max_elements=5e7):
+                            tol=np.deg2rad(1e-3), max_elements=5e7):
     """Per voxel, the orientation of the ODF maximum next to the voxel's strongest kernel.
 
     Parameters
@@ -65,7 +68,7 @@ def mean_shift_orientations(coeffs, grid_mats, sigmas, symmetry="cubic", support
     symmetry : crystal system name (as OrientationSet)
     support : optional (Ny, Nx) bool, voxels to evaluate (default: every voxel with a positive coefficient)
     top_k : the strongest kernels of a voxel that enter its ODF (kernels further down add little near the mode)
-    max_iter, tol_deg : mean-shift iterations and the step (deg) below which a voxel has converged
+    max_iter, tol : mean-shift iterations and the step (radians) below which a voxel has converged
     max_elements : bound on K x (voxels per chunk) when the top kernels are selected
 
     Returns
@@ -73,15 +76,15 @@ def mean_shift_orientations(coeffs, grid_mats, sigmas, symmetry="cubic", support
     dict with
       orientations : (Ny, Nx, 3, 3), NaN where the voxel has no positive coefficient (or is outside support)
       start : (Ny, Nx, 3, 3), the strongest kernel's orientation (the starting point)
-      shift_deg : (Ny, Nx), misorientation between start and result
-      spread_deg : (Ny, Nx), coefficient-weighted rms misorientation to the result of the top kernels within
+      shift : (Ny, Nx), misorientation (radians) between start and result
+      spread : (Ny, Nx), coefficient-weighted rms misorientation (radians) to the result of the top kernels within
                    3 sigma of it (an orientation spread of the voxel's dominant component)
       iterations : the number of mean-shift iterations of the slowest chunk
     """
     C = np.asarray(coeffs)
     K, Ny, Nx = C.shape
     Q = _quat(grid_mats)                                               # (K, 4)
-    sig = np.broadcast_to(np.asarray(sigmas, np.float64), (K,)).copy()
+    sig = np.broadcast_to(np.asarray(check_radians(sigmas, "sigmas"), np.float64), (K,)).copy()
     S = symmetry_quaternions(symmetry)                                 # (G, 4)
     flat = C.reshape(K, Ny * Nx)
     vox = np.arange(Ny * Nx)
@@ -92,7 +95,7 @@ def mean_shift_orientations(coeffs, grid_mats, sigmas, symmetry="cubic", support
     start_q = np.full((Ny * Nx, 4), np.nan)
     spread = np.full(Ny * Nx, np.nan)
     chunk = max(1, int(max_elements // K))
-    tol = np.cos(np.deg2rad(tol_deg) / 2)
+    tol = np.cos(check_radians(tol, "tol") / 2)
     n_iter_max = 0
     for c0 in range(0, vox.size, chunk):
         v = vox[c0:c0 + chunk]
@@ -140,7 +143,7 @@ def mean_shift_orientations(coeffs, grid_mats, sigmas, symmetry="cubic", support
         near = om < 3.0 * s
         wn = np.where(near, w0, 0.0)
         tot = wn.sum(axis=1)
-        spread[v] = np.degrees(np.sqrt(np.where(tot > 0, (wn * om ** 2).sum(axis=1) / np.maximum(tot, 1e-300), np.nan)))
+        spread[v] = (np.sqrt(np.where(tot > 0, (wn * om ** 2).sum(axis=1) / np.maximum(tot, 1e-300), np.nan)))
     found = np.isfinite(out_q[:, 0])
     ori = np.full((Ny * Nx, 3, 3), np.nan)
     st = np.full((Ny * Nx, 3, 3), np.nan)
@@ -151,5 +154,5 @@ def mean_shift_orientations(coeffs, grid_mats, sigmas, symmetry="cubic", support
         dd = np.abs(np.einsum("vgc,vc->vg", _qmul(start_q[found][:, None, :], S[None]), out_q[found])).max(axis=1)
         cosang[found] = np.clip(dd, 0, 1)
     return {"orientations": ori.reshape(Ny, Nx, 3, 3), "start": st.reshape(Ny, Nx, 3, 3),
-            "shift_deg": np.degrees(2 * np.arccos(cosang)).reshape(Ny, Nx), "spread_deg": spread.reshape(Ny, Nx),
+            "shift": (2 * np.arccos(cosang)).reshape(Ny, Nx), "spread": spread.reshape(Ny, Nx),
             "iterations": n_iter_max}
