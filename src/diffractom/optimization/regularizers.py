@@ -1,5 +1,5 @@
 """Regularizers of a reconstruction, added to the loss. The coefficients are always non-negative (and zero outside the
-solver's `support`, by default the field of view): that constraint needs no regularizer object.
+solver's `support`, by default the field of view): that constraint needs no regularizer object::
 
     L1(weight)            weight * sum(x)                    (x >= 0: the total volume; favours few orientations)
     TV(weight)            weight * sum_k TV(x_k)             (total variation of every orientation's image)
@@ -32,7 +32,7 @@ class TV(Regularizer):
 
 
 class TreeTV(Regularizer):
-    """The hierarchical total variation over an OrientationTree's nested cells (weight per degree)."""
+    """The hierarchical total variation over an OrientationTree's nested cells (weight per radian)."""
 
     def __init__(self, tree, weight):
         super().__init__(weight)

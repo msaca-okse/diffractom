@@ -5,8 +5,8 @@ The forward operator (SinglePhaseForwardOperator) probes the scattering vector o
 Bragg angle of a ring in the detector direction  cos(eta) d0 + sin(eta) d90  (cfg detector_direction_origin /
 detector_direction_positive_90, perpendicular to the beam). pyFAI's azimuth chi is measured in its own laboratory
 frame; the two are related by eta = eta_sign * chi + eta_offset. For an integration made with pyFAI (integrate2d,
-azimuth range [-180, 180) deg) whose bins are used as the operator's eta bins over cfg["eta_angle_range"] = [0, 360],
-eta = chi + 180 deg (eta_offset = pi, eta_sign = +1): bin i of the integration is bin i of the operator. That is the
+azimuth range [-pi, pi)) whose bins are used as the operator's eta bins over [0, 2 pi) (cfg eta_angles = the chi
+bin centers + pi), eta = chi + pi (eta_offset = pi, eta_sign = +1): bin i of the integration is bin i of the operator. That is the
 default here, so that a raw-detector model sees the detector exactly as an operator built for such integrated data.
 """
 from dataclasses import dataclass

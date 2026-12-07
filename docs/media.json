@@ -1,0 +1,275 @@
+{
+ "comment": "Large media of the documentation, not stored in git. docs/fetch_media.py copies them into docs/_static/media from a local folder (--from) or a web address (--url) and checks the sha256.",
+ "files": {
+  "acquisition.poster.webp": {
+   "bytes": 45000,
+   "sha256": "fc6093a0391db7b7c059256c3c761401873e7010df7976bc38c13167e5acdca5",
+   "about": "Last frame of acquisition.webp."
+  },
+  "acquisition.webp": {
+   "bytes": 7471358,
+   "sha256": "356c7bd56ffa2ec99e9590c56849a0c3eb407dfd16ff71950c6b0385fc28cc46",
+   "about": "The Al1050 scan: the rod turns and steps across the pencil beam; measured detector frames (README A1)."
+  },
+  "acquisition_bragg_edge.poster.webp": {
+   "bytes": 63324,
+   "sha256": "06cba3e675f8aeaa388b419880fc6c1884d9cacd02ce618cb3dec2b6e512d54b",
+   "about": "Frame 175 of acquisition_bragg_edge.webp (third pulse at 0 deg), 1920 x 960."
+  },
+  "acquisition_bragg_edge.webp": {
+   "bytes": 12878296,
+   "sha256": "a653b154f921d9d5518f3736fbdf3bd869b01fc9cd32a095bf844a92d56c7769",
+   "about": "RADEN dataset 04 (304L rod) and open beam OB_03: pulsed neutron beam, measured TOF-summed detector images and the spectrum of an 8 x 8 pixel region on the rod, three pulses at 0, 30 and 60 deg and three open-beam pulses, then the attenuation -ln(projection / open beam) of the region; 1920 x 960, rendered at 2560 x 1280 (claude_scratch/be_anim, acquisition_bragg_edge_1920.webp)."
+  },
+  "al1050_dark.webp": {
+   "bytes": 88278,
+   "sha256": "b7c0d806f8ae2c5a6e2a64aa0afc63be76837b573bb551f515d6a8cc88eae8bd",
+   "about": "The same, dark."
+  },
+  "al1050_light.webp": {
+   "bytes": 88788,
+   "sha256": "11ccbe93c9b1a8a6a5e77e5de703ec5d8046d33ce298228d1c141cf5f3370c8e",
+   "about": "Al1050 orientation map with lattice cells of selected grains (README F1), light."
+  },
+  "dataterm_dark.webp": {
+   "bytes": 236002,
+   "sha256": "f60e96f4578133f8b334ca44d2768e233721c5aab49b6f14c6ca45e6b1a50921",
+   "about": "The same, dark."
+  },
+  "dataterm_light.webp": {
+   "bytes": 257478,
+   "sha256": "eae7f6c67d78318067791dfd7418154641d0ac9588343b6f303e82ce9472b2d1",
+   "about": "Poisson against least squares at low counts, with error maps, light."
+  },
+  "first_result_dark.webp": {
+   "bytes": 102520,
+   "sha256": "c8aca0f716b7ce6c62359bcc962767fb181cb212f4169237890caa20c7c4ae07",
+   "about": "The same, dark."
+  },
+  "first_result_light.webp": {
+   "bytes": 112196,
+   "sha256": "7579ca62ed7945b6ea680bd005c75e011e27b9e37362714b8a95c48e0a14c63d",
+   "about": "Result of the first reconstruction: orientation maps and data against prediction, light."
+  },
+  "fitting.poster.webp": {
+   "bytes": 111996,
+   "sha256": "b833deeae644769a282d717f854edc61b5e6c1e8a121c8049b655b2b924c440c",
+   "about": "Last frame of fitting.webp."
+  },
+  "fitting.webp": {
+   "bytes": 3672502,
+   "sha256": "270a23ae64acd21b95ed9bfa4eaffbd0a2ed27fb6dfcbd2f8bdd572eda752d64",
+   "about": "200 FISTA iterations on Al1050 with the bulk-ODF basis: rod, map, predicted vs measured ring 111 (README A3)."
+  },
+  "gallery_sim10_dark.webp": {
+   "bytes": 70740,
+   "sha256": "6aada2ac620193b68f86e3897e92066a19eb4de7c5d872627ad406b4db1199bf",
+   "about": "Gallery: simulated sample sim10, ground truth and reconstruction, dark."
+  },
+  "gallery_sim10_light.webp": {
+   "bytes": 70100,
+   "sha256": "df7ddbe03daed08e8199569451c3a9544032d3bff219964c6c47426e7052ae57",
+   "about": "Gallery: simulated sample sim10, ground truth and reconstruction, light."
+  },
+  "gallery_sim1_dark.webp": {
+   "bytes": 40888,
+   "sha256": "0fe887b64c55e405445a5334149479fb9e5ae8a654abc2e84d098d9397ae279b",
+   "about": "Gallery: simulated sample sim1, ground truth and reconstruction, dark."
+  },
+  "gallery_sim1_light.webp": {
+   "bytes": 40372,
+   "sha256": "364eb56fae36ce4d4f8cee95fb4049a2382e43386e9a66f5168386beb2fb58e2",
+   "about": "Gallery: simulated sample sim1, ground truth and reconstruction, light."
+  },
+  "holdout_dark.webp": {
+   "bytes": 157008,
+   "sha256": "02c2af5dbe35d73643f67a917d358d6b40ff07b13ef8180fadae675095c8e523",
+   "about": "The same, dark."
+  },
+  "holdout_light.webp": {
+   "bytes": 175258,
+   "sha256": "e0c02f9b6158e061caf3f30ca486891f53ced9dc2987b0e30d8b8ca7441d006f",
+   "about": "Held-out rotation angles: which rows, the change in held-out error with the TV weight over five splits, density maps, light."
+  },
+  "local_patches_dark.poster.webp": {
+   "bytes": 63720,
+   "sha256": "77600f12333a911ab1c262b4d8d685b4f81ad69957927759670ca2cf0367096f",
+   "about": "Last frame."
+  },
+  "local_patches_dark.webp": {
+   "bytes": 1609588,
+   "sha256": "8e7a8fcc18ea63e7927a20cbbf7dcddc938b3a3fde8b29a187fcc3eaaae8b6ef",
+   "about": "The same, dark."
+  },
+  "local_patches_light.poster.webp": {
+   "bytes": 70104,
+   "sha256": "7017934b41290a7a78a798fdde1284850515baaa702fd151b8f4b662ce6c1f98",
+   "about": "Last frame."
+  },
+  "local_patches_light.webp": {
+   "bytes": 1788934,
+   "sha256": "5dae498b19d75a66744e531b65fdbe4cae5c1f47c1a6856ef4adc07746fb18df",
+   "about": "Local basis: a patch of the image and its strip on the detector, light."
+  },
+  "memory_dark.webp": {
+   "bytes": 69538,
+   "sha256": "a8825135e135f845163cbfd62c1b0ececbd12df4b3148edb8aac50e133a25131",
+   "about": "The same, dark."
+  },
+  "memory_light.webp": {
+   "bytes": 77432,
+   "sha256": "60cfc995682cb28272ced7b9f20e28eab807b77a284dd3831b38b0c0cc7add18",
+   "about": "GPU memory of an SPDHG reconstruction by array, small and large problem, light."
+  },
+  "odf_basis_dark.poster.webp": {
+   "bytes": 95444,
+   "sha256": "2086c18b334faacb58815fa3e280d03940a31f2c7b86743356a67cdcfe88c21d",
+   "about": "Last frame of odf_basis_dark.webp."
+  },
+  "odf_basis_dark.webp": {
+   "bytes": 6223476,
+   "sha256": "b8ae560de3ed88594eda35b6be6a71cc0a6099b3c123b8c0fb3251b6fb59e5b4",
+   "about": "The same, dark."
+  },
+  "odf_basis_light.poster.webp": {
+   "bytes": 102868,
+   "sha256": "1091d634f9e4f5dce51856827cf33c38146a9e1b06157bb691668d471016086e",
+   "about": "Last frame of odf_basis_light.webp."
+  },
+  "odf_basis_light.webp": {
+   "bytes": 6991078,
+   "sha256": "00d767e22d2c7b1977df536d7836feaa4c90fd4aa8ff591c243ffbc2b0f74017",
+   "about": "Bulk ODF of Al1050 in the Rodrigues fundamental zone, 4 deg -> 0.5 deg levels, basis = support (README A4), light."
+  },
+  "refine_dark.poster.webp": {
+   "bytes": 56070,
+   "sha256": "76290626751fad54bf81a6d039f250bf67ce5595a8778230edf631b864bb2394",
+   "about": "Last frame."
+  },
+  "refine_dark.webp": {
+   "bytes": 1336986,
+   "sha256": "30b0ebd7b9e8e3a44e6a21d6746fb102552d3434af6b8e6978c9f05ca2dfaa7a",
+   "about": "The same, dark."
+  },
+  "refine_light.poster.webp": {
+   "bytes": 62308,
+   "sha256": "d637843344a4d56f1603a87faa6d91bf30fabbc3fefedb734be3fed1a6da8a47",
+   "about": "Last frame."
+  },
+  "refine_light.webp": {
+   "bytes": 1459564,
+   "sha256": "1aa1bd4071475fcef4b2437832a715375e2ae0eab1c3fc1034aaa113f061823f",
+   "about": "Refining one orientation and its kernel width, synthetic single crystal, light."
+  },
+  "ring_factors_dark.poster.webp": {
+   "bytes": 47584,
+   "sha256": "304c26bfa5ec1f2fc6e10e36dffdca67af78aaff03b8fc8f142ec3cae5ad63bc",
+   "about": "Last frame."
+  },
+  "ring_factors_dark.webp": {
+   "bytes": 808628,
+   "sha256": "174b7b4fdf611dfaa14a2dc67798351407e9bf704ed2d78a3f7af6bd33e6c686",
+   "about": "The same, dark."
+  },
+  "ring_factors_light.poster.webp": {
+   "bytes": 53762,
+   "sha256": "5986da045750b455dde3129af4b2c931819f5cde72ef999e701e4ceaa5ae35ce",
+   "about": "Last frame."
+  },
+  "ring_factors_light.webp": {
+   "bytes": 897648,
+   "sha256": "545af8d8cda3acc02b9c15f54fda2b0edcc49418dbdcce3b1bd3f2ed14fbc1b2",
+   "about": "Ring intensities built from physical factors, light."
+  },
+  "solvers_dark.webp": {
+   "bytes": 33230,
+   "sha256": "da0da69241bfbb82b733189aa7e1176bb22b27412cbd0c77d77f0b489f6daa8f",
+   "about": "The same, dark."
+  },
+  "solvers_light.webp": {
+   "bytes": 38386,
+   "sha256": "ac13b0b828f40db698bdf027fad43046490e39bfda8252de1b95279879afef27",
+   "about": "Held-out deviance against iterations for the three Poisson solvers, light."
+  },
+  "unroll_dark.poster.webp": {
+   "bytes": 37726,
+   "sha256": "98d1ff14fe812b5516c4fade1af9fc1c51dd06f6b2308c4870572cff8fcc4f61",
+   "about": "Last frame of unroll_dark.webp."
+  },
+  "unroll_dark.webp": {
+   "bytes": 1141002,
+   "sha256": "143503b505feeb0a49557933f48aa334ab1ef209bebc8fa00a68bf72882dcda3",
+   "about": "The same, dark."
+  },
+  "unroll_light.poster.webp": {
+   "bytes": 37064,
+   "sha256": "9cea256e16cd3bd771c8c30b9c7e2a6bf19778759515777614168a27d513b401",
+   "about": "Last frame of unroll_light.webp."
+  },
+  "unroll_light.webp": {
+   "bytes": 1241146,
+   "sha256": "69bd02364db6395971add20e4f3432c03b0e5cc3f902b5907e09548280f2ebb4",
+   "about": "One detector frame unrolled into azimuth and scattering angle, ring windows summed (README A2), light."
+  },
+  "fitting_uni.webp": {
+   "bytes": 4323466,
+   "sha256": "51423afacb7884f3a5f3a9144077cf80ac03b065d13463bd5797644e40ff00f0",
+   "about": "100 SPDHG epochs (Poisson loss) on Al1050 with the uniform grid (82 198 orientations, 2 deg kernels): rod, map, predicted vs measured ring 111 (How it works, step 4). Lossless (lossy WebP drew dark seams between voxels)."
+  },
+  "fitting_uni.poster.webp": {
+   "bytes": 343878,
+   "sha256": "89cf138f2a4589bc28154dcf9e3694f05799cabf2b3fa6425770ebefbfe5d703",
+   "about": "Last frame of fitting_uni.webp."
+  },
+  "al1050_uni_light.webp": {
+   "bytes": 83592,
+   "sha256": "5b239bec9fdb6bc0cbf0f4037a212f73396793d1070c03fdf71817e78237d714",
+   "about": "Al1050 orientation map from the uniform-grid SPDHG fit, with lattice cells of selected grains, light (How it works, result)."
+  },
+  "al1050_uni_dark.webp": {
+   "bytes": 82906,
+   "sha256": "4a303cbe31c3f3d47b6fd385293a12d146a2c03c559a6ed1ec4998f8e15a14f3",
+   "about": "The same, dark."
+  },
+  "fitting_odfs.webp": {
+   "bytes": 5038932,
+   "sha256": "6f92e928ceeda857285677add65ad52742bc2eb6aa512802a3fefc547a6fcea6",
+   "about": "100 SPDHG epochs (Poisson loss) on Al1050 with the bulk-ODF basis (34 845 orientations, 0.4 deg kernels): rod, map, predicted vs measured ring 111 (README, How it works step 4). Lossless (lossy WebP drew dark seams between voxels)."
+  },
+  "fitting_odfs.poster.webp": {
+   "bytes": 365312,
+   "sha256": "4d772a0b35fd0eb084ca470dede7c5519287c104b3180d17c9b8609454f8a853",
+   "about": "Last frame of fitting_odfs.webp."
+  },
+  "al1050_odfs_light.webp": {
+   "bytes": 89212,
+   "sha256": "b62eab0ef8eb49920d3f76f94aafaff1a99570b61a6911965948370a01c4fe39",
+   "about": "Al1050 orientation map from the bulk-ODF SPDHG fit (Poisson loss, 100 epochs), with lattice cells of selected grains, light (README example)."
+  },
+  "al1050_odfs_dark.webp": {
+   "bytes": 88618,
+   "sha256": "2c5bbbe0fe14f3cee9479c94c23425237cd778bd7684f0f1add95990278445ce",
+   "about": "The same, dark."
+  },
+  "pyfai_steps_light.webp": {
+   "bytes": 319246,
+   "sha256": "04351e86452dd15bbb77deb6cc3c8ea39b9d7e227199b05e252e00ade82bb7d3",
+   "about": "One Al1050 rotation bin (20 frames) through pyFAI: detector, eta x q, data eta x ring, gain (Preparing your data), light."
+  },
+  "pyfai_steps_dark.webp": {
+   "bytes": 263160,
+   "sha256": "7bd0799fdc3c1174458508badcecf07bea764db10184e13b97b564a5415f31b6",
+   "about": "The same, dark."
+  },
+  "bases3_light.webp": {
+   "bytes": 233412,
+   "sha256": "37b289b8c58fc2677861ba508b3651cb8bf0a6c2d0d49004dc36c3ee3bd30794",
+   "about": "Three orientation bases on the simulated 10 deg sample (no local basis), light."
+  },
+  "bases3_dark.webp": {
+   "bytes": 210552,
+   "sha256": "d5e5ac275d5bbae4c467bb131362bb81a934d0717019e1ce4ed77d7a3b172e9f",
+   "about": "The same, dark."
+  }
+ }
+}

@@ -10,8 +10,8 @@ OLD = {"Nx": 12, "Ny": 12, "My": 13, "N_Omega": 24, "angle_range": [0, 360], "co
        "eta_angle_range": [0, 360], "energy": 12.398 / 0.35, "k_direction_0": [0, 0, 1], "p_direction_0": [1, 0, 0],
        "detector_direction_origin": [0, -1, 0], "detector_direction_positive_90": [0, 0, -1]}
 NEW = {"Nx": 12, "Ny": 12, "translations": np.arange(13) * 0.01, "rotation_axis_position": 0.055,
-       "rotation_angles": (np.arange(24) + 0.5) * 15, "rotation_motion": "continuous",
-       "eta_angles": (np.arange(36) + 0.5) * 10, "eta_0_direction": [0, -1, 0], "eta_90_direction": [0, 0, -1],
+       "rotation_angles": np.deg2rad((np.arange(24) + 0.5) * 15), "rotation_motion": "continuous",
+       "eta_angles": np.deg2rad((np.arange(36) + 0.5) * 10), "eta_0_direction": [0, -1, 0], "eta_90_direction": [0, 0, -1],
        "energy": 12.398 / 0.35}
 
 
@@ -36,8 +36,8 @@ def test_old_keys_resolve_like_new():
         a = resolve_cfg(OLD)
     b = resolve_cfg(NEW)
     for f in ("angles", "rotation_widths", "angle_range", "eta_angles", "eta_angle_range", "eta_0_direction",
-              "eta_90_direction"):
-        assert np.array_equal(getattr(a, f), getattr(b, f)), f
+              "eta_90_direction"):                      # old keys in degrees, new in radians: equal to rounding
+        assert np.allclose(getattr(a, f), getattr(b, f), rtol=0, atol=1e-12), f
     assert (a.My, a.N_Omega, a.N_eta, a.voxel_size, a.wavelength) == (b.My, b.N_Omega, b.N_eta, b.voxel_size,
                                                                       b.wavelength)
     assert b.cor_offset == pytest.approx(a.cor_offset, abs=1e-12)
@@ -45,16 +45,37 @@ def test_old_keys_resolve_like_new():
     c = resolve_cfg({**NEW, "rotation_angles": NEW["rotation_angles"][::-1]})
     with pytest.warns(DeprecationWarning):
         d = resolve_cfg({**OLD, "angle_range": [360, 0]})
-    assert np.array_equal(c.angles, d.angles) and np.array_equal(c.angle_range, d.angle_range)
+    assert np.allclose(c.angles, d.angles, rtol=0, atol=1e-12)
+    assert np.allclose(c.angle_range, d.angle_range, rtol=0, atol=1e-12)
+
+
+def test_degrees_raise():
+    """Angles in degrees (diffractom <= 0.3) are caught: |angle| > 4 pi raises; the message names np.deg2rad."""
+    from diffractom.operators._cfg import resolve_cfg
+    for key, val in (("rotation_angles", (np.arange(24) + 0.5) * 15), ("eta_angles", (np.arange(36) + 0.5) * 10),
+                     ("rotation_bin_width", 15.0)):
+        with pytest.raises(ValueError, match="looks like degrees"):
+            resolve_cfg({**NEW, key: val})
+
+
+def test_upgrade_cfg_gives_radians():
+    from diffractom import upgrade_cfg
+    from diffractom.operators._cfg import resolve_cfg
+    u = upgrade_cfg(OLD)
+    assert np.allclose(u["rotation_angles"], NEW["rotation_angles"]) and np.allclose(u["eta_angles"], NEW["eta_angles"])
+    with pytest.warns(DeprecationWarning):
+        a = resolve_cfg(OLD)
+    b = resolve_cfg(u)
+    assert np.allclose(a.angles, b.angles, rtol=0, atol=1e-12)
 
 
 def test_cfg_errors():
     from diffractom.operators._cfg import resolve_cfg
-    bad = [({**NEW, "rotation_angles": [0, 10, 30]}, "equally spaced"),
+    bad = [({**NEW, "rotation_angles": np.deg2rad([0, 10, 30])}, "equally spaced"),
            ({**NEW, "My": 13}, "mixes"),
            ({**NEW, "rotation_angle": [0]}, "unknown cfg key"),
            ({k: v for k, v in NEW.items() if k != "rotation_motion"}, "rotation_motion"),
-           ({**NEW, "rotation_motion": "step", "rotation_bin_width": 1.0}, "continuous"),
+           ({**NEW, "rotation_motion": "step", "rotation_bin_width": np.deg2rad(1.0)}, "continuous"),
            ({**NEW, "eta_0_direction": [1, 0, 0]}, "perpendicular to the beam"),
            ({**NEW, "eta_90_direction": [0, -1, 0]}, "perpendicular"),
            ({**NEW, "wavelength": 0.35}, "exactly one"),
@@ -74,7 +95,8 @@ def test_cfg_errors():
 def test_cfg_keys_as_overrides():
     """Every cfg key can be given as a keyword argument of the operator instead, by the same name."""
     from diffractom.operators._cfg import CFG_KEYS, merge_cfg, resolve_cfg
-    full = {**NEW, "voxel_size": 0.005, "N_Omega_subdivisions": 1, "N_eta_subdivisions": 1}
+    full = {**NEW, "voxel_size": 0.005, "N_Omega_subdivisions": 1, "N_eta_subdivisions": 1,
+            "beam_direction": [1, 0, 0], "rotation_axis": [0, 0, 1]}
     assert set(full) | {"wavelength", "rotation_bin_width"} == set(CFG_KEYS)
     for key in full:
         rest = {k: v for k, v in full.items() if k != key}
@@ -100,21 +122,22 @@ def test_translations_units():
 
 def test_step_and_unequal_bins():
     from diffractom.operators._cfg import resolve_cfg
-    s = resolve_cfg({**NEW, "rotation_motion": "step", "rotation_angles": [0, 10, 30, 31]})
+    s = resolve_cfg({**NEW, "rotation_motion": "step", "rotation_angles": np.deg2rad([0, 10, 30, 31])})
     assert s.angle_range is None and np.all(s.rotation_widths == 0)
     assert np.allclose(np.degrees(s.angles), [0, 10, 30, 31])
-    u = resolve_cfg({**NEW, "rotation_angles": [0, 10, 30, 31], "rotation_bin_width": [2, 2, 1, 1]})
+    u = resolve_cfg({**NEW, "rotation_angles": np.deg2rad([0, 10, 30, 31]), "rotation_bin_width": np.deg2rad([2, 2, 1, 1])})
     assert u.angle_range is None and np.allclose(np.degrees(u.rotation_widths), [2, 2, 1, 1])
 
 
 def test_operator_old_and_new_keys_identical():
-    """The operator from the old keys and from the new ones: same nodes, same data to the last bit."""
+    """The operator from the old keys (degrees) and from the new ones (radians): the same nodes and data to
+    rounding."""
     ctx, q = _context()
     with pytest.warns(DeprecationWarning):
         a = _operator(dict(OLD), ctx, q)
     b = _operator(dict(NEW), ctx, q)
-    assert np.array_equal(a.angles_subdivided, b.angles_subdivided)
-    assert np.array_equal(a.eta_angles_subdivided, b.eta_angles_subdivided)
+    assert np.allclose(a.angles_subdivided, b.angles_subdivided, rtol=0, atol=1e-12)    # degrees vs radians
+    assert np.allclose(a.eta_angles_subdivided, b.eta_angles_subdivided, rtol=0, atol=1e-12)
     x = np.random.default_rng(0).random(a.coeff_shape).astype(np.float32)
     ya, yb = a.direct(x), b.direct(x)
     assert np.abs(ya - yb).max() <= 1e-6 * np.abs(ya).max()     # cor_offset 0.5 vs 0.5000000000000004
@@ -151,7 +174,7 @@ def test_unequal_bins_are_rows_of_the_full_scan():
     ctx, q = _context()
     full = _operator(dict(NEW), ctx, q)
     keep = np.array([0, 1, 2, 5, 6, 11, 12, 13, 20, 23])
-    part = _operator({**NEW, "rotation_angles": NEW["rotation_angles"][keep], "rotation_bin_width": 15.0}, ctx, q)
+    part = _operator({**NEW, "rotation_angles": NEW["rotation_angles"][keep], "rotation_bin_width": np.deg2rad(15.0)}, ctx, q)
     assert part.angle_range is None and part.quadrature == full.quadrature
     x = np.random.default_rng(2).random(full.coeff_shape).astype(np.float32)
     yf, yp = full.direct(x)[keep], part.direct(x)
@@ -183,9 +206,11 @@ def test_geometry_from_pyfai_matches_chi():
 
 def test_rotation_angles_from_frames():
     from diffractom import rotation_angles_from_frames
-    om = 10.0 + np.arange(12) * 0.12 + np.random.default_rng(0).normal(0, 1e-4, 12)
+    om = np.deg2rad(10.0 + np.arange(12) * 0.12 + np.random.default_rng(0).normal(0, 1e-4, 12))
     c = rotation_angles_from_frames(om, "start", frames_per_bin=6)
-    assert np.allclose(c, [10.36, 11.08], atol=1e-3)
-    assert np.allclose(rotation_angles_from_frames(om, "end", frames_per_bin=6), c - 0.12, atol=1e-3)
+    assert np.allclose(c, np.deg2rad([10.36, 11.08]), atol=2e-5)
+    assert np.allclose(rotation_angles_from_frames(om, "end", frames_per_bin=6), c - np.deg2rad(0.12), atol=2e-5)
+    with pytest.raises(ValueError, match="looks like degrees"):
+        rotation_angles_from_frames(np.arange(12) * 30.0, "start")
     with pytest.raises(ValueError, match="label"):
         rotation_angles_from_frames(om, "middle")

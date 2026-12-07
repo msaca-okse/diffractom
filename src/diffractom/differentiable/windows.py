@@ -18,7 +18,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 from scipy.special import erf
 
-from ..operators._cfg import wavelength_of
+from ..operators._cfg import wavelength_of, with_material_wavelength
 from ..utils.arrays import data_shape_of
 
 LATTICE = ("a", "b", "c", "alpha", "beta", "gamma")
@@ -292,12 +292,12 @@ class WindowedOperator:
     def __init__(self, material, windows, sig_rel, min_overlap=1e-3, families=None, work=None, **op_kwargs):
         import pyopencl as cl
         import pyopencl.array as clarray
-        from ..operators.single_phase_forward_operator import SinglePhaseForwardOperator
+        from ..operators.single_phase_forward_operator import SinglePhaseForwardOperator, resolve_normalized
         self.material, self.windows, self.sig = material, [tuple(map(float, w)) for w in windows], float(sig_rel)
-        self.normalized = bool(op_kwargs.get("normalized", True))
+        self.normalized = resolve_normalized(op_kwargs.get("normalized", True), material)
         self.lat = np.array([material.lattice_params[k] for k in LATTICE], np.float64)
         self.hkl = np.asarray(material.reflections["hkl"], np.float64)
-        self.lam = wavelength_of(op_kwargs["cfg"])
+        self.lam = wavelength_of(with_material_wavelength(op_kwargs["cfg"], material))
         rings = windows_to_rings(material, self.windows, self.sig, min_overlap, families=families)
         self.families = [np.asarray(ix) for ix, _ in rings]
         self.channel_window = np.concatenate([[p] * len(f) for p, f in enumerate(self.families)]).astype(np.int32)

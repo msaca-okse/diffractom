@@ -3,8 +3,8 @@ with a DeprecationWarning (the same array), per-ring weights, and the uniform (c
 import numpy as np
 import pytest
 
-CFG = {"Nx": 10, "Ny": 10, "translations": np.arange(11), "rotation_angles": (np.arange(18) + 0.5) * 10,
-       "rotation_motion": "continuous", "eta_angles": (np.arange(24) + 0.5) * 15, "eta_0_direction": [0, -1, 0],
+CFG = {"Nx": 10, "Ny": 10, "translations": np.arange(11), "rotation_angles": np.deg2rad((np.arange(18) + 0.5) * 10),
+       "rotation_motion": "continuous", "eta_angles": np.deg2rad((np.arange(24) + 0.5) * 15), "eta_0_direction": [0, -1, 0],
        "eta_90_direction": [0, 0, -1], "energy": 12.398 / 0.35}
 
 
@@ -60,12 +60,12 @@ def test_uniform_grid():
     pytest.importorskip("orix")
     from scipy.spatial.transform import Rotation
     from diffractom import OrientationSet
-    from diffractom.odf_basis import nearest_misorientation_deg, symmetry_rotations
-    g = OrientationSet.uniform(6.0, "cubic", np.deg2rad(3.0))
+    from diffractom.odf_basis import nearest_misorientation, symmetry_rotations
+    g = OrientationSet.uniform(np.deg2rad(6.0), "cubic", np.deg2rad(3.0))
     assert g.symmetry == "cubic" and 2000 < len(g) < 6000 and np.allclose(g.sigmas, np.deg2rad(3.0))
-    d = nearest_misorientation_deg(Rotation.random(3000, random_state=0).as_quat(), g.rotations.as_quat(),
-                                   symmetry_rotations("cubic"))
-    assert d.max() <= 6.0 * 1.05                      # every orientation within about the resolution of a grid point
+    d = nearest_misorientation(Rotation.random(3000, random_state=0).as_quat(), g.rotations.as_quat(),
+                               symmetry_rotations("cubic"))
+    assert d.max() <= np.deg2rad(6.0) * 1.05                      # every orientation within about the resolution of a grid point
 
 
 def test_use_flat_data_keeps_the_old_shapes():

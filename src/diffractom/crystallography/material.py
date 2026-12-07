@@ -97,6 +97,7 @@ class Material:
         self.laue_rotations: np.ndarray | None = None
         self.neutron_sites: np.ndarray | None = None
         self.reflections: np.ndarray | None = None
+        self.wavelength_A: float | None = None     # the wavelength of compute_reflections (the operators' default)
         self.hkl: np.ndarray | None = None
         self.h_vecs: np.ndarray | None = None
         self.h_vecs_normed: np.ndarray | None = None
@@ -383,6 +384,7 @@ class Material:
         m |F|² is below that fraction of the strongest are dropped. Sorted by 2θ (by decreasing d without a
         wavelength). Updates the operator arrays (h_vecs, point_group_matrices)."""
         self._require_lattice()
+        self.wavelength_A = None if wavelength_A is None else float(wavelength_A)
         B = self.reciprocal_lattice
         # 1. candidate hkl
         if hkl_list is not None:

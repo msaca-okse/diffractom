@@ -15,19 +15,22 @@ e_n = the length of the edge above the node in the tree: e = r_(L-1) / 2 for the
 which caps the penalty: moving a unit of mass over a voxel edge between orientations whose smallest common cell is of
 level l costs about r_l, and any two orientations in different cells of level 0 cost r_0, however far apart they are.
 That is the tree-Wasserstein distance between the two voxels' orientation distributions, so tv has the units of the
-data term per coefficient unit and per degree.
+data term per coefficient unit and per radian.
 
-Radii are in degrees. A single radius (r,) gives the plain total variation with weight tv r / 2."""
+Radii are in radians (since diffractom 0.4; a weight tuned with radii in degrees is the same penalty times
+180 / pi in radians). A single radius (r,) gives the plain total variation with weight tv r / 2."""
 from __future__ import annotations
 
 import numpy as np
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
+from ..utils.angles import check_radians, renamed_degree_keywords
 
-def _chord(angle_deg):
-    """Euclidean distance of two unit quaternions whose rotations differ by angle_deg."""
-    return 2.0 * np.sin(np.deg2rad(angle_deg) / 4.0)
+
+def _chord(angle):
+    """Euclidean distance of two unit quaternions whose rotations differ by angle (radians)."""
+    return 2.0 * np.sin(angle / 4.0)
 
 
 def _cover(q, eq, ids, radius):
@@ -53,19 +56,21 @@ def _cover(q, eq, ids, radius):
 
 class OrientationTree:
     """rotations: (K, 3, 3) crystal-to-sample matrices of the basis, in the grid's order; symmetry: (S, 3, 3) rotations
-    with U S equivalent to U (None: no symmetry); radii_deg: the cell radii, coarsest first, strictly decreasing;
-    top_edge: edge length (deg) above the cells of level 0 (0: none, the cap of the module docstring).
+    with U S equivalent to U (None: no symmetry); radii: the cell radii (radians), coarsest first, strictly
+    decreasing; top_edge: edge length (radians) above the cells of level 0 (0: none, the cap of the module docstring).
 
     Attributes: nodes (list of (K,) int arrays, per level: the orientation's cell), edges (per level), leaf_edge,
     n_nodes (per level)."""
 
-    def __init__(self, rotations, symmetry, radii_deg, top_edge=0.0):
+    @renamed_degree_keywords(radii_deg="radii")
+    def __init__(self, rotations, symmetry, radii, top_edge=0.0):
         R = np.asarray(rotations, np.float64)
         if R.ndim != 3 or R.shape[1:] != (3, 3):
             raise ValueError("rotations must have shape (K, 3, 3)")
-        radii = [float(r) for r in radii_deg]
+        radii = [float(r) for r in check_radians(np.atleast_1d(radii), "radii", np.pi)]
+        check_radians(top_edge, "top_edge", np.pi)
         if not radii or any(r <= 0 for r in radii) or any(a <= b for a, b in zip(radii, radii[1:])):
-            raise ValueError("radii_deg must be positive and strictly decreasing (coarsest first)")
+            raise ValueError("radii must be positive and strictly decreasing (coarsest first)")
         S = np.eye(3)[None] if symmetry is None else np.asarray(symmetry, np.float64)
         K = len(R)
         q = Rotation.from_matrix(R).as_quat()

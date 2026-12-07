@@ -67,3 +67,10 @@ input*
 ideas*
 # Claude Code notes (local, not published)
 CLAUDE.md
+
+# Documentation build output, generated API pages and the large media (docs/fetch_media.py)
+docs/_build/
+docs/api/generated/
+docs/_static/media/
+docs/api/index.rst
+docs/tutorials/examples/

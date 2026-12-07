@@ -17,6 +17,8 @@ from scipy.ndimage import binary_dilation, label
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
+from ..utils.angles import check_radians, renamed_degree_keywords
+
 
 def _disk(radius):
     """Offsets (dy, dx) of a disc of the given radius in voxels (radius 0: the voxel itself)."""
@@ -70,10 +72,11 @@ class LocalSupport:
         return cls(k, iy, ix, K, shape)
 
     @classmethod
-    def from_candidates(cls, basis, iy, ix, orientations, symmetry, shape, tol_deg=1.0, dilate=2):
+    @renamed_degree_keywords(tol_deg="tol")
+    def from_candidates(cls, basis, iy, ix, orientations, symmetry, shape, tol=np.deg2rad(1.0), dilate=2):
         """
         Orientation k of the basis is allowed in voxel (iy, ix) if a candidate orientation found there (e.g. by
-        point-by-point indexing) lies within tol_deg of it, crystal symmetry included; then each orientation's
+        point-by-point indexing) lies within tol (radians) of it, crystal symmetry included; then each orientation's
         voxels are grown by `dilate` voxels (a disc). Tested on simulated Al (pbp candidates, best 1-3 per voxel):
         tol 1 deg and dilate 2 give the maps of the global basis with 2-5 % of its coefficients; without growing,
         voxels at grain boundaries lose their orientation.
@@ -90,7 +93,7 @@ class LocalSupport:
         K = len(basis)
         tree = cKDTree(equivalents(Rotation.from_matrix(basis).as_quat(), sym))
         q = Rotation.from_matrix(np.asarray(orientations, dtype=np.float64)).as_quat()
-        hits = tree.query_ball_point(q, chord(tol_deg))
+        hits = tree.query_ball_point(q, chord(check_radians(tol, "tol")))
         n = np.fromiter((len(h) for h in hits), dtype=np.int64, count=len(hits))
         ks = np.concatenate([np.asarray(h, dtype=np.int64) for h in hits]) % K if n.sum() else np.zeros(0, np.int64)
         sup = cls(ks, np.repeat(np.asarray(iy), n), np.repeat(np.asarray(ix), n), K, shape)

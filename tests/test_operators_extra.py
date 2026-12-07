@@ -58,7 +58,8 @@ def test_sum_operator_dense():
 def test_fista_huber_streamed_equals_gpu_and_fits():
     """FISTAHuber: the streamed run (NumPy x0) and the GPU run give the same iterates; the residual falls."""
     import pyopencl.array as clarray
-    from diffractom import estimate_L_power, FISTA, Huber
+    from diffractom import FISTA, Huber
+    from diffractom.operators.power import estimate_L_power
     ctx, queue = _context()
     op = _operator(ctx, queue, "sparse", reserve_coefficient_arrays=0)
     rng = np.random.default_rng(2)
@@ -88,7 +89,7 @@ def _matrix_operator(ctx, queue, K=5, N_Omega=24, N_seg=7, angle_range=np.pi, **
 def test_matrix_operator_adjoint(radon_kernel):
     """MatrixTomographicOperator: the adjoint is the transpose up to one constant (the angle weights);
     estimate_L_power bounds ||A x||^2 / ||x||^2."""
-    from diffractom import estimate_L_power
+    from diffractom.operators.power import estimate_L_power
     ctx, queue = _context()
     op = _matrix_operator(ctx, queue, radon_kernel=radon_kernel)
     rng = np.random.default_rng(4)
@@ -109,13 +110,13 @@ def test_matrix_operator_adjoint(radon_kernel):
 
 def test_bragg_edge_matrix_and_operator():
     """bragg_edge_matrix: GPU and CPU builders agree; the "emg" profile differs from "legacy"; the operator equals a
-    MatrixTomographicOperator of the same matrix (projector angles deg2rad(beam angles) + pi / 2)."""
+    MatrixTomographicOperator of the same matrix (projector angles = beam angles + pi / 2)."""
     from diffractom import (BraggEdgeTomographicOperator, Material, MatrixTomographicOperator, OrientationSet,
                             bragg_edge_matrix)
     ctx, queue = _context()
     mat = Material.from_neutron_sites(CUBIC_SITES, a=3.59)
     grid = OrientationSet.random_fundamental_zone(6, "cubic", np.deg2rad(1.0), seed=3)
-    ang = np.linspace(0, 180, 12, endpoint=False)
+    ang = np.deg2rad(np.linspace(0, 180, 12, endpoint=False))
     lam = np.linspace(2.0, 4.4, 40)
     B = bragg_edge_matrix(mat, grid.rotations, ang, lam, np.deg2rad(1.0), ctx=ctx, queue=queue)
     Bc = bragg_edge_matrix(mat, grid.rotations, ang, lam, np.deg2rad(1.0), use_gpu=False)
@@ -127,7 +128,7 @@ def test_bragg_edge_matrix_and_operator():
     Be = bragg_edge_matrix(mat, grid.rotations, ang, lam, np.deg2rad(1.0), ctx=ctx, queue=queue, profile="emg")
     assert not np.allclose(B, Be)
     op = BraggEdgeTomographicOperator(mat, grid, ang, lam, My=15, Nx=14, Ny=14, ctx=ctx, queue=queue)
-    ref = MatrixTomographicOperator(B=B, angles=np.deg2rad(ang) + np.pi / 2, N_Omega=12, My=15, Nx=14, Ny=14, K=6,
+    ref = MatrixTomographicOperator(B=B, angles=ang + np.pi / 2, N_Omega=12, My=15, Nx=14, Ny=14, K=6,
                                     N_seg=40, ctx=ctx, queue=queue)
     x = np.random.default_rng(5).random(op.coeff_shape).astype(np.float32)
     np.testing.assert_array_equal(op.direct(x), ref.direct(x))
@@ -136,7 +137,8 @@ def test_bragg_edge_matrix_and_operator():
 def test_so3_interpolation_symmetry():
     """SO(3) interpolation: linear, and the same at symmetry-equivalent evaluation orientations (U S)."""
     import pyopencl.array as clarray
-    from diffractom import OrientationSet, build_so3_interpolation_kernel, interpolate_so3
+    from diffractom import OrientationSet
+    from diffractom.utils.reinterpolation import build_so3_interpolation_kernel, interpolate_so3
     from diffractom.crystallography import point_groups
     ctx, queue = _context()
     g = OrientationSet.random_fundamental_zone(400, "cubic", 0.05, seed=8).matrices

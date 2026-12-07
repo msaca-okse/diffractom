@@ -1,5 +1,8 @@
 """Changing the PF parameters of a SinglePhaseForwardOperator in place (orientations, kernel widths, Bragg angles,
-eta offset, rotation-axis tilt; definitions as in reference.ReferenceModel)."""
+eta offset, rotation-axis tilt; definitions as in reference.ReferenceModel).
+
+Orientations and rotation increments here are in the operator's internal frame (op.grid_rot_cpu: beam +x, rotation
+axis +z), as in the gradients; op.orientations gives them in the frame of the cfg (beam_direction, rotation_axis)."""
 import numpy as np
 import pyopencl as cl
 import pyopencl.array as clarray

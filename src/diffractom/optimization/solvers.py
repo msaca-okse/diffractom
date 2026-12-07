@@ -1,12 +1,14 @@
 """Solvers: an algorithm, given an operator, a loss and optional regularizers.
 
+Example::
+
     solver = SPDHG(op, Poisson(b, gain=g, weights=w))           # build
     x = solver.run(30)                                           # 30 epochs from zero; x: (K, Ny, Nx) coefficients
     held_out = solver.loss(op.direct(x), rows=held)              # score
 
 The coefficients are non-negative and zero outside `support` ("fov": the disk seen at every angle; None: no
 constraint; or an (Ny, Nx) bool array). Step sizes are set automatically ("auto"); solver.describe() says what runs
-and with which steps. Advanced options of the algorithms go through **options (see each class).
+and with which steps. Advanced options of the algorithms go through ``**options`` (see each class).
 
 Every solver takes every loss (Poisson; Huber, with least squares as LeastSquares = Huber with delta = inf) and the
 regularizers L1 and TV, alone or together; all minimize the same objective (loss + L1 + TV, x >= 0 on the support).
@@ -118,6 +120,7 @@ class FISTA(_Solver):
     options : passed to the engine: FISTAHuber (tv_niter, fused, stream_threads, fuse_next_forward) or FISTAPoisson
         (floor_counts, refresh, refresh_on_failure, max_backtracks, start, n_start, tv_niter). tv_niter: inner
         iterations of the TV prox (warm-started; default 50 for Huber, 20 for Poisson).
+
     run(n_iter, x0=None) -> x
     """
     algorithm = "FISTA"
@@ -188,6 +191,7 @@ class PDHG(_Solver):
 
     rho : "auto" or sigma / tau. Poisson: 3e4 / mean(b)^2 (the mean over the counted data); Huber and least squares:
         1e-4 x (the mean over the counted data of w (A 1))^2.
+
     run(n_iter, x0=None) -> x
     """
     algorithm = "PDHG"
@@ -242,6 +246,7 @@ class SPDHG(_Solver):
     subsets : the number of interleaved angle subsets (of the loss's fitted rows), or a list of angle-index arrays.
     rho : "auto" (as PDHG's) or sigma / tau.
     options : passed to SPDHGPoisson (seed, resident, tv_prob).
+
     run(n_epochs, x0=None) -> x
     """
     algorithm = "SPDHG"
@@ -285,7 +290,9 @@ class OSEM(_Solver):
 
     subsets : the number of interleaved angle subsets (of the loss's fitted rows), a list of angle-index arrays, or
         None (MLEM over the fitted angles).
-    options : passed to OSEMPoisson (seed, store_sensitivities, tv_niter).
+    options : passed to OSEMPoisson
+        (seed, store_sensitivities, tv_niter).
+
     run(n_epochs, x0=None, start_floor=0.01) -> x
     """
     algorithm = "OSEM"

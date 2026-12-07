@@ -25,11 +25,11 @@ the crystal frame of orientation k.
 
 Geometry
 --------
-The rotation axis is z. At beam angle phi (degrees, as recorded in the experiment) the neutron beam
+The rotation axis is z. At beam angle phi (radians; np.deg2rad of the angles recorded in degrees) the neutron beam
 runs along ``b = R_z(phi) @ (0, 1, 0) = (-sin phi, cos phi, 0)`` in the sample frame (the convention
 of the MATLAB matrix generation). The sample frame is that of the reconstructed images: x along the
 columns, y along the rows of a coefficient image (K, Ny, Nx). The tomographic projection at phi
-integrates along the same direction b, so the projector angle is ``phi + 90 deg`` (in radians; the
+integrates along the same direction b, so the projector angle is ``phi + pi / 2`` (the
 projectors integrate along (cos a, sin a)). If the real sample turned the other way, the
 reconstruction is the mirror image with mirrored orientations, still consistent with the data.
 
@@ -42,12 +42,12 @@ Usage example
 
     atoms = np.loadtxt("atomos_316L_alloy.txt")[:, 1:]        # x, y, z, b (fm), u^2 (A^2)
     material = Material.from_neutron_sites(atoms, a=3.6105)
-    grid = OrientationSet.random_fundamental_zone(40000, "cubic", np.deg2rad(1.0), seed=0).prune(3.0)
+    grid = OrientationSet.random_fundamental_zone(40000, "cubic", np.deg2rad(1.0), seed=0).prune(np.deg2rad(3.0))
     lam = np.linspace(1.5, 4.6, 220)                     # wavelength grid in A
-    beam_angles = np.array([0, 30, 45, 60, 90, 120, 135, 150, 180])  # degrees
+    beam_angles = np.deg2rad([0, 30, 45, 60, 90, 120, 135, 150, 180])
 
     op = BraggEdgeTomographicOperator(
-        material=material, grid=grid, beam_angles_deg=beam_angles, wavelengths_A=lam, e0=2e-3,
+        material=material, grid=grid, beam_angles=beam_angles, wavelengths_A=lam, e0=2e-3,
         My=128, Nx=128, Ny=128,                           # MatrixTomographicOperator arguments
     )
     data = ...                                           # (N_Omega, My, N_lam): attenuation -log(T)
@@ -66,6 +66,7 @@ from scipy.spatial.transform import Rotation
 
 from .matrix_tomographic_operator import MatrixTomographicOperator
 from ..crystallography.material import Material
+from ..utils.angles import check_radians, renamed_degree_keywords
 from ..utils.orientations import OrientationSet
 from ..utils.instrument import raden_pulse_tail
 from ..utils.context import context_and_queue
@@ -116,10 +117,11 @@ def emg_profile(dlam, sigma, alpha):
 # ---------------------------------------------------------------------------
 
 
+@renamed_degree_keywords(beam_angles_deg="beam_angles")
 def build_bragg_matrix_cpu(
     bragg_table: dict,
     rotations: Rotation,
-    beam_angles_deg,
+    beam_angles,
     wavelengths_A: np.ndarray,
     sigma: float,
     e0: float,
@@ -146,8 +148,8 @@ def build_bragg_matrix_cpu(
     rotations : scipy.spatial.transform.Rotation, length N_orient
         Crystal orientations.  The function applies the inverse internally,
         matching ``rot = rotation.byEuler(inv(S3G_B)...)`` in MATLAB.
-    beam_angles_deg : sequence of float
-        Tomographic beam angles in degrees.  Beam direction for angle φ:
+    beam_angles : sequence of float
+        Tomographic beam angles in radians.  Beam direction for angle φ:
         ``R_z(φ) @ [0,1,0]``.
     wavelengths_A : np.ndarray, shape (N_lam,)
         Wavelength grid in Å.
@@ -186,7 +188,7 @@ def build_bragg_matrix_cpu(
     lam_max  = lam.max()
     N_lam    = len(lam)
     N_orient = len(rotations)
-    N_Omega  = len(beam_angles_deg)
+    N_Omega  = len(beam_angles)
 
     g_vecs = np.asarray(bragg_table['g_vecs'], dtype=np.float64)   # (N_hkl, 3) Å⁻¹
     d_hkl  = np.asarray(bragg_table['d'],      dtype=np.float64)   # (N_hkl,)   Å
@@ -204,9 +206,8 @@ def build_bragg_matrix_cpu(
 
     B = np.zeros((N_Omega, N_orient, N_lam), dtype=np.float64)
 
-    for i_ang, ang_deg in enumerate(beam_angles_deg):
-        ang_rad = np.deg2rad(ang_deg)
-        # Beam direction in lab frame: rotate (0,1,0) around Z by ang_deg
+    for i_ang, ang_rad in enumerate(np.asarray(beam_angles, dtype=np.float64)):
+        # Beam direction in lab frame: rotate (0,1,0) around Z by the beam angle
         # MATLAB: vv = rotate(vector3d(0,1,0), axis2quat(vector3d(0,0,1), ang*degree))
         vv = np.array([-np.sin(ang_rad), np.cos(ang_rad), 0.0])
 
@@ -293,10 +294,11 @@ def build_bragg_matrix_cpu(
 # OpenCL matrix builder
 # ---------------------------------------------------------------------------
 
+@renamed_degree_keywords(beam_angles_deg="beam_angles")
 def build_bragg_matrix_gpu(
     bragg_table: dict,
     rotations: Rotation,
-    beam_angles_deg: np.ndarray,
+    beam_angles: np.ndarray,
     wavelengths_A: np.ndarray,
     sigma: float,
     e0: float,
@@ -327,8 +329,8 @@ def build_bragg_matrix_gpu(
         Output of :meth:`~diffractom.crystallography.material.Material.neutron_bragg_table`.
         Required keys: ``g_vecs`` (N_hkl, 3), ``d`` (N_hkl,), ``F2`` (N_hkl,), ``V``.
     rotations : scipy Rotation, shape (N_orient,)
-    beam_angles_deg : np.ndarray, shape (N_Omega,)
-        Tomographic angles in degrees.
+    beam_angles : np.ndarray, shape (N_Omega,)
+        Tomographic angles in radians.
     wavelengths_A : np.ndarray, shape (N_lam,)
         Wavelength grid in Å.
     sigma : float
@@ -398,11 +400,11 @@ def build_bragg_matrix_gpu(
     N_orient = len(rotations)
 
     # --- Beam directions: rotate ŷ around ẑ by each angle ---
-    ang_rad = np.deg2rad(np.asarray(beam_angles_deg, dtype=np.float64))
+    ang_rad = np.asarray(beam_angles, dtype=np.float64)
     beam_dirs = np.stack(
         [-np.sin(ang_rad), np.cos(ang_rad), np.zeros_like(ang_rad)], axis=1
     ).astype(np.float32)  # (N_Omega, 3)
-    N_Omega = len(beam_angles_deg)
+    N_Omega = len(beam_angles)
 
     lam_f32 = np.asarray(lam, dtype=np.float32)
     N_lam = len(lam_f32)
@@ -469,12 +471,13 @@ def build_bragg_matrix_gpu(
 
 
 
+@renamed_degree_keywords(beam_angles_deg="beam_angles")
 def build_bragg_matrix_quadrature(
     bragg_table: dict,
     quad_rots: np.ndarray,
     weights: np.ndarray,
     K: int,
-    beam_angles_deg: np.ndarray,
+    beam_angles: np.ndarray,
     wavelengths_A: np.ndarray,
     sigma: float,
     e0: float,
@@ -520,8 +523,8 @@ def build_bragg_matrix_quadrature(
     K
         Number of center orientations.
 
-    beam_angles_deg
-        Tomographic angles in degrees.
+    beam_angles
+        Tomographic angles in radians.
 
     wavelengths_A
         Wavelength grid in Å.
@@ -556,8 +559,8 @@ def build_bragg_matrix_quadrature(
         dtype=np.float32,
     )
 
-    beam_angles_deg = np.asarray(
-        beam_angles_deg,
+    beam_angles = np.asarray(
+        check_radians(beam_angles, "beam_angles", 4 * np.pi),
         dtype=np.float64,
     )
 
@@ -594,7 +597,7 @@ def build_bragg_matrix_quadrature(
             "quadrature_memory_gb must be positive."
         )
 
-    N_Omega = len(beam_angles_deg)
+    N_Omega = len(beam_angles)
     N_lam = len(lam)
 
     # --------------------------------------------------------------
@@ -672,7 +675,7 @@ def build_bragg_matrix_quadrature(
                 rotations=Rotation.from_matrix(
                     quad_batch
                 ),
-                beam_angles_deg=beam_angles_deg,
+                beam_angles=beam_angles,
                 wavelengths_A=lam,
                 sigma=sig,
                 e0=e0,
@@ -692,7 +695,7 @@ def build_bragg_matrix_quadrature(
                 rotations=Rotation.from_matrix(
                     quad_batch
                 ),
-                beam_angles_deg=beam_angles_deg,
+                beam_angles=beam_angles,
                 wavelengths_A=lam,
                 sigma=sig,
                 e0=e0,
@@ -744,10 +747,11 @@ def build_bragg_matrix_quadrature(
     return B_integrated
 
 
+@renamed_degree_keywords(beam_angles_deg="beam_angles")
 def bragg_edge_matrix(
     material: Material,
     rotations: Rotation,
-    beam_angles_deg,
+    beam_angles,
     wavelengths_A: np.ndarray,
     sigma: float,
     e0: float = 1e-4,
@@ -770,7 +774,7 @@ def bragg_edge_matrix(
 
     What BraggEdgeTomographicOperator builds, without the operator: matrices of several materials (phases)
     can be stacked along K and used with MatrixTomographicOperator (with projector angles
-    deg2rad(beam_angles) + pi/2, the convention of BraggEdgeTomographicOperator).
+    beam_angles + pi/2, the convention of BraggEdgeTomographicOperator).
 
     sigma : orientation spread of every orientation (radians). With N_quad, B is averaged over N_quad
     orientations in a ball of radius sigma_distance around every orientation (and the profile width of every
@@ -780,18 +784,18 @@ def bragg_edge_matrix(
     below 0.2 of the tail length) or "emg" (the exact convolution of the Gaussian with the exponential pulse tail).
     pulse_tail_scale multiplies the tail length tau(lambda) (1 = the instrument's; a diagnostic).
     """
-    beam_angles_deg = np.asarray(beam_angles_deg, dtype=np.float64)
+    beam_angles = np.asarray(beam_angles, dtype=np.float64)
     lam = np.asarray(wavelengths_A, dtype=np.float64)
     bragg_table = material.neutron_bragg_table(lam_min=float(lam.min()), lam_max=float(lam.max()), h_max=h_max,
                                                threshold=threshold)
     if N_quad is None:
         if use_gpu:
             return build_bragg_matrix_gpu(bragg_table=bragg_table, rotations=rotations,
-                                          beam_angles_deg=beam_angles_deg, wavelengths_A=lam, sigma=sigma, e0=e0,
+                                          beam_angles=beam_angles, wavelengths_A=lam, sigma=sigma, e0=e0,
                                           pulse_tail_fn=pulse_tail_fn, edge_blur_scale=edge_blur_scale,
                                           ctx=ctx, queue=queue, profile=profile,
                                           pulse_tail_scale=pulse_tail_scale)
-        return build_bragg_matrix_cpu(bragg_table=bragg_table, rotations=rotations, beam_angles_deg=beam_angles_deg,
+        return build_bragg_matrix_cpu(bragg_table=bragg_table, rotations=rotations, beam_angles=beam_angles,
                                       wavelengths_A=lam, sigma=sigma, e0=e0, pulse_tail_fn=pulse_tail_fn,
                                       edge_blur_scale=edge_blur_scale, profile=profile,
                                       pulse_tail_scale=pulse_tail_scale).astype(np.float32)
@@ -804,7 +808,7 @@ def bragg_edge_matrix(
     if sigma_quad is None:
         sigma_quad = 1.2 * sigma_distance / N_quad ** (1 / 3)
     return build_bragg_matrix_quadrature(bragg_table=bragg_table, quad_rots=quad_rots, weights=weights,
-                                         K=len(rotations), beam_angles_deg=beam_angles_deg, wavelengths_A=lam,
+                                         K=len(rotations), beam_angles=beam_angles, wavelengths_A=lam,
                                          sigma=sigma_quad, e0=e0,
                                          pulse_tail_fn=pulse_tail_fn, edge_blur_scale=edge_blur_scale,
                                          use_gpu=use_gpu, ctx=ctx, queue=queue,
@@ -834,10 +838,10 @@ class BraggEdgeTomographicOperator(MatrixTomographicOperator):
     grid : OrientationSet
         The K orientations of the basis functions. Their sigma (angular half-width) must be equal;
         pass ``sigma`` to override it.
-    beam_angles_deg : array_like, shape (N_Omega,) — degrees
+    beam_angles : array_like, shape (N_Omega,) — radians
         Tomographic sample angles.  The neutron beam direction for angle φ
         is :math:`R_z(\\phi) @ \\hat{y}` in the sample frame, for B and for the projection (see the
-        module docstring); the projector gets ``angles = deg2rad(beam_angles) + pi/2``.
+        module docstring); the projector gets ``angles = beam_angles + pi/2``.
     wavelengths_A : np.ndarray, shape (N_lam,)
         Wavelength grid in Å.
     sigma : float or None
@@ -877,7 +881,7 @@ class BraggEdgeTomographicOperator(MatrixTomographicOperator):
     :class:`~diffractom.operators.MatrixTomographicOperator`.  In particular
     you must supply ``My``, ``Nx``, ``Ny``; optional ``cor_offset``, ``image_width_factor``,
     ``radon_kernel``, ``angle_weights``, ``verbose``. ``angles``, ``N_Omega``, ``K`` and ``N_seg`` are
-    set from ``beam_angles_deg``, the grid and ``wavelengths_A``.
+    set from ``beam_angles``, the grid and ``wavelengths_A``.
     N_quad, sigma_distance, quadrature_memory_gb, profile, sigma_quad, quad_seed, pulse_tail_scale
         As in :func:`bragg_edge_matrix`.
 
@@ -894,11 +898,12 @@ class BraggEdgeTomographicOperator(MatrixTomographicOperator):
     cross-section σ = μ/n, divide by ``n = 1 / (bragg_table['V'] * 1e-24)``.
     """
 
+    @renamed_degree_keywords(beam_angles_deg="beam_angles")
     def __init__(
         self,
         material: Material,
         grid: OrientationSet,
-        beam_angles_deg: np.ndarray,
+        beam_angles: np.ndarray,
         wavelengths_A: np.ndarray,
         sigma: float | None = None,
         e0: float = 1e-4,
@@ -928,7 +933,7 @@ class BraggEdgeTomographicOperator(MatrixTomographicOperator):
             sigma = float(grid.sigmas[0])
             if not np.allclose(grid.sigmas, sigma):
                 raise ValueError("the orientations have different sigma; B uses one value: pass sigma")
-        beam_angles, lam = beam_angles_deg, wavelengths_A
+        beam_angles, lam = check_radians(beam_angles, "beam_angles", 4 * np.pi), wavelengths_A
         for key in ("angles", "N_Omega", "K", "N_seg"):
             if key in parent_kwargs:
                 raise TypeError(f"{key} is set by the operator (from beam_angles, the grid and lam); "
@@ -982,8 +987,8 @@ class BraggEdgeTomographicOperator(MatrixTomographicOperator):
         self.edge_blur_scale = edge_blur_scale
         self.include_powder = include_powder
         # projector angles: the projection integrates along (cos a, sin a), the beam is
-        # (-sin phi, cos phi) = (cos(phi + 90), sin(phi + 90))
-        projector_angles = np.deg2rad(beam_angles) + 0.5 * np.pi
+        # (-sin phi, cos phi) = (cos(phi + pi/2), sin(phi + pi/2))
+        projector_angles = np.asarray(beam_angles, np.float64) + 0.5 * np.pi
 
         # --- delegate to parent ---
         super().__init__(

@@ -47,8 +47,8 @@ timing["search_s"] = time.perf_counter() - t1; timing.update({f"t_{k}": v for k,
 print(f"{len(hy)} tiles, {r['fibers']} fibers, {r['points']} fiber points; search {timing['search_s']:.0f} s", flush=True)
 real = {"idx": r["idx"], "z": r["z"]}; null = {"idx": np.zeros((len(hy), 1), np.int64), "z": r["null"]}
 np.savez(f"out/fiber_top_{TAG}.npz", rots=r["rots"], idx=r["idx"], z=r["z"], null=r["null"], hy=hy, hx=hx, nt=nt)
-cand = select_candidates(real, null, r["rots"], pix, (nt, nt), G, ratio=float(E.get("RATIO", 1.5)), sep_deg=float(E.get("SEPSEL", 8)),
-                         link_deg=float(E.get("LINK", 5)), max_per_tile=int(E.get("MAXP", 3)), min_tiles=int(E.get("MINT", 1)))
+cand = select_candidates(real, null, r["rots"], pix, (nt, nt), G, ratio=float(E.get("RATIO", 1.5)), sep=np.deg2rad(float(E.get("SEPSEL", 8))),
+                         link=np.deg2rad(float(E.get("LINK", 5))), max_per_tile=int(E.get("MAXP", 3)), min_tiles=int(E.get("MINT", 1)))
 f = np.load(f"out/fit_{FIT}.npz"); base = np.load(str(f["basis"]))
 R_new = cand.rotations.reshape(-1, 3, 3)
 keep = SL.dedup(R_new, base["rot"], G, float(E.get("DUP", 1.0))) if len(R_new) else np.zeros(0, int)

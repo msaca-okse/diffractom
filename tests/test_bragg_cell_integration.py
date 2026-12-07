@@ -42,7 +42,7 @@ def test_cells_add_up_to_the_powder(cl_env, partner):
     radii = cells.piece_radii(n_samples=4_000_000)
     h = 2e-3
     lam = np.arange(1.5, 4.0, h) + h / 2
-    integ = CellIntegrator(table, beam_directions([0.0, 37.0]), lam, ctx, queue, h_arc_deg=0.5)
+    integ = CellIntegrator(table, beam_directions(np.deg2rad([0.0, 37.0])), lam, ctx, queue, h_arc=np.deg2rad(0.5))
     total, volume = 0.0, 0.0
     for k in range(cells.n_cells):
         S, vol = integ.cell_density(cells, k, radii[k])
