@@ -183,3 +183,35 @@ def test_reconstruct_odf_weights_and_data_shapes():
         for a, c in zip(runs[0], other):
             np.testing.assert_array_equal(a.q, c.q)
             np.testing.assert_array_equal(a.w, c.w)
+
+
+def test_reconstruct_odf_with_use_flat_data():
+    """After use_flat_data() (operators give flat data), reconstruct_odf and reconstruct_odf_phases take flat data
+    with flat weights and give the levels of the 4D data."""
+    pytest.importorskip("orix")
+    from diffractom.odf_basis import reconstruct_odf, reconstruct_odf_phases
+    from diffractom.utils.arrays import use_flat_data
+    ctx, queue = _context()
+    mat = _lattice_material(0.35)
+    op = _op(mat)
+    x = np.random.default_rng(3).random(op.coeff_shape).astype(np.float32)
+    b = op.direct(x)                                   # (N_Omega, My, N_eta, N_rings)
+    op.free_memory()
+    n_om, my, n_eta, n_rings = b.shape
+    w_seg = np.ascontiguousarray(np.broadcast_to(np.array([1.0, 0.5], np.float32), (n_eta, n_rings)))
+    kw = dict(spacing=np.deg2rad(20.0), levels=2, niter=15, niter_first=10, normalized=True, verbose=0,
+              ctx=ctx, queue=queue)
+    phase = [{"material": mat, "rings": None}]
+    ref = reconstruct_odf(CFG, mat, b, weights=w_seg, **kw)
+    ref_ph = reconstruct_odf_phases(CFG, phase, b, weights=w_seg, **kw)[0]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        use_flat_data()
+    try:
+        flat = reconstruct_odf(CFG, mat, b.reshape(n_om, my, -1), weights=w_seg.ravel(), **kw)
+        flat_ph = reconstruct_odf_phases(CFG, phase, b.reshape(n_om, my, -1), weights=w_seg.ravel(), **kw)[0]
+    finally:
+        use_flat_data(False)
+    for a, c in list(zip(ref, flat)) + list(zip(ref_ph, flat_ph)):
+        np.testing.assert_array_equal(a.q, c.q)
+        np.testing.assert_allclose(a.w, c.w, rtol=1e-5, atol=1e-7 * float(np.abs(a.w).max()))
