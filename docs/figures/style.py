@@ -58,22 +58,24 @@ def size(w, h):
     return (w * SCALE, h * SCALE)
 
 
-def save_still(fig, name, dpi=200, quality=90):
-    """fig -> <MEDIA>/<name>.webp (default twice the nominal resolution)."""
+def save_still(fig, name, dpi=200, quality=90, lossless=True):
+    """fig -> <MEDIA>/<name>.webp (default twice the nominal resolution). Lossless by default: lossy WebP draws dark
+    seams between the voxels of orientation maps."""
     buf = io.BytesIO()
     fig.savefig(buf, format="png", dpi=dpi / SCALE)
     buf.seek(0)
-    Image.open(buf).convert("RGB").save(MEDIA / f"{name}.webp", "WEBP", quality=quality, method=6)
+    Image.open(buf).convert("RGB").save(MEDIA / f"{name}.webp", "WEBP", quality=quality, method=6, lossless=lossless)
     return MEDIA / f"{name}.webp"
 
 
-def save_anim(frames, name, fps=12.5, quality=80, hold_last=30, poster=-1):
-    """Frames (RGB arrays) -> animated <MEDIA>/<name>.webp plus the still <name>.poster.webp."""
+def save_anim(frames, name, fps=12.5, quality=80, hold_last=30, poster=-1, lossless=True):
+    """Frames (RGB arrays) -> animated <MEDIA>/<name>.webp plus the still <name>.poster.webp (lossless by default, as
+    save_still)."""
     ims = [Image.fromarray(f) for f in frames]
     dur = [int(round(1000 / fps))] * len(ims)
     dur[-1] += int(round(hold_last * 1000 / fps))
-    ims[0].save(MEDIA / f"{name}.webp", "WEBP", save_all=True, append_images=ims[1:], duration=dur, loop=0, quality=quality, method=4)
-    ims[poster].save(MEDIA / f"{name}.poster.webp", "WEBP", quality=88, method=6)
+    ims[0].save(MEDIA / f"{name}.webp", "WEBP", save_all=True, append_images=ims[1:], duration=dur, loop=0, quality=quality, method=4, lossless=lossless)
+    ims[poster].save(MEDIA / f"{name}.poster.webp", "WEBP", quality=88, method=6, lossless=lossless)
     return MEDIA / f"{name}.webp"
 
 
