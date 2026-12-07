@@ -151,16 +151,24 @@ _LAYOUT_ERRORS = ("Unexpected indentation", "without a blank line", "Unexpected 
 
 
 def _layout_problems(lines):
-    """Line indices (0-based) where docutils finds the indentation of a plain-text docstring ill-formed."""
+    """Line indices (0-based) where docutils finds the indentation of a plain-text docstring ill-formed. Only the
+    layout matters, so inline markup is blanked out and directives become comments before parsing (during a build
+    Sphinx's roles and directives need its environment, which a standalone parse does not have)."""
     import io
     import re
     from docutils.core import publish_doctree
+    text = []
+    for line in lines:
+        line = re.sub(r"`[^`]*`", lambda m: "x" * len(m.group()), line)          # roles, literals, references
+        line = re.sub(r"^(\s*)\.\. ([\w:.-]+)::", r"\1.. \2  ", line)            # directive -> comment
+        text.append(line)
     stream = io.StringIO()
     try:
-        publish_doctree("\n".join(lines), settings_overrides={"report_level": 2, "halt_level": 5,
-                                                              "warning_stream": stream})
+        publish_doctree("\n".join(text), settings_overrides={"report_level": 2, "halt_level": 5,
+                                                             "warning_stream": stream, "file_insertion_enabled": False,
+                                                             "raw_enabled": False})
     except Exception:
-        return set()
+        pass                        # keep what was reported before the failure
     bad = set()
     for m in re.finditer(r"<string>:(\d+): \((?:WARNING|ERROR|SEVERE)/\d\) (.*)", stream.getvalue()):
         if any(e in m.group(2) for e in _LAYOUT_ERRORS):
