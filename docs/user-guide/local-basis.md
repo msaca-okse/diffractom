@@ -20,7 +20,7 @@ from diffractom.experimental import (LocalSinglePhaseForwardOperator,
 # (crystal -> sample), (N, 3, 3); basis: the grid's (K, 3, 3)
 support = LocalSupport.from_candidates(basis, cand_iy, cand_ix, cand_U,
                                        "cubic", (Ny, Nx),
-                                       tol_deg=1.0, dilate=2)
+                                       tol=np.deg2rad(1.0), dilate=2)
 op = LocalSinglePhaseForwardOperator(cfg, mat, grid, support=support,
                                      normalized=True)
 # flat: only the allowed coefficients

@@ -12,13 +12,13 @@ diffractom fits one number per rotation step ω, translation y, azimuthal bin η
    most of `cfg`:
 
    ```python
-   # omega: the recorded angle of every frame; "start", "center" or "end": where in the frame's rotation it was
-   # recorded; 6 frames summed per bin
-   cfg["rotation_angles"] = diffractom.rotation_angles_from_frames(omega, "start", 6)
+   # omega: the recorded angle of every frame (radians); "start", "center" or "end": where in the frame's
+   # rotation it was recorded; 6 frames summed per bin
+   cfg["rotation_angles"] = diffractom.rotation_angles_from_frames(np.deg2rad(omega), "start", 6)
    # a .poni file (or a pyFAI AzimuthalIntegrator) and the rotation axis, "up" or "down" in the lab (the direction
    # about which a positive angle turns the sample counterclockwise): eta_0/90 directions and the wavelength
    cfg.update(diffractom.geometry_from_pyfai("detector.poni", "up"))
-   cfg["eta_angles"] = chi        # the chi bin centers of pyFAI's integrate2d, degrees
+   cfg["eta_angles"] = np.deg2rad(chi)   # the chi bin centers of pyFAI's integrate2d (degrees)
    ```
 3. **Mark missing data.** Segments behind detector gaps or the beamstop, or partly off the detector, get weight 0
    in the loss: `Poisson(b, weights=w)` with one weight per ring, per (η, ring), per (translation, segment) or per

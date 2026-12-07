@@ -9,7 +9,7 @@ The main keyword arguments; the {doc}`API reference <../api/index>` has all of t
 
 | Option | Default | What it sets |
 |---|---|---|
-| `normalized` | `False` | `True`: every ring has the same weight (data normalized per ring; the usual setting). `False`: each ring scaled by its intensity predicted from structure factors; needs a material with atoms, from a CIF file ({doc}`structure-factors`). |
+| `normalized` | `"auto"` | `True`: every ring has the same weight (data normalized per ring). `False`: each ring scaled by its intensity predicted from structure factors; needs a material with atoms, from a CIF file ({doc}`structure-factors`). `"auto"`: `False` with atoms, `True` without. |
 | `max_gb` | 2 GB (a quarter of the device memory below 8 GB) | GPU memory budget in GB for the batches of orientations processed together. |
 | `pf_mode` | `"auto"` | How the pole-figure matrix is applied: `"sparse"` (stored), `"generated"` (the same sparse matrix, generated again in every call), `"dense"` (batched GEMM); `"auto"` picks from the fill fraction and the memory. |
 | `projector` | `"auto"` | Parallel-beam projection: `"native"` or `"fft"` (Fourier slice, needs pyvkfft); `"auto"` uses `"fft"` above 400 × 400 pixels if pyvkfft is installed. |

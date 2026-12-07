@@ -15,14 +15,17 @@ follow. The operators evaluate the same formulas.
 |---|---|---|
 | `Nx`, `Ny` | int | Reconstruction grid in voxels; usually `Nx = Ny = My` (one voxel per translation step). |
 | `translations` | (My,) array | Positions of the translation scan, equally spaced, in any length unit (`My` = their number). |
-| `rotation_angles` | (N_Omega,) array | Rotation angle of every data bin (its center), degrees, any spacing. Decreasing angles describe the opposite rotation sense. |
+| `rotation_angles` | (N_Omega,) array | Rotation angle of every data bin (its center), radians, any spacing. Decreasing angles describe the opposite rotation sense. |
 | `rotation_motion` | str | `"continuous"`: the sample turns during the exposure of a bin; `"step"`: it stands still. |
-| `eta_angles` | (N_eta,) array | Azimuth of every azimuthal bin (its center), degrees, equally spaced (pyFAI: `integrate2d(...).azimuthal`). |
-| `eta_0_direction`, `eta_90_direction` | [3] | Where azimuth 0 and 90° point (perpendicular to the beam), in the sample frame at rotation angle 0. |
-| `wavelength` or `energy` | float | Å or keV (exactly one); should match the material's wavelength. |
+| `eta_angles` | (N_eta,) array | Azimuth of every azimuthal bin (its center), radians, equally spaced (pyFAI: `np.deg2rad(integrate2d(...).azimuthal)`). |
+| `eta_0_direction`, `eta_90_direction` | [3] | Where azimuth 0 and π/2 point (perpendicular to the beam), in the sample frame at rotation angle 0. |
+| `wavelength` or `energy` | float, optional | Å or keV (at most one); default: the material's wavelength (`wavelength_A` of the `Material`). |
 | `rotation_axis_position` | float, optional | Where the beam crosses the rotation axis, in the unit of `translations`; default: the middle of the translations. |
 | `voxel_size` | float, optional | Voxel edge in the unit of `translations`; default: one translation step. |
-| `rotation_bin_width` | float or (N_Omega,), optional | Continuous scans: the rotation each bin covers, degrees; default: the spacing of the angles. |
+| `rotation_bin_width` | float or (N_Omega,), optional | Continuous scans: the rotation each bin covers, radians; default: the spacing of the angles. |
+
+Every angle in diffractom is in radians, except the lattice angles of a unit cell (degrees, as in CIF files): use
+`np.deg2rad` on angles recorded in degrees. A cfg with angles above 4π raises an error (they look like degrees).
 
 For data integrated with pyFAI, `diffractom.geometry_from_pyfai(poni, rotation_axis)` gives `eta_0_direction`,
 `eta_90_direction` and `wavelength` (with η = pyFAI's χ), and `diffractom.rotation_angles_from_frames` gives
@@ -31,10 +34,11 @@ For data integrated with pyFAI, `diffractom.geometry_from_pyfai(poni, rotation_a
 Every key can also be passed to the operator as a keyword argument of the same name, which overrides the
 dictionary: `SinglePhaseForwardOperator(cfg, mat, grid, Nx=64)`. An unknown key raises an error.
 
-Set `normalized=True` in the operator: the data are divided by their ring totals ({doc}`preparing-data`). The
-default `False` makes the operator predict every ring's intensity from structure factors, with a material from a
-CIF file ({doc}`structure-factors`). The other options can
-stay at their defaults ({doc}`memory`).
+The operator option `normalized` (default `"auto"`) follows the material: without atoms (from lattice
+parameters) every ring is predicted up to a scale, so the data are divided by their ring totals
+({doc}`preparing-data`); with atoms (from a CIF file) the operator predicts every ring's intensity from structure
+factors ({doc}`structure-factors`; `normalized=True` normalizes the rings anyway). The other options can stay at
+their defaults ({doc}`memory`).
 
 ## From the scan to the image
 
@@ -65,6 +69,7 @@ Orientation matrices U map the crystal Cartesian frame to the sample frame, with
 
 ## Scripts written for diffractom 0.3
 
-The old cfg keys (`N_Omega`, `angle_range`, ...), the flat data shape and the solver classes (`SPDHGPoisson`,
-`FISTAHuber`, ...) still work, with a warning; `diffractom.upgrade_cfg(cfg)` converts an old `cfg` (CHANGELOG: the
-full list).
+Angles were in degrees: wrap them in `np.deg2rad`; parameters named `*_deg` lost the suffix (an old name raises an
+error that names the new one). The old cfg keys (`N_Omega`, `angle_range` in degrees, ...), the flat data shape and
+the solver classes (`SPDHGPoisson`, `FISTAHuber`, ...) still work, with a warning; `diffractom.upgrade_cfg(cfg)`
+converts an old `cfg` (CHANGELOG: the full list).

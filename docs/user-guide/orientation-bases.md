@@ -14,9 +14,9 @@ The kernel width `sigma` (radians) is the standard deviation of each kernel's Ga
 0.5–0.7 times the grid spacing, so that neighboring kernels overlap (4° grid: 2°); for orientations from indexing,
 about the orientation spread inside a grain (a fraction of a degree).
 
-- **Uniform** (`OrientationSet.uniform(resolution_deg, symmetry, sigma)`): an even grid over the fundamental zone
+- **Uniform** (`OrientationSet.uniform(resolution, symmetry, sigma)`): an even grid over the fundamental zone
   (the orientations that are distinct under the crystal symmetry); needs orix, which `pip install ".[examples]"`
-  or `".[odf]"` installs. Every orientation lies within about `resolution_deg` of a grid point.
+  or `".[odf]"` installs. Every orientation lies within about `resolution` of a grid point.
   Needs no prior knowledge; K grows with the inverse cube of the resolution (cubic: 11 935 orientations at 4°,
   30 443 at 3°). The examples use `OrientationSet.random_fundamental_zone` followed by `prune` instead, a random
   grid with a set spacing that needs no orix; either works.
@@ -33,9 +33,8 @@ import numpy as np
 from diffractom import OrientationSet
 
 # uniform: an even grid of the cubic fundamental zone, every orientation
-# within 4 degrees of a grid point (11 935 orientations); spacing in
-# degrees, kernel width sigma in radians
-grid = OrientationSet.uniform(4.0, "cubic", np.deg2rad(2.0))
+# within 4 degrees of a grid point (11 935 orientations); angles in radians
+grid = OrientationSet.uniform(np.deg2rad(4.0), "cubic", np.deg2rad(2.0))
 
 # from indexing: (N, 3, 3) orientation matrices, crystal -> sample
 grid = OrientationSet.from_matrices(R_mats, np.deg2rad(0.5))
@@ -60,7 +59,7 @@ Summed over the translations, the data no longer depend on where in the slice an
 (powder-like) measurement of the orientation distribution of the whole slice. `reconstruct_odf` fits it on a
 single voxel, level by level: a uniform grid of the fundamental zone first, then every level halves the spacing
 around the strongest orientations that hold `keep_mass` of the weight. `basis_from_odf` keeps the orientations of
-the finest level above `rel` times the maximum, thinned to `min_distance_deg`, and they become the basis of the
+the finest level above `rel` times the maximum, thinned to `min_distance`, and they become the basis of the
 tomography:
 
 ```python
@@ -69,11 +68,11 @@ from diffractom import (OrientationSet, Poisson, SPDHG,
 from diffractom.odf_basis import basis_from_odf, reconstruct_odf
 
 # grid levels 4°, 2°, 1° and 0.5° (the figure); iterations per level: see the docstring
-odf_levels = reconstruct_odf(cfg, mat, b, weights=weights, spacing_deg=4.0, levels=4)
+odf_levels = reconstruct_odf(cfg, mat, b, weights=weights, spacing=np.deg2rad(4.0), levels=4)
 # rotation matrices (K, 3, 3)
-basis = basis_from_odf(odf_levels[-1], mat, rel=0.03, min_distance_deg=0.4)
+basis = basis_from_odf(odf_levels[-1], mat, rel=0.03, min_distance=np.deg2rad(0.4))
 grid = OrientationSet.from_matrices(basis, np.deg2rad(0.4))
-op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, normalized=True)
+op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid)
 x = SPDHG(op, Poisson(b, gain=gain, weights=weights), subsets=8).run(30)
 ```
 

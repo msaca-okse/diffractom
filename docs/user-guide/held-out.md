@@ -33,9 +33,8 @@ too.
 
 ```python
 from diffractom import Poisson, SPDHG, TV
-from diffractom.evaluation import block_split
+from diffractom.evaluation import block_split, total_variation
 
-# total_variation(x): as in "Losses, regularizers and solvers", The TV weight
 # hold out every fifth block of 5 rotation steps
 fitted = block_split(N_Omega)
 loss = Poisson(b, gain=gain, rows=fitted)

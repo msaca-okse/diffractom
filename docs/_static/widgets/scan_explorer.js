@@ -8,8 +8,8 @@
   const CX = (N - 1) / 2, L = 62, DET = 31;
   const RANGES = { "0-180": [0, 180], "0-360": [0, 360], "180-0": [180, 0] };
   /* the rotation_angles of each range (bin centers), as printed in the cfg */
-  const ANGLES_PY = { "0-180": `np.arange(${NOM}) + 0.5`, "0-360": `(np.arange(${NOM}) + 0.5) * 2`,
-                      "180-0": `180 - (np.arange(${NOM}) + 0.5)` };
+  const ANGLES_PY = { "0-180": `np.deg2rad(np.arange(${NOM}) + 0.5)`, "0-360": `np.deg2rad((np.arange(${NOM}) + 0.5) * 2)`,
+                      "180-0": `np.deg2rad(180 - (np.arange(${NOM}) + 0.5))` };
   const AXIS0 = (MY - 1) / 2;   /* rotation_axis_position with the axis in the middle (translations = np.arange(My)) */
   const DETS = {
     a: { label: "η = 0 along −y, η = 90° along −z", d0: [0, -1, 0], d90: [0, 0, -1] },
@@ -175,7 +175,7 @@
     "Nx": ${N},  "Ny": ${N},
     "translations": np.arange(${MY}),
     "rotation_axis_position": ${(AXIS0 - st.cor).toFixed(1)},
-    "rotation_angles": ${ANGLES_PY[st.range]},
+    "rotation_angles": ${ANGLES_PY[st.range]},   # radians
     "rotation_motion": "continuous",
     "eta_0_direction": ${vstr(DETS[st.det].d0)},
     "eta_90_direction": ${vstr(DETS[st.det].d90)},

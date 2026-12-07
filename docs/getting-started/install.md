@@ -60,14 +60,14 @@ from diffractom import (Material, OrientationSet, Poisson, SPDHG,
 print([d.name for p in cl.get_platforms() for d in p.get_devices()])
 
 cfg = {"Nx": 16, "Ny": 16, "translations": np.arange(17),
-       "rotation_angles": (np.arange(30) + 0.5) * 6, "rotation_motion": "continuous",
-       "eta_angles": (np.arange(36) + 0.5) * 10, "energy": 35.0,
+       "rotation_angles": np.deg2rad((np.arange(30) + 0.5) * 6), "rotation_motion": "continuous",
+       "eta_angles": np.deg2rad((np.arange(36) + 0.5) * 10),
        "eta_0_direction": [0, -1, 0], "eta_90_direction": [0, 0, -1]}
 mat = Material.from_lattice_parameters(
     a=4.05, crystal_system="cubic", wavelength_A=12.398 / 35.0,
     hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))
 grid = OrientationSet.random_fundamental_zone(20, "cubic", np.deg2rad(3.0), seed=0)
-op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, normalized=True)
+op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid)
 
 # the adjoint is the transpose: <A x, y> = <x, A^T y> up to float32 rounding
 rng = np.random.default_rng(0)

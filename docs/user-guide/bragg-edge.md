@@ -30,14 +30,14 @@ material = Material.from_neutron_sites(sites, a=3.596,
 grid = OrientationSet.random_fundamental_zone(40000, "cubic",
                                               np.deg2rad(1.0), seed=0)
 # about 3 degrees apart
-grid = grid.prune(3.0)
+grid = grid.prune(np.deg2rad(3.0))
 # wavelengths (Å)
 lam = np.linspace(1.5, 4.6, 220)
-beam_angles = np.array([0, 30, 45, 60, 90, 120, 135, 150, 180])  # degrees
+beam_angles = np.deg2rad([0, 30, 45, 60, 90, 120, 135, 150, 180])
 
 op = BraggEdgeTomographicOperator(
     material=material, grid=grid,
-    beam_angles_deg=beam_angles, wavelengths_A=lam,
+    beam_angles=beam_angles, wavelengths_A=lam,
     e0=2e-3,                     # relative spread of the lattice spacings
     # detector pixels per row; image size in pixels
     My=128, Nx=128, Ny=128)

@@ -176,14 +176,15 @@ N_Omega, My, N_eta, N_rings = data.shape
 cfg = {
     "Nx": 99, "Ny": 99,                 # reconstruction grid (voxel size = translation step)
     "translations": np.arange(My),      # positions of the translation scan (any unit); rotation axis in the middle
-    "rotation_angles": (np.arange(N_Omega) + 0.5) * 180 / N_Omega,  # deg, the center of every rotation bin
+    # angles in radians: the center of every rotation bin and of every azimuthal bin
+    "rotation_angles": np.deg2rad((np.arange(N_Omega) + 0.5) * 180 / N_Omega),
     "rotation_motion": "continuous",    # the sample turns during each exposure ("step": it stands still)
-    "eta_angles": (np.arange(N_eta) + 0.5) * 360 / N_eta,           # deg, the center of every azimuthal bin
+    "eta_angles": np.deg2rad((np.arange(N_eta) + 0.5) * 360 / N_eta),
     "eta_0_direction": [0, -1, 0],      # azimuth 0
-    "eta_90_direction": [0, 0, -1],     # azimuth 90 deg
-    "wavelength": wavelength,           # Å (or "energy" in keV)
+    "eta_90_direction": [0, 0, -1],     # azimuth pi / 2
 }
 
+# the material also gives the operator its wavelength
 mat = Material.from_lattice_parameters(
     lattice_matrix=lattice, crystal_system="cubic",
     wavelength_A=wavelength, hkl_list=hkl_list,
@@ -194,8 +195,8 @@ mat = Material.from_lattice_parameters(
 grid = OrientationSet.from_matrices(np.load("examples/simulated/apriori_grid.npy"),
                                     np.deg2rad(0.5))
 
-op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid,
-                                normalized=True)   # the rings of the data are normalized
+# a material without atoms: every ring of the data is normalized to the same total
+op = SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid)
 
 b = data                 # (N_Omega, My, N_eta, N_rings)
 loss = Poisson(b)        # measured data also need gain=, see "Losses, regularizers and solvers"
@@ -233,7 +234,7 @@ the fit: `loss(op.direct(x), rows=~fitted, per_point=True)`. Details:
 
 ### Orientation bases
 
-- **Uniform** (`OrientationSet.uniform(resolution_deg, symmetry, sigma)`): needs no prior knowledge; the number
+- **Uniform** (`OrientationSet.uniform(resolution, symmetry, sigma)`, angles in radians): needs no prior knowledge; the number
   of orientations grows with the inverse cube of the spacing.
 - **From indexing** (`OrientationSet.from_matrices`): the orientations of point-by-point indexing (e.g. ImageD11),
   kernels of a fraction of a degree. Far fewer orientations and sharper maps where indexing works.

@@ -50,12 +50,7 @@ of that fit, so c is the share of the loss that TV adds. c = 0.03 was best on th
 good start. {doc}`held-out` shows how to check c on rotation angles left out of the fit.
 
 ```python
-import numpy as np
-
-def total_variation(x):    # isotropic TV of every orientation's image, summed
-    dy = np.diff(x, axis=1, append=x[:, -1:, :])
-    dx = np.diff(x, axis=2, append=x[:, :, -1:])
-    return float(np.sum(np.hypot(dx, dy)))
+from diffractom.evaluation import total_variation
 
 x0 = SPDHG(op, loss, subsets=8).run(30)
 D, tv = loss(op.direct(x0)), total_variation(x0)
