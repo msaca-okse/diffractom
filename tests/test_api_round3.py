@@ -159,3 +159,28 @@ def test_wavelength_from_material_in_bulk_and_local_operators():
     sup = LocalSupport(k.ravel(), iy.ravel(), ix.ravel(), K, (8, 8))
     lop = LocalSinglePhaseForwardOperator(CFG, mat, grid, support=sup, ctx=ctx, queue=queue)
     assert lop.wavelength == 0.35
+
+
+def test_reconstruct_odf_weights_and_data_shapes():
+    """reconstruct_odf with weights: 4D data with weights per segment, the flat data shape with flat weights, and
+    per-ring weights broadcast over eta all give the same levels."""
+    pytest.importorskip("orix")
+    from diffractom.odf_basis import reconstruct_odf
+    ctx, queue = _context()
+    mat = _lattice_material(0.35)
+    op = _op(mat)
+    x = np.random.default_rng(3).random(op.coeff_shape).astype(np.float32)
+    b = op.direct(x)                                   # (N_Omega, My, N_eta, N_rings)
+    op.free_memory()
+    n_om, my, n_eta, n_rings = b.shape
+    w_ring = np.array([1.0, 0.5], np.float32)
+    w_seg = np.ascontiguousarray(np.broadcast_to(w_ring, (n_eta, n_rings)))
+    kw = dict(spacing=np.deg2rad(20.0), levels=2, niter=15, niter_first=10, normalized=True, verbose=0,
+              ctx=ctx, queue=queue)
+    runs = [reconstruct_odf(CFG, mat, b, weights=w_seg, **kw),
+            reconstruct_odf(CFG, mat, b.reshape(n_om, my, -1), weights=w_seg.ravel(), **kw),
+            reconstruct_odf(CFG, mat, b, weights=w_ring, **kw)]
+    for other in runs[1:]:
+        for a, c in zip(runs[0], other):
+            np.testing.assert_array_equal(a.q, c.q)
+            np.testing.assert_array_equal(a.w, c.w)
