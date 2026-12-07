@@ -131,3 +131,11 @@ def test_moved_names_warn():
         assert diffractom.interpolate_so3 is interpolate_so3
     for n in ("estimate_L_power", "estimate_L_sum", "estimate_L_power_streamed", "interpolate_so3"):
         assert n not in diffractom.__all__
+
+
+def test_renamed_degree_functions_name_the_new_one():
+    from diffractom import odf_basis
+    with pytest.raises(AttributeError, match="nearest_misorientation"):
+        odf_basis.nearest_misorientation_deg
+    with pytest.raises(AttributeError, match="chord_to_angle"):
+        odf_basis.chord_to_deg

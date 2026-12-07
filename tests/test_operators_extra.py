@@ -110,13 +110,13 @@ def test_matrix_operator_adjoint(radon_kernel):
 
 def test_bragg_edge_matrix_and_operator():
     """bragg_edge_matrix: GPU and CPU builders agree; the "emg" profile differs from "legacy"; the operator equals a
-    MatrixTomographicOperator of the same matrix (projector angles deg2rad(beam angles) + pi / 2)."""
+    MatrixTomographicOperator of the same matrix (projector angles = beam angles + pi / 2)."""
     from diffractom import (BraggEdgeTomographicOperator, Material, MatrixTomographicOperator, OrientationSet,
                             bragg_edge_matrix)
     ctx, queue = _context()
     mat = Material.from_neutron_sites(CUBIC_SITES, a=3.59)
     grid = OrientationSet.random_fundamental_zone(6, "cubic", np.deg2rad(1.0), seed=3)
-    ang = np.linspace(0, 180, 12, endpoint=False)
+    ang = np.deg2rad(np.linspace(0, 180, 12, endpoint=False))
     lam = np.linspace(2.0, 4.4, 40)
     B = bragg_edge_matrix(mat, grid.rotations, ang, lam, np.deg2rad(1.0), ctx=ctx, queue=queue)
     Bc = bragg_edge_matrix(mat, grid.rotations, ang, lam, np.deg2rad(1.0), use_gpu=False)
@@ -128,7 +128,7 @@ def test_bragg_edge_matrix_and_operator():
     Be = bragg_edge_matrix(mat, grid.rotations, ang, lam, np.deg2rad(1.0), ctx=ctx, queue=queue, profile="emg")
     assert not np.allclose(B, Be)
     op = BraggEdgeTomographicOperator(mat, grid, ang, lam, My=15, Nx=14, Ny=14, ctx=ctx, queue=queue)
-    ref = MatrixTomographicOperator(B=B, angles=np.deg2rad(ang) + np.pi / 2, N_Omega=12, My=15, Nx=14, Ny=14, K=6,
+    ref = MatrixTomographicOperator(B=B, angles=ang + np.pi / 2, N_Omega=12, My=15, Nx=14, Ny=14, K=6,
                                     N_seg=40, ctx=ctx, queue=queue)
     x = np.random.default_rng(5).random(op.coeff_shape).astype(np.float32)
     np.testing.assert_array_equal(op.direct(x), ref.direct(x))

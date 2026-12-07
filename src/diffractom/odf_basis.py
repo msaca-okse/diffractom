@@ -434,3 +434,12 @@ def sample_from_odf(level: ODFLevel, symmetry, n, min_distance=np.deg2rad(0.2), 
     jitter = Rotation.from_rotvec(rng.normal(scale=level.sigma, size=(n, 3)))
     q = to_fundamental_zone((Rotation.from_quat(level.q[idx]) * jitter).as_quat(), sym)
     return Rotation.from_quat(q[thin(q, min_distance, sym)]).as_matrix()
+
+
+_RENAMED = {"nearest_misorientation_deg": "nearest_misorientation (radians)", "chord_to_deg": "chord_to_angle (radians)"}
+
+
+def __getattr__(name):
+    if name in _RENAMED:
+        raise AttributeError(f"diffractom.odf_basis.{name} was renamed in diffractom 0.4: {_RENAMED[name]}")
+    raise AttributeError(f"module 'diffractom.odf_basis' has no attribute {name!r}")
