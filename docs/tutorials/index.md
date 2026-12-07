@@ -32,16 +32,16 @@ dominant orientation of a voxel and the ground truth.
 ### Al1050, deformed 15 % (measured)
 
 :::{media}
-:light: al1050_light.webp
-:dark: al1050_dark.webp
+:light: al1050_odfs_light.webp
+:dark: al1050_odfs_dark.webp
 :alt: Orientation map of the deformed aluminum slice with lattice cells of selected grains.
 :width: 1056
 :height: 660
 :class: narrow
 
 DanMAX (MAX IV): 151 translations of 10 µm, 500 rotation steps over 360°, 14 rings. 115 × 115 voxels, a bulk-ODF
-basis of 34 845 orientations; 200 iterations in 4 min on one L40S. Within 1° of point-by-point indexing of the
-same scan in 78 % of the voxels.
+basis of 34 845 orientations; 100 SPDHG epochs with the Poisson loss in 39 min on one V100. The dominant
+orientation of 68 % of the voxels lies within 1° of the reconstruction on a basis from indexing (median 0.67°).
 :::
 
 ### Simulated aluminum, grains with 1° spread
