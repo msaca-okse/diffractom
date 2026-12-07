@@ -62,7 +62,8 @@ class OSEMPoisson:
     _legacy = False      # True in the deprecated public name (diffractom.OSEMPoisson): lam per subset
 
     def __init__(self, operator, *, subsets=8, lam=0.0, support="fov", eps_counts=1e-3, seed=0,
-                 store_sensitivities=True, loss="poisson", huber_delta=np.inf, tv=0.0, tv_niter=20, compact=True):
+                 store_sensitivities=True, loss="poisson", huber_delta=np.inf, tv=0.0, tv_niter=20, compact=True,
+                 data_storage="float32"):
         """subsets: the number of interleaved angle subsets, or a list of angle-index arrays (passed to
         operator.set_omega_subsets, as SPDHGPoisson's; evaluation.interleaved_subsets builds them from a held-out
         split; angles in no subset are not fitted), or None: MLEM over all angles (subset=None in the operator calls;
@@ -73,7 +74,9 @@ class OSEMPoisson:
         "huber" (huber_delta in data units). tv, tv_niter: the TV weight (0: none; dense layout) and the inner
         iterations of its proximal step (module docstring). compact: with subsets and the Poisson loss, keep the
         prediction and the EM ratio for the current subset's rows only (1 / M of a data array each; the same
-        iterates; False: full data-sized arrays, as before diffractom 0.4.1)."""
+        iterates; False: full data-sized arrays, as before diffractom 0.4.1). data_storage: "float32" or "bfloat16"
+        (Poisson loss: b and a data-shaped background stored in 16 bits on the GPU, half their memory; see
+        PoissonTerm)."""
         if loss not in ("poisson", "least_squares", "huber"):
             raise ValueError("loss must be 'poisson', 'least_squares' or 'huber'")
         self.loss_kind = loss
@@ -99,6 +102,9 @@ class OSEMPoisson:
         self.rng = np.random.default_rng(seed)
         self.store_sensitivities = bool(store_sensitivities)
         self.compact = bool(compact)
+        if data_storage != "float32" and loss != "poisson":
+            raise ValueError("data_storage='bfloat16' is for the Poisson loss")
+        self.data_storage = data_storage
         q = self.queue
         if getattr(operator, "coefficient_layout", "dense") == "local":
             self.mask = clarray.to_device(q, (np.asarray(operator.coefficient_mask()) > 0).astype(np.uint8))
@@ -203,7 +209,8 @@ class OSEMPoisson:
             r = clarray.empty(q, dshape, np.float32)
         back = clarray.empty(q, cshape, np.float32)
         if poisson:
-            pt = PoissonTerm(q, dshape, b, weights, gain, background, fit, self.eps_counts)
+            pt = PoissonTerm(q, dshape, b, weights, gain, background, fit, self.eps_counts,
+                             storage=self.data_storage)
             n_sens = self.M if self.store_sensitivities else 1
             sens = [clarray.empty(q, cshape, np.float32) for _ in range(n_sens)]
             if compact:
@@ -286,7 +293,7 @@ class OSEMPoisson:
                     if not self.store_sensitivities:
                         sens_of(m, sens[0])
                     st += float(sens[m if self.store_sensitivities else 0].get().ravel()[allowed].sum(dtype=np.float64))
-                if compact:
+                if compact or pt.storage != "float32":
                     tot = pt.fitted_total()
                 else:
                     tot = float(clarray.dot(wg, pt.b, dtype=np.float64).get())

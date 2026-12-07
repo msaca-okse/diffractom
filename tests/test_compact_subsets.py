@@ -88,3 +88,27 @@ def test_osem_compact_same_iterates():
         x = s.run(5, x0=np.ones(op.coeff_shape, np.float32))
         res[compact] = (x, s.final_f if hasattr(s, "final_f") else None)
     assert np.array_equal(res[True][0], res[False][0])
+
+
+def test_osem_bfloat16_data():
+    """bfloat16 storage of b and the background: the iterates of float32 data rounded to bfloat16 (bitwise), and close
+    to float32 storage."""
+    from diffractom import OSEM, Poisson
+    from diffractom.optimization.poisson_term import to_bfloat16, from_bfloat16
+    ctx, queue = _context()
+    op = _local_operator(ctx, queue, "sparse")
+    rng = np.random.default_rng(8)
+    xt = (rng.random(op.coeff_shape) * op.coefficient_mask()).astype(np.float32)
+    mu = op.direct(xt)
+    mu = mu.get() if hasattr(mu, "get") else mu
+    b = rng.poisson(5000 * mu / mu.max() + 10).astype(np.float32)
+    bg = (rng.random(op.data_shape) + 1).astype(np.float32)
+    assert np.array_equal(from_bfloat16(to_bfloat16(np.array([1.0, 3.0, 65535.0], np.float32))), [1.0, 3.0, 65536.0])
+    out = {}
+    for name, bb, bgg, st in (("bf16", b, bg, "bfloat16"), ("rounded", from_bfloat16(to_bfloat16(b)),
+                                                             from_bfloat16(to_bfloat16(bg)), "float32"),
+                              ("f32", b, bg, "float32")):
+        s = OSEM(op, Poisson(bb, background=bgg), subsets=4, data_storage=st)
+        out[name] = (s.run(5, x0=np.ones(op.coeff_shape, np.float32)), s.engine.final_f)
+    assert np.array_equal(out["bf16"][0], out["rounded"][0])
+    np.testing.assert_allclose(out["bf16"][0], out["f32"][0], rtol=0.02, atol=1e-3 * out["f32"][0].max())
