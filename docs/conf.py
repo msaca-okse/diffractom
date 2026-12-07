@@ -147,5 +147,50 @@ def _escape_pipes(app, what, name, obj, options, lines):
             lines[i] = line.replace("|", r"\|")
 
 
+_LAYOUT_ERRORS = ("Unexpected indentation", "without a blank line", "Unexpected section title")
+
+
+def _layout_problems(lines):
+    """Line indices (0-based) where docutils finds the indentation of a plain-text docstring ill-formed."""
+    import io
+    import re
+    from docutils.core import publish_doctree
+    stream = io.StringIO()
+    try:
+        publish_doctree("\n".join(lines), settings_overrides={"report_level": 2, "halt_level": 5,
+                                                              "warning_stream": stream})
+    except Exception:
+        return set()
+    bad = set()
+    for m in re.finditer(r"<string>:(\d+): \((?:WARNING|ERROR|SEVERE)/\d\) (.*)", stream.getvalue()):
+        if any(e in m.group(2) for e in _LAYOUT_ERRORS):
+            bad.add(int(m.group(1)) - 1)
+    return bad
+
+
+def _preformat_ragged_paragraphs(app, what, name, obj, options, lines):
+    """Many docstrings are plain text with argument lists indented by hand ("name : text" and indented continuation
+    lines), which reStructuredText reads as broken block quotes and definition lists. Show every paragraph that
+    docutils cannot parse as preformatted text, as it reads in the source; the other paragraphs are unchanged."""
+    for _ in range(3):
+        bad = _layout_problems(lines)
+        if not bad:
+            return
+        blocks, start = [], None   # paragraphs: runs of non-blank lines
+        for i, line in enumerate(lines + [""]):
+            if line.strip() and start is None:
+                start = i
+            elif not line.strip() and start is not None:
+                blocks.append((start, i))
+                start = None
+        for s, e in reversed(blocks):
+            if not any(s <= b <= e for b in bad):
+                continue
+            base = min(len(l) - len(l.lstrip()) for l in lines[s:e])
+            text = [l.replace(r"\|", "|") for l in lines[s:e]]   # literal text needs no escaped bars
+            lines[s:e] = [" " * base + "::", ""] + ["    " + l for l in text] + [""]
+
+
 def setup(app):
     app.connect("autodoc-process-docstring", _escape_pipes)
+    app.connect("autodoc-process-docstring", _preformat_ragged_paragraphs)

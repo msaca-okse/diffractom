@@ -100,8 +100,9 @@ def score_candidates(make_operator, rotations, inputs, row_masks, pixels, top_k=
 
     Parameters
     ----------
-    make_operator : callable(rotations (n, 3, 3)) -> SinglePhaseForwardOperator (pf_mode "sparse" or "generated",
-        native projector) for a chunk of candidates; all chunks must share the image grid and data shape.
+    make_operator : callable
+        f(rotations (n, 3, 3)) -> SinglePhaseForwardOperator (pf_mode "sparse" or "generated", native projector)
+        for a chunk of candidates; all chunks must share the image grid and data shape.
     rotations : (K, 3, 3) candidate orientations (crystal to sample).
     inputs : list of (E, D) pairs of device arrays in the operator's data space (any data-space factors of the model,
         such as attenuation per ray or a beam profile, already applied as their adjoint would): e.g. the real residual

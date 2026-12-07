@@ -98,8 +98,8 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
     small). FISTA (LeastSquares, Huber) runs on it with the element-wise proxes (no TV, no streaming, no fused update: the
     four coefficient-sized arrays are small); the support constraint is part of the operator.
 
-    Parameters (besides those of SinglePhaseForwardOperator)
-    ----------
+    Parameters besides those of SinglePhaseForwardOperator:
+
     support : LocalSupport for the grid's K orientations on the (Ny, Nx) grid. Restricted to the field of view
         unless restrict_to_fov=False. Orientations without any voxel are left out of the PF matrix.
     split_patches, merge_gap, min_box_fill : how the pairs are grouped into patches (build_patches): an
