@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.4.0): production cleanup
+## 0.4.0: production cleanup
 
 Breaking changes to the API. Results are unchanged (bitwise, checked against 0.3.0.dev0 d4f7ffe) except where noted.
 

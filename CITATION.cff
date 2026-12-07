@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use diffractom, please cite it using the metadata from this file."
 type: software
 title: "diffractom: GPU-accelerated texture tomography of scanning diffraction data"
-version: 0.2.0
+version: 0.4.0
 authors:
   - family-names: "Carøe"
     given-names: "Martin Sæbye"
@@ -19,8 +19,12 @@ abstract: >-
   diffraction data, in particular scanning three-dimensional X-ray diffraction (s3DXRD). From
   azimuthally integrated ring intensities, indexed by rotation angle, translation, azimuth and ring,
   it reconstructs the orientation distribution function of every pixel in a sample slice, expanded
-  in Gaussian kernels on an orientation grid. The forward operator combines a pole-figure transform
-  with a parallel-beam Radon transform, and FISTA solves for non-negative coefficients.
+  in Gaussian kernels on an orientation basis. The forward operator combines a pole-figure transform
+  with a parallel-beam Radon transform. A reconstruction is a loss (Poisson likelihood, least squares
+  or Huber), optional regularizers (L1, TV) and a solver (SPDHG, PDHG, FISTA or OSEM) for non-negative
+  coefficients. The orientation basis can come from indexing, a uniform grid or the bulk orientation
+  distribution of the data, and a differentiable forward model refines the orientations and widths of
+  its kernels.
 keywords:
   - texture tomography
   - s3DXRD
