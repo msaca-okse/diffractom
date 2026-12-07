@@ -28,6 +28,7 @@ from .operators._cfg import resolve_cfg, single_pixel_cfg, with_material_wavelen
 from .operators.single_phase_forward_operator import SinglePhaseForwardOperator
 from .optimization.fista_huber import FISTAHuber
 from .optimization.streaming import estimate_L_power_streamed
+from .utils.arrays import data_shape_of
 from .utils.angles import check_radians, renamed_degree_keywords
 from .utils.orientations import OrientationSet
 
@@ -179,23 +180,27 @@ def bulk_data(data):
 
 def _bulk_problem(cfg, material, data, weights):
     """Bulk data (N_Omega, 1, N_eta, N_rings) from data of either shape (4D or the flat (N_Omega, My, N_seg)) and
-    the weights as (N_eta, N_rings) (from one per segment, in any shape, or one per ring), or None."""
+    the weights as (N_eta, N_rings) (from one per segment, in any shape, or one per ring), or None. After
+    use_flat_data() both come in the operators' flat layout: (N_Omega, 1, N_seg) and (N_seg,)."""
     b = bulk_data(data)
     n_eta = len(resolve_cfg(with_material_wavelength(cfg, material), warn=False).eta_angles)
     if b[0, 0].size % n_eta:
         raise ValueError(f"data with {b[0, 0].size} values per rotation angle and translation do not fit "
                          f"{n_eta} eta bins")
-    b = b.reshape(b.shape[0], 1, n_eta, -1)
+    n_rings = b[0, 0].size // n_eta
+    shape = data_shape_of(b.shape[0], 1, n_eta, n_rings)
+    b = b.reshape(shape)
     if weights is None:
         return b, None
-    n_rings = b.shape[3]
     w = np.asarray(weights, np.float32)
     if w.size == n_eta * n_rings:
-        return b, np.ascontiguousarray(w.reshape(n_eta, n_rings))
-    if w.shape == (n_rings,):
-        return b, np.ascontiguousarray(np.broadcast_to(w, (n_eta, n_rings)))
-    raise ValueError(f"weights for the bulk ODF: one per segment ({n_eta}, {n_rings}) or one per ring "
-                     f"({n_rings},); got shape {w.shape}")
+        w = w.reshape(n_eta, n_rings)
+    elif w.shape == (n_rings,):
+        w = np.broadcast_to(w, (n_eta, n_rings))
+    else:
+        raise ValueError(f"weights for the bulk ODF: one per segment ({n_eta}, {n_rings}) or one per ring "
+                         f"({n_rings},); got shape {w.shape}")
+    return b, np.ascontiguousarray(w.reshape(shape[2:]))
 
 
 @renamed_degree_keywords(sigma_deg="sigma")
