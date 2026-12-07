@@ -41,8 +41,9 @@ Least squares and Huber (loss="least_squares" / "huber"): the multiplicative upd
 majorizes the Huber function). Two subset adjoints per update instead of one; no step size; the same start.
 
 Memory: x and the back-projection (coefficient-sized, on the GPU), one sensitivity A_m^T(w / g) per subset
-(store_sensitivities=True; False recomputes it in every iteration: an extra subset adjoint), and three data-sized
-arrays. The coefficients are not streamed: they must fit on the GPU with these arrays.
+(store_sensitivities=True; False recomputes it in every iteration: an extra subset adjoint), and the data-sized
+arrays: b and the background (if data-shaped) plus, for the Poisson loss with subsets, two arrays of one subset's rows
+(compact=True; 1 / M each), else three full ones. The coefficients are not streamed: they must fit on the GPU with these arrays.
 """
 import time
 
@@ -61,7 +62,7 @@ class OSEMPoisson:
     _legacy = False      # True in the deprecated public name (diffractom.OSEMPoisson): lam per subset
 
     def __init__(self, operator, *, subsets=8, lam=0.0, support="fov", eps_counts=1e-3, seed=0,
-                 store_sensitivities=True, loss="poisson", huber_delta=np.inf, tv=0.0, tv_niter=20):
+                 store_sensitivities=True, loss="poisson", huber_delta=np.inf, tv=0.0, tv_niter=20, compact=True):
         """subsets: the number of interleaved angle subsets, or a list of angle-index arrays (passed to
         operator.set_omega_subsets, as SPDHGPoisson's; evaluation.interleaved_subsets builds them from a held-out
         split; angles in no subset are not fitted), or None: MLEM over all angles (subset=None in the operator calls;
@@ -70,7 +71,9 @@ class OSEMPoisson:
         layout, as in the other solvers); the local-basis operator uses its own allowed coefficients
         (coefficient_mask). seed: the order of the subsets within each epoch. loss: "poisson", "least_squares" or
         "huber" (huber_delta in data units). tv, tv_niter: the TV weight (0: none; dense layout) and the inner
-        iterations of its proximal step (module docstring)."""
+        iterations of its proximal step (module docstring). compact: with subsets and the Poisson loss, keep the
+        prediction and the EM ratio for the current subset's rows only (1 / M of a data array each; the same
+        iterates; False: full data-sized arrays, as before diffractom 0.4.1)."""
         if loss not in ("poisson", "least_squares", "huber"):
             raise ValueError("loss must be 'poisson', 'least_squares' or 'huber'")
         self.loss_kind = loss
@@ -95,6 +98,7 @@ class OSEMPoisson:
         self.eps_counts = float(eps_counts)
         self.rng = np.random.default_rng(seed)
         self.store_sensitivities = bool(store_sensitivities)
+        self.compact = bool(compact)
         q = self.queue
         if getattr(operator, "coefficient_layout", "dense") == "local":
             self.mask = clarray.to_device(q, (np.asarray(operator.coefficient_mask()) > 0).astype(np.uint8))
@@ -182,18 +186,42 @@ class OSEMPoisson:
         poisson = self.loss_kind == "poisson"
         # the weights per subset update (module docstring); the deprecated name keeps lam per subset (<= 0.3)
         lam_m = np.float32(self.lam if self._legacy else self.lam / self.M)
-        pred = clarray.zeros(q, dshape, np.float32)
-        r = clarray.empty(q, dshape, np.float32)
+        # compact (Poisson with subsets): the prediction and the ratio hold the current subset's rows only
+        # (operator.subset_data_shape), so these temporaries take 1 / M of a data array each
+        compact = (self.compact and poisson and self.subsets is not None and self.M > 1
+                   and hasattr(op, "subset_data_shape"))
+        if compact:
+            row = int(np.prod(dshape[1:]))
+            nmax = max(len(s_) for s_ in self.subsets)
+            pbuf = clarray.empty(q, (nmax * row,), np.float32)
+            rbuf = clarray.empty(q, (nmax * row,), np.float32)
+            rows_d = [clarray.to_device(q, np.asarray(s_, np.int32)) for s_ in self.subsets]
+            sub_view = lambda buf, m: buf[:len(self.subsets[m]) * row].reshape((len(self.subsets[m]),) + dshape[1:])
+            pred = r = None
+        else:
+            pred = clarray.zeros(q, dshape, np.float32)
+            r = clarray.empty(q, dshape, np.float32)
         back = clarray.empty(q, cshape, np.float32)
         if poisson:
             pt = PoissonTerm(q, dshape, b, weights, gain, background, fit, self.eps_counts)
-            wg = clarray.empty(q, dshape, np.float32)
-            pt.weight_over_gain(wg)
             n_sens = self.M if self.store_sensitivities else 1
             sens = [clarray.empty(q, cshape, np.float32) for _ in range(n_sens)]
+            if compact:
+                wg = None
+
+                def sens_of(m, out):           # A_m^T (w / g) through the compact ratio buffer
+                    rv = sub_view(rbuf, m)
+                    pt.weight_over_gain(rv, rows_d[m])
+                    self._adj(rv, out, m)
+            else:
+                wg = clarray.empty(q, dshape, np.float32)
+                pt.weight_over_gain(wg)
+
+                def sens_of(m, out):
+                    self._adj(wg, out, m)
             if self.store_sensitivities:
                 for m in range(self.M):
-                    self._adj(wg, sens[m], m)
+                    sens_of(m, sens[m])
         else:  # least squares / Huber: c = b - bg, data-shaped weights (0 on the angles not fitted)
             from ..optimization.losses import _broadcast
             bh = np.asarray(b.get() if isinstance(b, clarray.Array) else b, np.float32).reshape(dshape)
@@ -209,6 +237,18 @@ class OSEMPoisson:
             r2 = clarray.empty(q, dshape, np.float32)
             den = clarray.empty(q, cshape, np.float32)
             delta = np.float32(self.huber_delta if np.isfinite(self.huber_delta) else np.finfo(np.float32).max)
+
+        def full_value():
+            """The data term on the fitted angles at the current x (a full forward; compact: subset by subset)."""
+            if compact:
+                f_ = 0.0
+                for m_ in range(self.M):
+                    pv = sub_view(pbuf, m_)
+                    op.direct_cl(x, pv, subset=m_)
+                    f_ += pt.deviance(pv, rows_d[m_])
+                return f_
+            op.direct_cl(x, pred)
+            return data_value(pred)
 
         def data_value(p_):
             if poisson:
@@ -244,12 +284,15 @@ class OSEMPoisson:
                 st = 0.0
                 for m in range(self.M):
                     if not self.store_sensitivities:
-                        self._adj(wg, sens[0], m)
+                        sens_of(m, sens[0])
                     st += float(sens[m if self.store_sensitivities else 0].get().ravel()[allowed].sum(dtype=np.float64))
-                tot = float(clarray.dot(wg, pt.b, dtype=np.float64).get())
-                if pt.pbg:
-                    tot -= float((wg.get().ravel().astype(np.float64)
-                                  * np.resize(pt.bg.get(), int(np.prod(dshape)))).sum())
+                if compact:
+                    tot = pt.fitted_total()
+                else:
+                    tot = float(clarray.dot(wg, pt.b, dtype=np.float64).get())
+                    if pt.pbg:
+                        tot -= float((wg.get().ravel().astype(np.float64)
+                                      * np.resize(pt.bg.get(), int(np.prod(dshape)))).sum())
                 floor = max(tot, 0.0) / st if st > 0 else 1.0
             xh = np.where(allowed, np.maximum(xh, floor), 0.0)
             self.start_floor_used = floor
@@ -262,14 +305,21 @@ class OSEMPoisson:
             order = self.rng.permutation(self.M) if self.M > 1 else [0]
             for m in order:
                 m = int(m)
-                self._fwd(x, pred, m)
+                if compact:
+                    pv, rv = sub_view(pbuf, m), sub_view(rbuf, m)
+                    self._fwd(x, pv, m)
+                    pt.em_ratio(pv, rv, rows_d[m])
+                    self._adj(rv, back, m)
+                else:
+                    self._fwd(x, pred, m)
                 if poisson:
-                    pt.em_ratio(pred, r)
-                    self._adj(r, back, m)
+                    if not compact:
+                        pt.em_ratio(pred, r)
+                        self._adj(r, back, m)
                     if self.store_sensitivities:
                         s = sens[m]
                     else:
-                        self._adj(wg, sens[0], m)
+                        sens_of(m, sens[0])
                         s = sens[0]
                 else:
                     self._irls(r, r2, pred, c_dev, w_dev, delta)
@@ -286,8 +336,7 @@ class OSEMPoisson:
             stats = {"epoch": ep + 1, "time": time.perf_counter() - t0}
             f = None
             if diagnostics_interval and ((ep + 1) % int(diagnostics_interval) == 0 or ep + 1 == int(n_epochs)):
-                op.direct_cl(x, pred)
-                f = data_value(pred)
+                f = full_value()
                 stats["f"] = f
                 if self.lam or tvm is not None:
                     stats["obj"] = f + self.lam * float(clarray.sum(x, dtype=np.float64).get()) + (
@@ -298,8 +347,7 @@ class OSEMPoisson:
             if callback is not None and callback(ep + 1, x if on_gpu else x.get(), stats):
                 break
         if f is None:
-            op.direct_cl(x, pred)
-            f = data_value(pred)
+            f = full_value()
         self.final_f = f
         if tvm is not None:
             tvm.free()

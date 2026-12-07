@@ -291,7 +291,7 @@ class OSEM(_Solver):
     subsets : the number of interleaved angle subsets (of the loss's fitted rows), a list of angle-index arrays, or
         None (MLEM over the fitted angles).
     options : passed to OSEMPoisson
-        (seed, store_sensitivities, tv_niter).
+        (seed, store_sensitivities, tv_niter, compact).
 
     run(n_epochs, x0=None, start_floor=0.01) -> x
     """

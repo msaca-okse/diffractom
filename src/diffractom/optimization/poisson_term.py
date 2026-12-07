@@ -21,6 +21,21 @@ _COMMON = ("const float *b, const float *w, unsigned long pw, const float *g, un
            "unsigned long pbg, const unsigned char *fit, unsigned long row, float eps")
 
 
+_DEV_FN = r"""
+double pt_dev(long i, long t, __global const float *pred, __global const float *b, __global const float *w,
+              unsigned long pw, __global const float *g, unsigned long pg, __global const float *bg,
+              unsigned long pbg, __global const unsigned char *fit, unsigned long row, float eps)
+{   // point i of the full data, its prediction at index t (t = i, or the index in a compact array of rows)
+    if (!fit[i / row]) return 0.0;
+    const float wi = PER(w, pw, i);
+    if (wi == 0.0f) return 0.0;
+    const float gi = PER(g, pg, i);
+    const double mu = (double)fmax(pred[t], 0.0f) + PER(bg, pbg, i) + eps * gi;
+    const double bi = b[i];
+    return wi / gi * (mu - bi + (bi > 0.0 ? bi * log(bi / mu) : 0.0));
+}"""
+
+
 class PoissonTerm:
     def __init__(self, queue, data_shape, b, weights=None, gain=None, background=None, fit_rows=None,
                  eps_counts=1e-3):
@@ -60,29 +75,53 @@ class PoissonTerm:
                                      preamble=_PRE)
         self._dev = ReductionKernel(
             ctx, np.float64, neutral="0", reduce_expr="a+b",
-            map_expr="pt_dev(i, pred, b, w, pw, g, pg, bg, pbg, fit, row, eps)",
+            map_expr="pt_dev(i, i, pred, b, w, pw, g, pg, bg, pbg, fit, row, eps)",
             arguments="const float *pred, " + _COMMON,
-            preamble=_PRE + r"""
-double pt_dev(long i, __global const float *pred, __global const float *b, __global const float *w,
-              unsigned long pw, __global const float *g, unsigned long pg, __global const float *bg,
-              unsigned long pbg, __global const unsigned char *fit, unsigned long row, float eps)
-{
-    if (!fit[i / row]) return 0.0;
-    const float wi = PER(w, pw, i);
-    if (wi == 0.0f) return 0.0;
-    const float gi = PER(g, pg, i);
-    const double mu = (double)fmax(pred[i], 0.0f) + PER(bg, pbg, i) + eps * gi;
-    const double bi = b[i];
-    return wi / gi * (mu - bi + (bi > 0.0 ? bi * log(bi / mu) : 0.0));
-}""")
+            preamble=_PRE + _DEV_FN)
+
+        # the same on a compact array of some angles' rows (pred, out: row s = angle rows[s]; b, w, g, bg full):
+        # index t of the compact array <-> j = rows[t / row] row + t % row of the full one
+        self._mk_mapped(ctx)
+
+    def _mk_mapped(self, ctx):
+        idx = ("const unsigned long t = i; const unsigned long a = rows[t / row]; "
+               "const unsigned long j = a * row + t % row; ")
+        head = (idx + "const float wi = fit[a] ? PER(w, pw, j) : 0.0f; const float gi = PER(g, pg, j); "
+                "const float mu = fmax(pred[t], 0.0f) + PER(bg, pbg, j) + eps * gi; ")
+        self._ratio_m = ElementwiseKernel(ctx, "float *out, const float *pred, const int *rows, " + _COMMON,
+                                          head + "out[t] = wi / gi * b[j] / mu", "pt_ratio_m", preamble=_PRE)
+        self._wg_m = ElementwiseKernel(ctx, "float *out, const int *rows, " + _COMMON,
+                                       idx + "out[t] = fit[a] ? PER(w, pw, j) / PER(g, pg, j) : 0.0f", "pt_wg_m",
+                                       preamble=_PRE)
+        self._gc_m = ElementwiseKernel(ctx, "float *r, float *c, const float *pred, float floor, const int *rows, "
+                                       + _COMMON, head + "r[t] = wi / gi * (1.0f - b[j] / mu); "
+                                       "c[t] = wi / (gi * fmax(mu, floor * gi))", "pt_grad_curv_m", preamble=_PRE)
+        self._dev_m = ReductionKernel(
+            ctx, np.float64, neutral="0", reduce_expr="a+b",
+            map_expr="pt_dev((long)rows[i / row] * row + i % row, i, pred, b, w, pw, g, pg, bg, pbg, fit, row, eps)",
+            arguments="const float *pred, const int *rows, " + _COMMON,
+            preamble=_PRE + _DEV_FN)
+        # sum over the fitted points of w / g (b - bg): the counts EM's flat start matches (no data-sized scratch)
+        self._tot = ReductionKernel(
+            ctx, np.float64, neutral="0", reduce_expr="a+b",
+            map_expr="fit[i / row] ? (double)(PER(w, pw, i) / PER(g, pg, i)) * "
+                     "((double)b[i] - (double)PER(bg, pbg, i)) : 0.0",
+            arguments=_COMMON, preamble=_PRE)
 
     def _args(self):
         return (self.b, self.w, np.uint64(self.pw), self.g, np.uint64(self.pg), self.bg, np.uint64(self.pbg),
                 self.fit, np.uint64(self.row), self.eps)
 
-    def deviance(self, pred):
-        """The deviance of the prediction pred (= A x, data-shaped GPU array) on the fitted angles."""
+    def deviance(self, pred, rows=None):
+        """The deviance of the prediction pred (= A x, data-shaped GPU array) on the fitted angles. rows: a GPU int32
+        array of angle indices; pred then holds those angles' rows only (compact, row s = angle rows[s])."""
+        if rows is not None:
+            return float(self._dev_m(pred, rows, *self._args(), queue=self.queue).get())
         return float(self._dev(pred, *self._args(), queue=self.queue).get())
+
+    def fitted_total(self):
+        """sum over the fitted points of w / g (b - bg)."""
+        return float(self._tot(*self._args(), queue=self.queue).get())
 
     def n_points(self):
         """The number of counted data points (fitted angle, weight != 0)."""
@@ -90,15 +129,25 @@ double pt_dev(long i, __global const float *pred, __global const float *b, __glo
         wf = np.resize(w, int(np.prod(self.dshape))).reshape(self.dshape[0], -1)[self.fit_host]
         return int(np.count_nonzero(wf))
 
-    def em_ratio(self, pred, out):
-        """out = w b / (g mu) on the fitted angles (0 elsewhere): A^T of it is EM's back-projection."""
+    def em_ratio(self, pred, out, rows=None):
+        """out = w b / (g mu) on the fitted angles (0 elsewhere): A^T of it is EM's back-projection. rows: pred and
+        out compact (the rows of these angles only, see deviance)."""
+        if rows is not None:
+            self._ratio_m(out, pred, rows, *self._args())
+            return
         self._ratio(out, pred, *self._args())
 
-    def weight_over_gain(self, out):
-        """out = w / g on the fitted angles (0 elsewhere): A^T of it is EM's sensitivity."""
+    def weight_over_gain(self, out, rows=None):
+        """out = w / g on the fitted angles (0 elsewhere): A^T of it is EM's sensitivity. rows: out compact."""
+        if rows is not None:
+            self._wg_m(out, rows, *self._args())
+            return
         self._wg(out, *self._args())
 
-    def grad_curv(self, pred, r, c, floor_counts=0.25):
+    def grad_curv(self, pred, r, c, floor_counts=0.25, rows=None):
         """r = d f / d pred = w/g (1 - b/mu) and c = w / (g max(mu, floor_counts g)) (the Fisher information, mu at
-        least floor_counts photons) on the fitted angles, 0 elsewhere."""
+        least floor_counts photons) on the fitted angles, 0 elsewhere. rows: pred, r, c compact."""
+        if rows is not None:
+            self._gc_m(r, c, pred, np.float32(floor_counts), rows, *self._args())
+            return
         self._gc(r, c, pred, np.float32(floor_counts), *self._args())

@@ -193,7 +193,8 @@ __kernel void local_pf_forward(
     __global float *data,                // (R, My, CP)
     const int R, const int My, const int CP, const int Kb, const int n_tiles,
     __local float *tab,                  // TY * Kb
-    __global const int *omegas, const int compact
+    __global const int *omegas, const int compact,
+    const int cdata                      // data compact: subset angle rs at data row rs (else row r)
 ){
     const int lid = get_local_id(0), ls = get_local_size(0);
     const int rs = get_group_id(0) / n_tiles, tile = get_group_id(0) - rs * n_tiles;
@@ -242,7 +243,7 @@ __kernel void local_pf_forward(
         }
         #pragma unroll
         for (int t = 0; t < TY; ++t)
-            if (t < ny && acc[t] != 0.0f) data[((size_t)r * My + y0 + t) * CP + j] += acc[t];
+            if (t < ny && acc[t] != 0.0f) data[((size_t)(cdata ? rs : r) * My + y0 + t) * CP + j] += acc[t];
     }
 }
 
@@ -274,7 +275,8 @@ __kernel void local_pf_adjoint(
     __global float *strips,
     const int R, const int My, const int CP, const int Kb, const int n_tiles, const int JC, const float alpha,
     __local float *ld,                   // TY * JC
-    __global const int *omegas, const int compact
+    __global const int *omegas, const int compact,
+    const int cdata
 ){
     const int lid = get_local_id(0), ls = get_local_size(0);
     const int rs = get_group_id(0) / n_tiles, tile = get_group_id(0) - rs * n_tiles;
@@ -289,7 +291,7 @@ __kernel void local_pf_adjoint(
         const int last = j0 + jn >= CP;
         barrier(CLK_LOCAL_MEM_FENCE);
         for (int t = 0; t < ny; ++t) {
-            __global const float *src = data + ((size_t)r * My + y0 + t) * CP + j0;
+            __global const float *src = data + ((size_t)(cdata ? rs : r) * My + y0 + t) * CP + j0;
             for (int jj = lid; jj < jn; jj += ls) ld[t * JC + jj] = src[jj];
         }
         barrier(CLK_LOCAL_MEM_FENCE);

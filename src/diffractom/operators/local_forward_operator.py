@@ -380,7 +380,7 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
         self._k_pff(self.queue, (LS_PF * Rs * self._n_tiles,), (LS_PF,), self._strips.data, *self._pf_args(lb),
                     sb["row_ptr_f"].data, sb["col_k"].data, sb["val_f"].data, data.data, np.int32(R),
                     np.int32(self.My), np.int32(self.N_seg), np.int32(Kb), np.int32(self._n_tiles),
-                    cl.LocalMemory(4 * TY * Kb), om.data, np.int32(compact))
+                    cl.LocalMemory(4 * TY * Kb), om.data, np.int32(compact), np.int32(int(data.shape[0]) < R))
 
     def _pf_adjoint(self, lb, sb, Kb, data, subset=None, compact=0):
         R = int(self.N_Omega)
@@ -388,7 +388,7 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
         self._k_pfa(self.queue, (LS_PA * Rs * self._n_tiles,), (LS_PA,), data.data, *self._pf_args(lb),
                     sb["row_ptr_a"].data, sb["col_j"].data, sb["val_a"].data, self._strips.data, np.int32(R),
                     np.int32(self.My), np.int32(self.N_seg), np.int32(Kb), np.int32(self._n_tiles), np.int32(self._jc),
-                    self._alpha, cl.LocalMemory(4 * TY * self._jc), om.data, np.int32(compact))
+                    self._alpha, cl.LocalMemory(4 * TY * self._jc), om.data, np.int32(compact), np.int32(int(data.shape[0]) < R))
 
     def _pf_batch_for(self, ib, forward, subset):
         """(CSR, compact) of batch ib for the full operator or subset m."""
@@ -402,13 +402,15 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
 
     # ------------------------------------------------------------------ operator
 
-    def direct_cl(self, coeffs, data, subset=None):
+    def direct_cl(self, coeffs, data, subset=None, accumulate=False):
         """data = PF @ Radon(coeffs) in place. coeffs: (n_coef,) float32; data: (N_Omega, My, N_eta, N_rings), overwritten
         (with subset=m only the rows of the angles of subset m, see set_omega_subsets; the other rows are left as
-        they are)."""
+        they are; or a compact array of those rows, subset_data_shape(m))."""
         check_device(coeffs, self.coeff_shape, "coeffs")
-        data = check_device(data, self.data_shape, "data")
-        if subset is None:
+        data, _ = self._subset_data(data, subset)
+        if accumulate:                                  # add to data (a sum of operators without a scratch array)
+            pass
+        elif subset is None:
             data.fill(0.0)
         else:
             self.zero_subset_rows(data, subset)
@@ -421,8 +423,8 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
 
     def adjoint_cl(self, data, coeffs, subset=None):
         """coeffs = A^T data in place (zero outside the support); subset=m: A_m^T (only the rows of the angles of
-        subset m are read)."""
-        data = check_device(data, self.data_shape, "data")
+        subset m are read; or a compact array of those rows, subset_data_shape(m))."""
+        data, _ = self._subset_data(data, subset)
         check_device(coeffs, self.coeff_shape, "coeffs")
         for ib, lb in enumerate(self.local_batches):
             if lb is None:

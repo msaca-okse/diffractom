@@ -109,18 +109,22 @@ class ApplyMixin:
         data.base_data.release()
         return out
 
-    def direct_cl(self, coeffs, data, subset=None):
+    def direct_cl(self, coeffs, data, subset=None, accumulate=False):
         """In-place forward operator: data = PF @ Radon(coeffs).
 
         Parameters
         ----------
         coeffs : clarray, (K, Ny, Nx), C-contiguous float32
         data : clarray, (N_Omega, My, N_eta, N_rings), C-contiguous float32 — overwritten (with subset=m: only the rows of
-            the angles of subset m, see set_omega_subsets; the other rows are left as they are).
+            the angles of subset m, see set_omega_subsets; the other rows are left as they are). With subset=m also a
+            compact array of the subset's rows only, subset_data_shape(m).
+        accumulate : add A coeffs to data instead of overwriting it (a sum of operators without a scratch array).
         """
         check_device(coeffs, self.coeff_shape, "coeffs")
-        data = check_device(data, self.data_shape, "data")
-        if subset is None:
+        data, _ = self._subset_data(data, subset)
+        if accumulate:
+            pass
+        elif subset is None:
             data.fill(0.0)
         else:
             self.zero_subset_rows(data, subset)
@@ -155,7 +159,7 @@ class ApplyMixin:
                 self.queue, (-(-CP // ls) * ls, -(-My // SPMM_TY), Rm), (ls, 1, 1), self.coeffs_sino_C.data,
                 sb["row_ptr_f"].data, sb["col_k"].data, sb["val_f"].data, data.data, self._sub_omegas[m].data,
                 np.int32(My), np.int32(CP), np.int32(Kmax), np.int32(Kb), np.int32(kc),
-                cl.LocalMemory(4 * SPMM_TY * kc), np.int32(compact))
+                cl.LocalMemory(4 * SPMM_TY * kc), np.int32(compact), np.int32(int(data.shape[0]) < R))
             return
 
         # 1) Radon transform of this batch -> coeffs_sino_C (R, My, Kmax)
@@ -222,11 +226,11 @@ class ApplyMixin:
         ----------
         data : clarray
             Shape (N_Omega, My, N_eta, N_rings), C-contiguous float32 (with subset=m only the rows of the angles of subset m
-            are read, see set_omega_subsets)
+            are read, see set_omega_subsets; or a compact array of those rows, subset_data_shape(m))
         coeffs : clarray
             Shape (K, Ny, Nx), C-contiguous float32; overwritten
         """
-        data = check_device(data, self.data_shape, "data")
+        data, _ = self._subset_data(data, subset)
         check_device(coeffs, self.coeff_shape, "coeffs")
 
         # every orientation is written by exactly one batch
@@ -404,7 +408,7 @@ class ApplyMixin:
                 self.queue, (-(-Kb // ls) * ls, -(-My // SPMM_TY), Rm), (ls, 1, 1), data.data, sb["row_ptr_a"].data,
                 sb["col_j"].data, sb["val_a"].data, self.coeffs_sino_C.data, self._sub_omegas[m].data, np.int32(My),
                 np.int32(Kb), np.int32(CP), np.int32(Kmax), np.float32(alpha), np.int32(jc),
-                cl.LocalMemory(4 * SPMM_TY * jc), np.int32(compact))
+                cl.LocalMemory(4 * SPMM_TY * jc), np.int32(compact), np.int32(int(data.shape[0]) < R))
             if self.projector == "fft":
                 self._sub_radon[m].backward(self.coeffs_sino_C, Kmax, target, k_target, Kb)
             else:
