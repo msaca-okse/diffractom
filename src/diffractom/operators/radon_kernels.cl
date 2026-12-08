@@ -30,8 +30,9 @@
 //     sino (R, Ns, Kstride), C-order
 //
 // The projections handle the channels k4_off .. k4_off + k4_n - 1 (in float4 units) of the
-// arrays: a launch per slice of channels. Slices of 64-128 channels keep the work items that run
-// together on the same image region, which is much faster than one launch over many channels.
+// arrays: a launch per slice of channels. On large grids slices of 128 channels keep the work items that run
+// together on the same image region (much faster than one launch over many channels); on small ones one launch over
+// all channels fills the GPU better (ParallelRadon tiled="auto" times both).
 
 #ifndef NB
 #define NB 3
@@ -40,6 +41,19 @@
 #define NTAP 2
 #endif
 #define TILE 32
+
+// Forward weight of a pixel at detector coordinate t for bin j of a strip: FWD_W(FWD_D(t, j)), with FWD_D > 0 exactly
+// where the weight is not zero. The forward kernels add only those terms (the branch is the same for every lane of a
+// warp, which all share the geometry). Leaving out terms that are exactly +0 * finite does not change a float sum, and
+// the remaining terms keep their order, so the sums are bitwise those of adding every weight; a NaN or Inf pixel now
+// reaches only the bins its footprint touches (before, also the other bins of the strips that read it).
+#ifdef TRAPEZOID
+#define FWD_D(t, j) (hw - fabs((t) - (j)))
+#define FWD_W(d) (clamp((d), 0.0f, top) * iw)
+#else
+#define FWD_D(t, j) (1.0f - fabs((t) - (j)))
+#define FWD_W(d) fmax((d), 0.0f)
+#endif
 
 __kernel void radon_forward_k(
     __global const float4 *img,          // (Npix, Kstride4)
@@ -88,11 +102,10 @@ __kernel void radon_forward_k(
             const float4 val = row[(size_t)u * du];
             const float t = A * u + c - s0;
             #pragma unroll
-#ifdef TRAPEZOID
-            for (int j = 0; j < NB; ++j) acc[j] += (clamp(hw - fabs(t - j), 0.0f, top) * iw) * val;
-#else
-            for (int j = 0; j < NB; ++j) acc[j] += fmax(1.0f - fabs(t - j), 0.0f) * val;
-#endif
+            for (int j = 0; j < NB; ++j) {
+                const float d = FWD_D(t, j);           // > 0 exactly where the weight is not 0
+                if (d > 0.0f) acc[j] += FWD_W(d) * val;
+            }
         }
     }
     #pragma unroll
@@ -355,11 +368,10 @@ __kernel void radon_forward_tiled(
                     const float4 val = (w >= 0 && w < W) ? lt[(r * W + w) * FCQ + q] : row[(size_t)u * du];
                     const float t = A * u + c - s0;
                     #pragma unroll
-#ifdef TRAPEZOID
-                    for (int j = 0; j < NB; ++j) acc[j] += (clamp(hw - fabs(t - j), 0.0f, top) * iw) * val;
-#else
-                    for (int j = 0; j < NB; ++j) acc[j] += fmax(1.0f - fabs(t - j), 0.0f) * val;
-#endif
+                    for (int j = 0; j < NB; ++j) {
+                        const float d = FWD_D(t, j);           // > 0 exactly where the weight is not 0
+                        if (d > 0.0f) acc[j] += FWD_W(d) * val;
+                    }
                 }
             }
         }

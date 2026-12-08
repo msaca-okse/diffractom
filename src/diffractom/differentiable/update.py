@@ -175,7 +175,7 @@ def set_proj_parameters(op, cor=None, shift=None):
         op.angle_shift = np.asarray(shift, np.float64).reshape(int(op.N_Omega)).copy()
     old = op.radon
     op.radon = ParallelRadon(op.queue, (op.Nx, op.Ny), op.angles, op.My, image_width=op.image_width, detector_width=op.My,
-                             detector_shift=op.detector_shifts(), angle_weights=old.angle_weights, bins_per_item=3,
+                             detector_shift=op.detector_shifts(), angle_weights=old.angle_weights,
                              kernel=op.radon_kernel, tiled=old.modes)
     op.release_omega_subsets()
     if getattr(op, "coefficient_layout", "dense") == "local":
