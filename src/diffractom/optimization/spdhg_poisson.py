@@ -21,8 +21,9 @@ and the dual change of the current one share one data-sized array.
 Memory. GPU: four data-sized arrays (data, dual variable, S, prediction / dual change; a background of the data
 shape is a fifth) and those of the coefficient arrays x, z, T that are resident there; the others stay in host
 memory and are streamed through the GPU in every pass (x and z up and down, T up). resident="auto" keeps as many on
-the GPU as fit, x first. The objective of the full data needs a full forward: it is computed every
-diagnostics_interval epochs (and at the end), in a pass of its own.
+the GPU as fit, x first. The objective of the full data needs a full forward, in a pass of its own (about 15 % of
+an epoch): it is computed at the end and every diagnostics_interval epochs (default None: every epoch when verbose,
+otherwise only at the end; the iterates do not depend on it).
 
 Local basis (LocalSinglePhaseForwardOperator, flat coefficients): all coefficient arrays are on the GPU (they are
 small), and an iteration is the subset adjoint, the update of the whole vector, and the next subset's forward (two
@@ -341,6 +342,14 @@ class _Coeff:
         return (self.dev.data, off) if self.dev is not None else (self.slots[s].data, 0)
 
 
+def _objective_every(diagnostics_interval, verbose):
+    """Epochs between evaluations of the full objective (a forward pass of its own): diagnostics_interval, or (None)
+    every epoch when verbose and otherwise none before the end (0)."""
+    if diagnostics_interval is None:
+        return 1 if verbose else 0
+    return max(1, int(diagnostics_interval))
+
+
 class SPDHGPoisson:
     """SPDHG over omega subsets for the Poisson deviance (module docstring)."""
 
@@ -584,7 +593,7 @@ class SPDHGPoisson:
                 compute(ib, ib % 2, op.Nx * op.Ny * b["K_batch"])
 
     # ---------------------------------------------------------------- run
-    def run(self, x0, b, n_epochs, *, weights=None, gain=None, background=None, verbose=0, diagnostics_interval=1,
+    def run(self, x0, b, n_epochs, *, weights=None, gain=None, background=None, verbose=0, diagnostics_interval=None,
             callback=None, state=None):
         """As PDHGPoisson.run, in epochs (n_epochs passes over all subsets). x0: a pyopencl array (all coefficient
         arrays on the GPU; returned, updated) or a NumPy array (updated in place if it is C-contiguous float32,
@@ -593,7 +602,9 @@ class SPDHGPoisson:
         for a NumPy x0). state: solver.state of an earlier run (z = A^T y and the dual variable y), to continue it
         from the x it returned (without "z": z recomputed as A^T y). After the operator has changed (e.g.
         differentiable.set_pf_parameters), start without a state (y = 0) from the current x: continuing the old dual
-        variable diverged in tests (sandstone refinement), restarting it did not."""
+        variable diverged in tests (sandstone refinement), restarting it did not. diagnostics_interval: the objective
+        (a full forward pass) every that many epochs and at the end; None (default): every epoch when verbose,
+        otherwise only at the end (stats["f"] is None in the epochs without it)."""
         if getattr(self.op, "coefficient_layout", "dense") == "local":
             return self._run_local(x0, b, n_epochs, weights, gain, background, verbose, diagnostics_interval,
                                    callback, state)
@@ -740,6 +751,7 @@ class SPDHGPoisson:
         ep0 = int(state["epoch"]) if state is not None else 0
         self.iter_stats = []
         f = float("nan")
+        every_f = _objective_every(diagnostics_interval, verbose)
         seq = self._epoch_sequence()
         if seq[0] >= 0:
             op.zero_subset_rows(self.D, seq[0])
@@ -747,7 +759,7 @@ class SPDHGPoisson:
         for e in range(n_epochs):
             ep = ep0 + e + 1
             last = e + 1 == n_epochs
-            want_f = (e + 1) % max(1, diagnostics_interval) == 0 or last
+            want_f = last or (every_f > 0 and (e + 1) % every_f == 0)
             nseq = None
             for j, blk in enumerate(seq):
                 end_of_epoch = j + 1 == len(seq)
@@ -943,13 +955,14 @@ class SPDHGPoisson:
         ep0 = int(state["epoch"]) if state is not None else 0
         self.iter_stats = []
         f = float("nan")
+        every_f = _objective_every(diagnostics_interval, verbose)
         seq = self._epoch_sequence()
         if seq[0] >= 0:
             op.direct_cl(x, self.D, subset=seq[0])
         for e in range(n_epochs):
             ep = ep0 + e + 1
             last = e + 1 == n_epochs
-            want_f = (e + 1) % max(1, diagnostics_interval) == 0 or last
+            want_f = last or (every_f > 0 and (e + 1) % every_f == 0)
             nseq = None
             for j, blk in enumerate(seq):
                 if blk >= 0:

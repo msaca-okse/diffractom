@@ -167,6 +167,30 @@ def test_spdhg_streamed_and_resumed():
     np.testing.assert_allclose(x, x_ref, rtol=1e-5, atol=1e-6 * np.abs(x_ref).max())
 
 
+def test_spdhg_objective_only_when_asked(capsys):
+    """By default the full objective (a forward pass of its own) is computed only at the end, every epoch when verbose
+    or every diagnostics_interval epochs; the iterates do not depend on it (bitwise)."""
+    from diffractom import SPDHG, Poisson
+    ctx, queue = _context()
+    op = _operator(ctx, queue, "sparse", max_gb=1e-4)
+    rng = np.random.default_rng(9)
+    x_true = (rng.random(op.coeff_shape) * (rng.random(op.coeff_shape) < 0.2) * op.support_mask()[None]).astype(np.float32)
+    b = rng.poisson(op.direct(x_true) * 50).astype(np.float32)
+    every = SPDHG(op, Poisson(b), subsets=3, seed=1)
+    x_every = every.run(4, diagnostics_interval=1)
+    lazy = SPDHG(op, Poisson(b), subsets=3, seed=1)
+    x_lazy = lazy.run(4)
+    assert np.array_equal(x_lazy, x_every)
+    assert [s["f"] is None for s in lazy.iter_stats] == [True, True, True, False]
+    assert all(s["f"] is not None for s in every.iter_stats)
+    assert lazy.iter_stats[-1]["f"] == every.iter_stats[-1]["f"] == lazy.final_stats["final_f"]
+    capsys.readouterr()
+    talk = SPDHG(op, Poisson(b), subsets=3, seed=1)
+    assert np.array_equal(talk.run(4, verbose=1), x_every)
+    assert capsys.readouterr().out.count("[spdhg epoch") == 4
+    assert [s["f"] for s in talk.iter_stats] == [s["f"] for s in every.iter_stats]
+
+
 def _local_operator(ctx, queue, pf_mode, max_gb=1e-4, split_patches=True):
     """The geometry of _operator with a local basis: every orientation in one or two discs of the grid."""
     from diffractom import OrientationSet, Material
