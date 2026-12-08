@@ -40,6 +40,7 @@ import numpy as np
 
 from .losses import Huber, LeastSquares, Loss, Poisson
 from .regularizers import L1, TV, TreeTV, as_list
+from ..utils.transfer import to_device, to_host
 
 
 def _zeros(op):
@@ -76,9 +77,9 @@ def _on_gpu(op, x0, run):
     import pyopencl.array as clarray
     if isinstance(x0, clarray.Array):
         return run(x0)
-    xd = clarray.to_device(op.queue, np.ascontiguousarray(x0, np.float32).reshape(op.coeff_shape))
+    xd = to_device(op.queue, np.ascontiguousarray(x0, np.float32).reshape(op.coeff_shape))
     x = run(xd)
-    return x.get() if isinstance(x, clarray.Array) else x
+    return to_host(x) if isinstance(x, clarray.Array) else x
 
 
 class _Solver:
@@ -115,8 +116,12 @@ class _Solver:
 class FISTA(_Solver):
     """FISTA (accelerated proximal gradient) for any loss with L1 and / or TV.
 
-    L : "auto" (1.1 x ||A||^2 x max(w), power iteration) or the Lipschitz constant of the gradient (LeastSquares,
-        Huber; or give the step tau = 1 / L as an option); the Poisson loss uses a diagonal majorizer instead (no L).
+    L : "auto" (1.1 x ||A||^2 x max(w), power iteration from a random start), "bound" (an upper bound of ||A||^2 x
+        max(w), guaranteed for the non-negative native projector: power steps from the all-ones vector,
+        operators.power.lipschitz_bound) or the Lipschitz constant of the gradient (LeastSquares, Huber; or give the
+        step tau = 1 / L as an option); the Poisson loss uses a diagonal majorizer instead (no L).
+    power_iterations : the power iterations of L = "auto" (default 6) or "bound" (default 2); each costs a forward
+        and an adjoint pass, about a FISTA iteration.
     options : passed to the engine: FISTAHuber (tv_niter, fused, stream_threads, fuse_next_forward) or FISTAPoisson
         (floor_counts, refresh, refresh_on_failure, max_backtracks, start, n_start, tv_niter). tv_niter: inner
         iterations of the TV prox (warm-started; default 50 for Huber, 20 for Poisson).
@@ -125,9 +130,12 @@ class FISTA(_Solver):
     """
     algorithm = "FISTA"
 
-    def __init__(self, operator, loss, regularizer=None, *, support="fov", L="auto", **options):
+    def __init__(self, operator, loss, regularizer=None, *, support="fov", L="auto", power_iterations=None, **options):
         super().__init__(operator, loss, regularizer, support=support)
         _check_loss(loss, "FISTA")
+        if isinstance(L, str) and L not in ("auto", "bound"):
+            raise ValueError(f"L must be 'auto', 'bound' or a number, not {L!r}")
+        self.power_iterations = power_iterations
         l1, tv, _ = _weights(self.regularizers, "FISTA")
         self._tv = tv
         if isinstance(loss, Poisson):
@@ -141,25 +149,30 @@ class FISTA(_Solver):
                 prox_kind, lam, extra = "tv_metric", tv, {"l1": l1}
             else:
                 prox_kind, lam, extra = ("nonneg_l1" if l1 else "nonneg"), l1, {}
-            auto = isinstance(L, str) and L == "auto"
+            auto = isinstance(L, str)
             if auto and options.get("tau") is not None:
                 self.L = None                       # a given step tau (= 1 / L)
             else:
-                self.L = self._lipschitz() if auto else float(L)
+                self.L = self._lipschitz(L) if auto else float(L)
             self.engine = FISTAHuber(operator, prox_kind=prox_kind, lam=lam, L=self.L, huber_delta=loss.huber_delta,
                                      support=support, **extra, **options)
 
-    def _lipschitz(self):
+    def _lipschitz(self, kind="auto"):
         from ..utils.arrays import supports_streaming
-        if supports_streaming(self.op):
+        margin = 1.1
+        n = self.power_iterations
+        if kind == "bound":
+            from ..operators.power import lipschitz_bound
+            norm2, margin = lipschitz_bound(self.op, iterations=2 if n is None else int(n)), 1.0
+        elif supports_streaming(self.op):
             from .streaming import estimate_L_power_streamed
-            norm2 = estimate_L_power_streamed(self.op, niter=6, seed=0, verbose=0)
+            norm2 = estimate_L_power_streamed(self.op, niter=6 if n is None else int(n), seed=0, verbose=0)
         else:
             from ..operators.power import estimate_L_power
-            norm2 = estimate_L_power(self.op, niter=6, seed=0)
+            norm2 = estimate_L_power(self.op, niter=6 if n is None else int(n), seed=0)
         w = self.loss.weights
         wmax = 1.0 if w is None else float(np.max(w.get() if hasattr(w, "get") else w))
-        return 1.1 * norm2 * max(wmax, 0.0)
+        return margin * norm2 * max(wmax, 0.0)
 
     def _steps(self):
         if isinstance(self.loss, Poisson):
@@ -179,9 +192,9 @@ class FISTA(_Solver):
         import pyopencl.array as clarray
         if not self.engine.fused and not isinstance(x0, clarray.Array):
             # TV (or fused=False) cannot stream the coefficients: run on the GPU, NumPy in and out (x0 unchanged)
-            xd = clarray.to_device(self.op.queue, np.ascontiguousarray(x0, np.float32).reshape(self.op.coeff_shape))
+            xd = to_device(self.op.queue, np.ascontiguousarray(x0, np.float32).reshape(self.op.coeff_shape))
             x = self.engine.run(xd, self.loss.b, n_iter, weights=w, **run_options)
-            return x.get() if isinstance(x, clarray.Array) else x
+            return to_host(x) if isinstance(x, clarray.Array) else x
         return self.engine.run(x0, self.loss.b, n_iter, weights=w, **run_options)
 
 

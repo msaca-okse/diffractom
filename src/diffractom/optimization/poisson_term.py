@@ -13,6 +13,7 @@ from pyopencl.reduction import ReductionKernel
 
 from .fista_poisson import _periodic
 from ..utils.arrays import as_host, check_device, per_point_host
+from ..utils.transfer import to_device as to_dev
 
 _PRE_F32 = r"""
 #define PER(a, p, i) ((p) ? (a)[(i) % (p)] : 0.0f)
@@ -123,7 +124,7 @@ class PoissonTerm:
                     self.bg, self.pbg = device_bfloat16(q, h, h.shape, "background"), int(h.size)
         else:
             self.b = check_device(b, dshape, "b") if isinstance(b, clarray.Array) else \
-                clarray.to_device(q, as_host(b, dshape, "b"))
+                to_dev(q, as_host(b, dshape, "b"))
             self.bg, self.pbg = _periodic(q, background, dshape, "background", self._up)
         self.w, self.pw = _periodic(q, weights if weights is not None else one, dshape, "weights", self._up)
         self.g, self.pg = _periodic(q, gain if gain is not None else one, dshape, "gain", self._up)

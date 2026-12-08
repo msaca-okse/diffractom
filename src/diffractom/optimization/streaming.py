@@ -97,24 +97,42 @@ class Streamer:
         edges = np.linspace(0, src.size, parts + 1).astype(np.int64)
         list(self.pool.map(lambda i: np.copyto(dst[edges[i]:edges[i + 1]], src[edges[i]:edges[i + 1]]), range(parts)))
 
-    def _upload(self, host_view, pin, stage, wait=None):
-        """host -> pinned (CPU copy) -> device staging (DMA on the upload queue)."""
+    def _pscale_copy(self, dst, src, scale):
+        """src *= scale (float32, in place), then dst[:] = src, block by block on the thread pool (each block
+        still in cache for the copy)."""
+        parts = max(1, min(self.pool._max_workers, src.size // (1 << 20)))
+        edges = np.linspace(0, src.size, parts + 1).astype(np.int64)
+
+        def part(i):
+            for a in range(int(edges[i]), int(edges[i + 1]), 1 << 18):
+                b = min(a + (1 << 18), int(edges[i + 1]))
+                np.multiply(src[a:b], scale, out=src[a:b])
+                np.copyto(dst[a:b], src[a:b])
+        list(self.pool.map(part, range(parts)))
+
+    def _upload(self, host_view, pin, stage, wait=None, scale=None):
+        """host -> pinned (CPU copy) -> device staging (DMA on the upload queue). scale (np.float32): the host
+        view is first multiplied by it in place."""
         if pin.dma is not None:
             pin.dma.wait()  # the previous upload from this pinned buffer has finished
         n = host_view.size
-        self._pcopy(pin.arr[:n], host_view)
+        if scale is None:
+            self._pcopy(pin.arr[:n], host_view)
+        else:
+            self._pscale_copy(pin.arr[:n], host_view, scale)
         pin.dma = cl.enqueue_copy(self.tq_up, stage.data, pin.arr[:n], is_blocking=False, wait_for=wait)
         return pin.dma
 
     # ---------------------------------------------------------------- passes
-    def forward(self, src_flat, data):
-        """data = A(src) for a host coefficient array (flattened (K, Ny, Nx))."""
+    def forward(self, src_flat, data, scale=None):
+        """data = A(src) for a host coefficient array (flattened (K, Ny, Nx)). scale (np.float32): src *= scale
+        first (in place on the host, every batch just before its upload; the same values as src *= scale)."""
         op, q = self.op, self.q
         nb = len(op.batches)
         data.fill(0.0)
         up, done = [None] * nb, [None, None]
         up[0] = self._upload(self.view(src_flat, 0), self.pin_up["y"][0], self.ys[0],
-                             [cl.enqueue_marker(q)])  # after all earlier work on the staging slots
+                             [cl.enqueue_marker(q)], scale)  # after all earlier work on the staging slots
         for ib in range(nb):
             s = ib % 2
             cl.enqueue_barrier(q, wait_for=[up[ib]])
@@ -123,7 +141,7 @@ class Streamer:
             if ib + 1 < nb:  # while batch ib is projected; slot 1-s is free once batch ib-1 is done
                 t = 1 - s
                 up[ib + 1] = self._upload(self.view(src_flat, ib + 1), self.pin_up["y"][t], self.ys[t],
-                                          [done[t]] if done[t] is not None else None)
+                                          [done[t]] if done[t] is not None else None, scale)
 
     def adjoint_update(self, x_flat, y_flat, r, g_batch, tau, beta, prox_kind, lam, support_gpu, y_src=None,
                        forward_into=None):
@@ -198,9 +216,10 @@ class Streamer:
             f.result()
         return gsq.total(), xsq.total(), (xabs.total() if want_l1 else 0.0)
 
-    def adjoint_to_host(self, r, z_flat):
+    def adjoint_to_host(self, r, z_flat, on_batch=None):
         """z = A^T r, batch by batch into a host array (flattened (K, Ny, Nx)); the downloads
-        run in the download thread (see adjoint_update)."""
+        run in the download thread (see adjoint_update). on_batch(n): called in the download thread
+        after each batch, when z_flat[:n] is complete."""
         op, q = self.op, self.q
         nb = len(op.batches)
         dn = [None] * nb
@@ -211,6 +230,9 @@ class Streamer:
             pin = self.pin_dn["x"][s]
             cl.enqueue_copy(self.tq_dn, pin.arr[:n], self.xs[s].data, is_blocking=True)
             self._pcopy(self.view(z_flat, ib), pin.arr[:n])
+            if on_batch is not None:
+                b = op.batches[ib]
+                on_batch(self.npix * (b["k_start"] + b["K_batch"]))
 
         for ib in range(nb):
             s = ib % 2
@@ -345,11 +367,14 @@ def _chunks(n, chunk):
     return [(i, min(i + chunk, n)) for i in range(0, n, chunk)]
 
 
-def _dot(a, b, chunk=1 << 24, pool=None):
+_DOT_CHUNK = 1 << 24
+
+
+def _dot(a, b, chunk=None, pool=None):
     """float64 dot product of two float32 arrays, in chunks (no full-size float64 temporary). The
     chunks' dot products are summed in order, with or without a thread pool."""
     f = lambda c: np.dot(a[c[0]:c[1]].astype(np.float64), b[c[0]:c[1]])
-    cs = _chunks(a.size, chunk)
+    cs = _chunks(a.size, chunk or _DOT_CHUNK)
     return float(sum(pool.map(f, cs) if pool is not None else map(f, cs)))
 
 
@@ -370,9 +395,22 @@ def _random_start(x3, rng, pool, seed, parallel):
     different estimate of L."""
     K, Ny, Nx = x3.shape
     if parallel:
-        def col(ix):
-            x3[:, :, ix] = np.random.default_rng([seed, ix]).standard_normal((Ny, K)).astype(np.float32).T
-        list(pool.map(col, range(Nx)))
+        # a group of B adjacent columns per task, drawn rows at a time (each column's stream in order, so the same
+        # numbers as one standard_normal((Ny, K)) per column) and written as runs of B values: writing one column
+        # at a time touched a cache line per value
+        B = max(1, min(16, Nx // (2 * pool._max_workers)))
+        rows = max(1, (64 << 20) // (4 * K * B))
+
+        def group(ix0):
+            ix1 = min(ix0 + B, Nx)
+            gens = [np.random.default_rng([seed, ix]) for ix in range(ix0, ix1)]
+            for y0 in range(0, Ny, rows):
+                y1 = min(y0 + rows, Ny)
+                blk = np.empty((ix1 - ix0, y1 - y0, K), np.float32)
+                for b, g in enumerate(gens):
+                    blk[b] = g.standard_normal((y1 - y0, K))   # float64 -> float32, as .astype(np.float32)
+                x3[:, y0:y1, ix0:ix1] = blk.transpose(2, 1, 0)
+        list(pool.map(group, range(0, Nx, B)))
         return
     B = max(1, min(Nx, (256 << 20) // (4 * Ny * K)))  # columns per block (~256 MB in float32)
     kc = _chunks(K, max(1, -(-K // (4 * pool._max_workers))))
@@ -395,6 +433,13 @@ def _random_start(x3, rng, pool, seed, parallel):
         pending.result()
 
 
+def _dots(x, z, c):
+    """The chunk c's terms of _dot(x, z), _dot(x, x) and _dot(z, z): the same float64 products of the same values
+    (each chunk converted once)."""
+    x64, z64 = x[c[0]:c[1]].astype(np.float64), z[c[0]:c[1]].astype(np.float64)
+    return np.dot(x64, z64), np.dot(x64, x64), np.dot(z64, z64)
+
+
 def estimate_L_power_streamed(op, niter=20, seed=0, eps=1e-30, verbose=0, parallel_start=True):
     """estimate_L_power with the two coefficient-sized vectors in host memory, streamed batch by
     batch (for problems whose coefficient arrays do not fit on the GPU).
@@ -405,7 +450,12 @@ def estimate_L_power_streamed(op, niter=20, seed=0, eps=1e-30, verbose=0, parall
     parallel_start=False draws the same numbers as estimate_L_power (the GPU version), from one
     stream, which cannot be parallelised: about 7 minutes for 1200 x 1200 pixels and K = 20000.
     The two starts give slightly different estimates (and so slightly different FISTA steps).
-    Operators whose coefficients are not streamed (e.g. LocalSinglePhaseForwardOperator): estimate_L_power."""
+    Operators whose coefficients are not streamed (e.g. LocalSinglePhaseForwardOperator): estimate_L_power.
+
+    The host work of an iteration overlaps the GPU's: the dot products of a chunk are computed as soon as the
+    adjoint pass has downloaded it, and the normalization x = z / ||z|| is done batch by batch just before the
+    next forward pass uploads the batch (the same chunks, expressions and order of summation as before, so the
+    same estimate, bitwise)."""
     if getattr(op, "coefficient_layout", "dense") != "dense":
         from ..operators.power import estimate_L_power
         return estimate_L_power(op, niter=niter, seed=seed, eps=eps, verbose=verbose)
@@ -415,18 +465,30 @@ def estimate_L_power_streamed(op, niter=20, seed=0, eps=1e-30, verbose=0, parall
     x = np.empty(op.Nx * op.Ny * op.K, np.float32)
     z = np.empty_like(x)
     _random_start(x.reshape(op.K, op.Ny, op.Nx), rng, pool, seed, parallel_start)
-    _scale(x, np.float32(1.0 / (np.sqrt(_dot(x, x, pool=pool)) + eps)), pool)
-    Ax = clarray.empty(op.queue, (op.N_Omega, op.My, op.N_seg), np.float32, order="C")
+    scale = np.float32(1.0 / (np.sqrt(_dot(x, x, pool=pool)) + eps))  # x *= scale in the first forward pass
+    Ax = clarray.empty(op.queue, (op.N_Omega, op.My, op.N_seg), np.float32)
+    cs = _chunks(x.size, _DOT_CHUNK)  # the chunks of _dot
     L_est = 0.0
-    for it in range(niter):
-        st.forward(x, Ax)
-        st.adjoint_to_host(Ax, z)
-        st.finish()
-        L_est = _dot(x, z, pool=pool) / (_dot(x, x, pool=pool) + eps)
-        znorm = float(np.sqrt(_dot(z, z, pool=pool))) + eps
-        _scale(z, np.float32(1.0 / znorm), pool)
-        x, z = z, x
-        if verbose:
-            print(f"[power {it+1:02d}] L_est={L_est:.6e}  ||z||={znorm:.6e}")
+    # the dot products run beside the transfers (the streamer's pool copies the batches: a pool of its own)
+    with ThreadPoolExecutor(max(1, st.n_threads // 2)) as dpool:
+        for it in range(niter):
+            st.forward(x, Ax, scale)
+            parts, nxt = [None] * len(cs), [0]
+
+            def ready(n, x=x, z=z, parts=parts, nxt=nxt):  # z[:n] is on the host: its complete chunks' dots
+                while nxt[0] < len(cs) and cs[nxt[0]][1] <= n:
+                    parts[nxt[0]] = dpool.submit(_dots, x, z, cs[nxt[0]])
+                    nxt[0] += 1
+            st.adjoint_to_host(Ax, z, on_batch=ready)
+            st.finish()
+            ready(x.size)
+            vals = [p.result() for p in parts]
+            xz, xx, zz = (float(sum(v[i] for v in vals)) for i in range(3))
+            L_est = xz / (xx + eps)
+            znorm = float(np.sqrt(zz)) + eps
+            scale = np.float32(1.0 / znorm)  # z *= scale in the next forward pass
+            x, z = z, x
+            if verbose:
+                print(f"[power {it+1:02d}] L_est={L_est:.6e}  ||z||={znorm:.6e}")
     Ax.base_data.release()
     return L_est

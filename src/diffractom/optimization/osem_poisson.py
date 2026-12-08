@@ -62,6 +62,7 @@ from .prox import support_mask_to_gpu
 from .streaming import batch_pass, streamer_for
 from ..utils.arrays import as_host, check_device, supports_streaming
 from ..utils.device_memory import free_device_bytes
+from ..utils.transfer import to_device as to_dev, to_host
 
 MARGIN_GB = 1.5   # device memory the memory plan leaves free (the operator's scratch, the driver)
 
@@ -330,7 +331,7 @@ class OSEMPoisson:
         elif streamed:
             x = None
         else:
-            x = clarray.to_device(q, as_host(x0, cshape, "x0"))
+            x = to_dev(q, as_host(x0, cshape, "x0"))
         fit = None
         if self.subsets is not None:
             fit = np.zeros(dshape[0], bool)
@@ -533,7 +534,7 @@ class OSEMPoisson:
                     print(f"OSEM epoch {ep + 1}: deviance {f:.6g} ({stats['time']:.1f} s)", flush=True)
             self.iter_stats.append(stats)
             if callback is not None:
-                xc = xh.reshape(cshape) if streamed else x if on_gpu else x.get()
+                xc = xh.reshape(cshape) if streamed else x if on_gpu else to_host(x)
                 if callback(ep + 1, xc, stats):
                     break
         if f is None and diagnostics_interval:
@@ -543,7 +544,7 @@ class OSEMPoisson:
             tvm.free()
         if streamed:
             return xh.reshape(cshape)
-        return x if on_gpu else x.get()
+        return x if on_gpu else to_host(x)
 
     def _streamed_start(self, x0, cshape, start_floor, pred, ls, wg_of, total, sens_b):
         """The start of a streamed run (as in run: x0 on the allowed coefficients, at least start_floor x the median
