@@ -147,9 +147,9 @@ falls back to the CPU. To choose a device yourself, set `PYOPENCL_CTX` (for
 example `PYOPENCL_CTX=0:1`); if pyopencl finds no GPU, check the system's
 OpenCL drivers first.
 
-Tested with Python 3.11, numpy 2.3.5, scipy 1.17.1, pyopencl 2026.1.2,
-pyclblast 1.4.0 with CLBlast 1.5.2, pyvkfft 2025.1.1 and orix 0.14.1, on
-Linux with NVIDIA GPUs (V100, A40, L40S, A100).
+Tested with Python 3.11, numpy 2.3.5, scipy 1.17.1, pyopencl 2026.1.5, PoCL
+7.2, pyclblast 1.4.0 with CLBlast 1.5.2, pyvkfft 2025.1.1 and orix 0.14.1, on
+Linux with NVIDIA GPUs (V100, A40, L40S, A100) and on CPUs (PoCL).
 
 ## Basic usage
 

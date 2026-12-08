@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Runs without a GPU (PoCL); one environment for GPU and CPU
+- `environment.yml` now installs pyopencl from conda-forge with PoCL (`pocl-cpu`, OpenCL on the CPU) and
+  `ocl-icd-system` (the system's GPU drivers): the same environment runs on a GPU, or on the CPU where there is none.
+  Same results (V100, README example: bitwise identical to the pip pyopencl environment; full GPU suite passes).
+  CPU speed: README example 60 s on a 12-core laptop (V100: 3 s); see "Running without a GPU" in the docs.
+- Default device (no `PYOPENCL_CTX`, no `ctx=`/`queue=`): a GPU from its vendor's driver first, then another GPU, a
+  CPU last, with a `RuntimeWarning` (about 80 times slower; on a cluster, a sign of a CPU node). Before: the first
+  device listed.
+- On CPU devices the memory budgets use the host's available memory (psutil or /proc/meminfo).
+- The OpenCL kernel `mix` (differentiable windows) is now `window_mix`: `mix` clashed with the OpenCL built-in.
+- CI: a GitHub Actions job runs the tests on PoCL at every push, without the slowest (`tests/slow_tests.txt`,
+  `pytest -m "not slow"`).
+
 ### OSEM: no full forward passes it does not need
 - `OSEM.run` computes the deviance per epoch only when verbose (`diagnostics_interval=None`, as SPDHG; each one
   cost a full forward, about half an epoch); `final_f` is computed on first access. The engine (`OSEMPoisson`) with
