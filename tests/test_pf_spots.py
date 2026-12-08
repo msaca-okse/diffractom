@@ -149,6 +149,12 @@ def test_spots_subsets():
         op.adjoint_cl(yd, a_m, subset=m)
         a_m = a_m.get()
         adj_sum += a_m
+        comp = clarray.to_device(queue, np.full(op.subset_data_shape(m), -7.0, np.float32))
+        op.direct_cl(xd, comp, subset=m)                         # compact subset data: same values bitwise
+        assert np.array_equal(comp.get(), d[s])
+        a_c = clarray.empty(queue, op.coeff_shape, np.float32)
+        op.adjoint_cl(clarray.to_device(queue, np.ascontiguousarray(y[s])), a_c, subset=m)
+        assert np.array_equal(a_c.get(), a_m)
         lhs = float(np.dot(d[s].ravel().astype(np.float64), y[s].ravel()))
         rhs = float(np.dot(x.ravel().astype(np.float64), a_m.ravel()))
         assert abs(lhs / rhs - 1) < 1e-5

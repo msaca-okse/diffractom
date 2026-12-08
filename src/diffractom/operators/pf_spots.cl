@@ -132,7 +132,7 @@ __kernel void spots_forward(
     __global const float *sino, __global float *data,
     __global const int *bptr, __global const int *fk, __global const ushort *fa, __global const short *fc0,
     __global const uchar *fnr,
-    __global const int *omegas, const int use_om,
+    __global const int *omegas, const int use_om, const int data_compact,
     const int My, const int C, const int P, const int Kstride, const int k0, const int NR, const int LC,
     const float e_lo, const float de, const int full,
     SPOT_ARGS)
@@ -145,7 +145,7 @@ __kernel void spots_forward(
     const int ny = min(SPMM_TY, My - y0);
     const int c = j / P, p = j % P;
     const float eta_c = e_lo + ((float)c + 0.5f) * de;
-    const size_t sline0 = (size_t)rs * My + y0, dline0 = (size_t)r * My + y0;
+    const size_t sline0 = (size_t)rs * My + y0, dline0 = (size_t)(data_compact ? rs : r) * My + y0;
     float acc[SPMM_TY];
     #pragma unroll
     for (int t = 0; t < SPMM_TY; ++t) acc[t] = 0.0f;
@@ -191,7 +191,7 @@ __kernel void spots_adjoint(
     __global const float *data, __global float *sino, const float alpha,
     __global const int *aptr, __global const ushort *aa, __global const ushort *ar, __global const short *ac0,
     __global const uchar *anr,
-    __global const int *omegas, const int use_om,
+    __global const int *omegas, const int use_om, const int data_compact,
     const int My, const int C, const int P, const int Kstride, const int Kb, const int k0, const int NR, const int LC,
     const float e_lo, const float de, const int full,
     SPOT_ARGS)
@@ -202,7 +202,7 @@ __kernel void spots_adjoint(
     if (k >= Kb) return;
     const int r = use_om ? omegas[rs] : rs;
     const int ny = min(SPMM_TY, My - y0);
-    const size_t sline0 = (size_t)rs * My + y0, dline0 = (size_t)r * My + y0;
+    const size_t sline0 = (size_t)rs * My + y0, dline0 = (size_t)(data_compact ? rs : r) * My + y0;
     const int CP = C * P;
     float acc[SPMM_TY];
     #pragma unroll
@@ -242,7 +242,7 @@ __kernel void spots_forward_tiled(
     __global const float *sino, __global float *data,
     __global const int *bptr, __global const int *fk, __global const ushort *fa, __global const short *fc0,
     __global const uchar *fnr,
-    __global const int *omegas, const int use_om,
+    __global const int *omegas, const int use_om, const int data_compact,
     const int My, const int C, const int P, const int Kstride, const int k0, const int NR, const int LC,
     const float e_lo, const float de, const int full,
     SPOT_ARGS, __local spot_t *lsp, __local int *lk, __local int *lc0)
@@ -255,7 +255,7 @@ __kernel void spots_forward_tiled(
     const int r = use_om ? omegas[rs] : rs;
     const int ny = min(SPMM_TY, My - y0);
     const float eta_c = e_lo + ((float)c + 0.5f) * de;
-    const size_t sline0 = (size_t)rs * My + y0, dline0 = (size_t)r * My + y0;
+    const size_t sline0 = (size_t)rs * My + y0, dline0 = (size_t)(data_compact ? rs : r) * My + y0;
     float acc[SPMM_TY];
     #pragma unroll
     for (int t = 0; t < SPMM_TY; ++t) acc[t] = 0.0f;

@@ -266,7 +266,7 @@ class SpotPF:
 
     def forward(self, ib, sino, Kstride, data, omegas=None, n_rows=None):
         """data[r] += PF_batch(ib) sino[r] for all angles, or for the angles omegas (a device int32 array; sino rows
-        compact: row s is angle omegas[s])."""
+        compact: row s is angle omegas[s]; data compact too when it has fewer rows than N_Omega)."""
         op = self.op
         b = self.batches[ib]
         CP = self.C * self.P
@@ -276,14 +276,14 @@ class SpotPF:
             lt = self.ls_t
             self.k_fwd_t(self.q, (-(-self.C // lt) * lt, -(-int(op.My) // SPMM_TY), Rs * self.P), (lt, 1, 1),
                          sino.data, data.data, b["bptr"].data, b["fk"].data, b["fa"].data, b["fc0"].data,
-                         b["fnr"].data, om.data, np.int32(omegas is not None), np.int32(op.My), np.int32(self.C),
+                         b["fnr"].data, om.data, np.int32(omegas is not None), np.int32(omegas is not None and int(data.shape[0]) < int(op.N_Omega)), np.int32(op.My), np.int32(self.C),
                          np.int32(self.P), np.int32(Kstride), np.int32(b["k0"]), np.int32(self.nr), np.int32(b["LC"]),
                          np.float32(self.e_lo), np.float32(self.de), np.int32(self.full), *self._spot_args(),
                          cl.LocalMemory(lt * self.spot_bytes), cl.LocalMemory(4 * lt), cl.LocalMemory(4 * lt))
             return
         self.k_fwd(self.q, (-(-CP // self.ls) * self.ls, -(-int(op.My) // SPMM_TY), Rs), (self.ls, 1, 1),
                    sino.data, data.data, b["bptr"].data, b["fk"].data, b["fa"].data, b["fc0"].data, b["fnr"].data,
-                   om.data, np.int32(omegas is not None), np.int32(op.My), np.int32(self.C), np.int32(self.P),
+                   om.data, np.int32(omegas is not None), np.int32(omegas is not None and int(data.shape[0]) < int(op.N_Omega)), np.int32(op.My), np.int32(self.C), np.int32(self.P),
                    np.int32(Kstride), np.int32(b["k0"]), np.int32(self.nr), np.int32(b["LC"]),
                    np.float32(self.e_lo), np.float32(self.de), np.int32(self.full), *self._spot_args())
 
@@ -295,7 +295,7 @@ class SpotPF:
         om = omegas if omegas is not None else self.ax_ring
         self.k_adj(self.q, (-(-b["Kb"] // self.ls) * self.ls, -(-int(op.My) // SPMM_TY), Rs), (self.ls, 1, 1),
                    data.data, sino.data, np.float32(alpha), b["aptr"].data, b["aa"].data, b["ar"].data,
-                   b["ac0"].data, b["anr"].data, om.data, np.int32(omegas is not None), np.int32(op.My),
+                   b["ac0"].data, b["anr"].data, om.data, np.int32(omegas is not None), np.int32(omegas is not None and int(data.shape[0]) < int(op.N_Omega)), np.int32(op.My),
                    np.int32(self.C), np.int32(self.P), np.int32(Kstride), np.int32(b["Kb"]), np.int32(b["k0"]),
                    np.int32(self.nr), np.int32(b["LC"]), np.float32(self.e_lo), np.float32(self.de),
                    np.int32(self.full), *self._spot_args())
