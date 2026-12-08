@@ -417,7 +417,7 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing=np.deg2rad(4.0), 
         n_it = niter_first if lev == 0 else niter if lev == levels - 1 or niter_between is None else niter_between
         if fit is None:
             L = 1.1 * (estimate_L_power_streamed(op, niter=6, seed=0, verbose=0) if fe == 1 else
-                       estimate_L_power(op, niter=6, seed=0, verbose=0))
+                       estimate_L_power(op, niter=6, seed=0, verbose=0, start="ones"))
             solver = FISTAHuber(op, prox_kind="nonneg", L=L, huber_delta=huber_delta)
             # the coefficients (K floats) and the bulk data are small: both stay on the GPU
             x = clarray.zeros(queue, op.coeff_shape, np.float32)
