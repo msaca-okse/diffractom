@@ -22,6 +22,8 @@ def test_staged_copies_round_trip(monkeypatch):
     assert np.array_equal(transfer.to_host(view), h[2:])
     transfer.set_device(view, -h[2:])
     assert np.array_equal(d.get()[2:], -h[2:]) and np.array_equal(d.get()[:2], h[:2])
+    transfer.set_device(d, h)                                # (the checks below expect h again)
+    assert np.array_equal(d.get(), h)
     small = clarray.to_device(queue, h[0, 0])                # below MIN_BYTES: the plain copy
     assert np.array_equal(transfer.to_host(small), h[0, 0])
     st = transfer._staging(queue)                            # staging busy (another thread): the plain copy
