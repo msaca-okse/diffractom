@@ -230,8 +230,8 @@ class WindowedReference:
 _MIX_SRC = r"""
 #pragma OPENCL EXTENSION cl_khr_fp64 : enable
 // window data d (nb, P) from family-channel data u (nb, F): d[b, p] = sum_{ch in window p} share[ch] u[b, ch]
-__kernel void mix(__global const float *u, __global float *d, __global const int *wstart, __global const int *wch,
-                  __global const float *share, const int F, const int P, const long n, const int accumulate)
+__kernel void window_mix(__global const float *u, __global float *d, __global const int *wstart, __global const int *wch,
+                         __global const float *share, const int F, const int P, const long n, const int accumulate)
 {
     const long i = get_global_id(0);
     if (i >= n) return;
@@ -318,7 +318,7 @@ class WindowedOperator:
             raise ValueError(f"work: {work.size} elements, {self.family_size} needed")
         self.work = work if work is not None else clarray.empty(self.q, (self.family_size,), np.float32)
         prg = cl.Program(self.op.ctx, _MIX_SRC).build()
-        self.k_mix, self.k_unmix, self.k_dot = prg.mix, prg.unmix, prg.channel_dot
+        self.k_mix, self.k_unmix, self.k_dot = prg.window_mix, prg.unmix, prg.channel_dot
         order = np.argsort(self.channel_window, kind="stable")
         wstart = np.searchsorted(self.channel_window[order], np.arange(self.P + 1)).astype(np.int32)
         dev = lambda a, t: clarray.to_device(self.q, np.ascontiguousarray(a, dtype=t))
