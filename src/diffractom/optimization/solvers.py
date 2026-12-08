@@ -116,12 +116,12 @@ class _Solver:
 class FISTA(_Solver):
     """FISTA (accelerated proximal gradient) for any loss with L1 and / or TV.
 
-    L : "auto" (1.1 x ||A||^2 x max(w), power iteration), "bound" (max(A^T A 1) x max(w), a guaranteed upper bound for
-        the non-negative native projector from one forward and one adjoint pass, see operators.power.lipschitz_bound)
-        or the Lipschitz constant of the gradient (LeastSquares, Huber; or give the step tau = 1 / L as an option);
-        the Poisson loss uses a diagonal majorizer instead (no L).
-    power_iterations : the power iterations of L = "auto" (default 6; each costs a forward and an adjoint pass, about
-        a FISTA iteration).
+    L : "auto" (1.1 x ||A||^2 x max(w), power iteration from a random start), "bound" (an upper bound of ||A||^2 x
+        max(w), guaranteed for the non-negative native projector: power steps from the all-ones vector,
+        operators.power.lipschitz_bound) or the Lipschitz constant of the gradient (LeastSquares, Huber; or give the
+        step tau = 1 / L as an option); the Poisson loss uses a diagonal majorizer instead (no L).
+    power_iterations : the power iterations of L = "auto" (default 6) or "bound" (default 2); each costs a forward
+        and an adjoint pass, about a FISTA iteration.
     options : passed to the engine: FISTAHuber (tv_niter, fused, stream_threads, fuse_next_forward) or FISTAPoisson
         (floor_counts, refresh, refresh_on_failure, max_backtracks, start, n_start, tv_niter). tv_niter: inner
         iterations of the TV prox (warm-started; default 50 for Huber, 20 for Poisson).
@@ -130,12 +130,12 @@ class FISTA(_Solver):
     """
     algorithm = "FISTA"
 
-    def __init__(self, operator, loss, regularizer=None, *, support="fov", L="auto", power_iterations=6, **options):
+    def __init__(self, operator, loss, regularizer=None, *, support="fov", L="auto", power_iterations=None, **options):
         super().__init__(operator, loss, regularizer, support=support)
         _check_loss(loss, "FISTA")
         if isinstance(L, str) and L not in ("auto", "bound"):
             raise ValueError(f"L must be 'auto', 'bound' or a number, not {L!r}")
-        self.power_iterations = int(power_iterations)
+        self.power_iterations = power_iterations
         l1, tv, _ = _weights(self.regularizers, "FISTA")
         self._tv = tv
         if isinstance(loss, Poisson):
@@ -160,15 +160,16 @@ class FISTA(_Solver):
     def _lipschitz(self, kind="auto"):
         from ..utils.arrays import supports_streaming
         margin = 1.1
+        n = self.power_iterations
         if kind == "bound":
             from ..operators.power import lipschitz_bound
-            norm2, margin = lipschitz_bound(self.op), 1.0
+            norm2, margin = lipschitz_bound(self.op, iterations=2 if n is None else int(n)), 1.0
         elif supports_streaming(self.op):
             from .streaming import estimate_L_power_streamed
-            norm2 = estimate_L_power_streamed(self.op, niter=self.power_iterations, seed=0, verbose=0)
+            norm2 = estimate_L_power_streamed(self.op, niter=6 if n is None else int(n), seed=0, verbose=0)
         else:
             from ..operators.power import estimate_L_power
-            norm2 = estimate_L_power(self.op, niter=self.power_iterations, seed=0)
+            norm2 = estimate_L_power(self.op, niter=6 if n is None else int(n), seed=0)
         w = self.loss.weights
         wmax = 1.0 if w is None else float(np.max(w.get() if hasattr(w, "get") else w))
         return margin * norm2 * max(wmax, 0.0)
