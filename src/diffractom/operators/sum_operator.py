@@ -36,15 +36,20 @@ class SumOperator:
             if o.queue.context.int_ptr != self.ctx.int_ptr:
                 raise ValueError("the operators must share one OpenCL context")
         self.Nx, self.Ny = int(self.ops[0].Nx), int(self.ops[0].Ny)
-        if any((int(o.Nx), int(o.Ny)) != (self.Nx, self.Ny) for o in self.ops):
-            raise ValueError("the operators' images differ in size (Nx, Ny)")
+        local = all(getattr(o, "coefficient_layout", "dense") == "local" for o in self.ops)
+        if not local and any((int(o.Nx), int(o.Ny)) != (self.Nx, self.Ny) for o in self.ops):
+            raise ValueError("the operators' images differ in size (Nx, Ny): allowed only for local-basis operators "
+                             "(flat coefficients; Nx, Ny are then the first operator's)")
         self.shapes = [tuple(o.coeff_shape) for o in self.ops]
         self.n = [int(np.prod(s)) for s in self.shapes]
         self.off = np.r_[0, np.cumsum(self.n)].astype(np.int64)
         self.n_coef = int(self.off[-1])
         self.xs = [clarray.empty(self.queue, s, np.float32) for s in self.shapes]
         self.gs = [clarray.empty(self.queue, s, np.float32) for s in self.shapes]
-        self.acc = clarray.empty(self.queue, self.data_shape, np.float32)
+        # operators that add into data (direct_cl(..., accumulate=True)) need no data-sized scratch array
+        import inspect
+        self._accumulate = all("accumulate" in inspect.signature(o.direct_cl).parameters for o in self.ops)
+        self._acc = None
         No, My = self.data_shape[:2]
         self.N_Omega, self.My, self.N_seg = No, My, int(np.prod(self.data_shape[2:]))
         self._row = np.int64(My * self.N_seg)
@@ -148,11 +153,27 @@ class SumOperator:
         """data = sum_i A_i x_i (subset m: only the rows of the subset's angles are written)."""
         xs = self.split(x)
         self.ops[0].direct_cl(xs[0], data, subset=subset)
-        rows = self._rows_all if subset is None else self._rows_sub[subset]
+        if self._accumulate:
+            for i in range(1, len(self.ops)):
+                self.ops[i].direct_cl(xs[i], data, subset=subset, accumulate=True)
+            return data
+        compact = subset is not None and int(data.shape[0]) < int(self.N_Omega)
+        acc = self.acc if not compact else clarray.empty(self.queue, tuple(data.shape), np.float32)
+        rows = self._rows_all if subset is None or compact else self._rows_sub[subset]
         for i in range(1, len(self.ops)):
-            self.ops[i].direct_cl(xs[i], self.acc, subset=subset)
-            self._k_add(data, self.acc, rows, self._row, range=slice(int(rows.size) * int(self._row)))
+            self.ops[i].direct_cl(xs[i], acc, subset=subset)
+            self._k_add(data, acc, rows, self._row, range=slice(int(data.shape[0] if compact else rows.size) * int(self._row)))
         return data
+
+    @property
+    def acc(self):
+        """Data-sized scratch for operators that cannot add into data (allocated on first use)."""
+        if self._acc is None:
+            self._acc = clarray.empty(self.queue, self.data_shape, np.float32)
+        return self._acc
+
+    def subset_data_shape(self, subset):
+        return self.ops[0].subset_data_shape(subset)
 
     def adjoint_cl(self, data, x, subset=None):
         """x = [A_0^T data, A_1^T data, ...]."""
@@ -175,12 +196,12 @@ class SumOperator:
         return x.get()
 
     def device_bytes(self):
-        own = sum(a.nbytes for a in self.xs + self.gs) + self.acc.nbytes
+        own = sum(a.nbytes for a in self.xs + self.gs) + (self._acc.nbytes if self._acc is not None else 0)
         return own + sum(int(o.device_bytes()) for o in self.ops if hasattr(o, "device_bytes"))
 
     def free_memory(self):
         """Release the SumOperator's buffers (not the operators')."""
-        for a in self.xs + self.gs + [self.acc, self._rows_all]:
+        for a in self.xs + self.gs + [self._rows_all] + ([self._acc] if self._acc is not None else []):
             if a.base_data is not None:
                 a.base_data.release()
-        self.xs, self.gs = [], []
+        self.xs, self.gs, self._acc = [], [], None

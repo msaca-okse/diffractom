@@ -10,7 +10,7 @@ from .constants import SPMM_TY
 # The sparse PF products of pf_kernels.cl restricted to a subset of the rotation angles: work-group dimension 2 runs
 # over the subset; the sinogram is compact (subset angle s at row s), the data rows are those of the full operator
 # (angle omegas[s]), and so are the CSR rows unless compact (a CSR of the subset's rows only, generated or transposed
-# for it: row s). The arithmetic is that of spmm_pf_forward_c / spmm_pf_adjoint_c.
+# for it: row s). cdata: the data array is compact too (subset angle s at data row s, see subset_data_shape). The arithmetic is that of spmm_pf_forward_c / spmm_pf_adjoint_c.
 SUBSET_KERNELS = r"""
 #ifndef SPMM_TY
 #define SPMM_TY 24
@@ -18,7 +18,7 @@ SUBSET_KERNELS = r"""
 __kernel void spmm_pf_forward_sub(
     __global const float *sino, __global const int *row_ptr, __global const ushort *col_k, __global const float *val,
     __global float *data, __global const int *omegas, const int My, const int CP, const int Kstride, const int Kb,
-    const int KC, __local float *lsino, const int compact)
+    const int KC, __local float *lsino, const int compact, const int cdata)
 {
     const int lid = get_local_id(0), ls = get_local_size(0);
     const int j = get_group_id(0) * ls + lid;
@@ -26,7 +26,7 @@ __kernel void spmm_pf_forward_sub(
     const int rs = get_group_id(2);
     const int r = omegas[rs];
     const int ny = min(SPMM_TY, My - y0);
-    const size_t sline0 = (size_t)rs * My + y0, dline0 = (size_t)r * My + y0;
+    const size_t sline0 = (size_t)rs * My + y0, dline0 = (size_t)(cdata ? rs : r) * My + y0;
     const int rr = compact ? rs : r;
     int i = 0, e = 0;
     if (j < CP) { i = row_ptr[rr * CP + j]; e = row_ptr[rr * CP + j + 1]; }
@@ -62,7 +62,7 @@ __kernel void spmm_pf_forward_sub(
 __kernel void spmm_pf_adjoint_sub(
     __global const float *data, __global const int *row_ptr, __global const ushort *col_j, __global const float *val,
     __global float *sino, __global const int *omegas, const int My, const int Kb, const int CP, const int Kstride,
-    const float alpha, const int JC, __local float *ldata, const int compact)
+    const float alpha, const int JC, __local float *ldata, const int compact, const int cdata)
 {
     const int lid = get_local_id(0), ls = get_local_size(0);
     const int k = get_group_id(0) * ls + lid;
@@ -70,7 +70,7 @@ __kernel void spmm_pf_adjoint_sub(
     const int rs = get_group_id(2);
     const int r = omegas[rs];
     const int ny = min(SPMM_TY, My - y0);
-    const size_t sline0 = (size_t)rs * My + y0, dline0 = (size_t)r * My + y0;
+    const size_t sline0 = (size_t)rs * My + y0, dline0 = (size_t)(cdata ? rs : r) * My + y0;
     const int rr = compact ? rs : r;
     int i = 0, e = 0;
     if (k < Kb) { i = row_ptr[rr * Kb + k]; e = row_ptr[rr * Kb + k + 1]; }
@@ -213,9 +213,31 @@ class SubsetMixin:
             raise ValueError("no omega subsets defined: call set_omega_subsets first")
         return int(subset)
 
-    def zero_subset_rows(self, data, subset):
-        """data rows of the angles of subset m <- 0."""
+    def subset_data_shape(self, subset):
+        """Shape of a compact data array of subset m: (len(subset m), My, N_eta, N_rings), the data rows of the subset's
+        angles only (row s = angle omega_subsets[m][s]). direct_cl / adjoint_cl with subset=m accept such an array in
+        place of a full one, so a solver's per-subset temporaries need 1/M of the memory."""
         m = self._subset(subset)
+        return (len(self.omega_subsets[m]),) + tuple(self.data_shape)[1:]
+
+    def _subset_data(self, data, subset):
+        """(data viewed with the full or the compact shape, 1 if compact) for the subset forms of the operator: compact
+        if data has the rows of subset m only (subset_data_shape); a subset of all angles has the full rows anyway."""
+        from ...utils.arrays import check_device
+        full = tuple(self.data_shape)
+        if subset is None:
+            return check_device(data, full, "data"), 0
+        cshape = self.subset_data_shape(subset)
+        if cshape[0] < full[0] and isinstance(data, clarray.Array) and data.shape and int(data.shape[0]) == cshape[0]:
+            return check_device(data, cshape, "data"), 1
+        return check_device(data, full, "data"), 0
+
+    def zero_subset_rows(self, data, subset):
+        """data rows of the angles of subset m <- 0 (all of a compact array of the subset, see subset_data_shape)."""
+        m = self._subset(subset)
+        if int(data.shape[0]) == len(self.omega_subsets[m]) < int(self.N_Omega):
+            data.fill(0.0)
+            return
         row = int(self.My) * int(self.N_eta * self.N_peaks)
         n = len(self.omega_subsets[m]) * row
         g = (min(n, 1 << 24),)

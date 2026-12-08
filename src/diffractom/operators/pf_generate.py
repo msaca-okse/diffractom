@@ -94,7 +94,7 @@ class SparsePFGenerator:
         # eta sub-bin width of the midpoint rule; for weighted (Gauss) rules the candidate search works with
         # whole bins (pf_generate.cl, QUAD_WEIGHTED)
         self.dsub = np.float32((e1 - e0) / (C * (1 if op.quad_weights_cpu is not None else op.N_eta_subdivisions)))
-        self.full = np.int32(abs((e1 - e0) - 2 * np.pi) < 1e-6)
+        self.full = np.int32(abs(abs(e1 - e0) - 2 * np.pi) < 1e-6)     # eta may run either way (negated eta_angles)
         self.n_rows_max = R * int(k_batch_max)
         self.cnt = clarray.empty(q, (self.n_rows_max + 1,), np.int32)
         self.cand_ptr = clarray.empty(q, (self.n_rows_max + 1,), np.int32)

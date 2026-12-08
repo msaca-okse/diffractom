@@ -8,6 +8,7 @@ from .local_support import LocalSupport
 from .quadrature import QuadratureRule
 from .matrix_tomographic_operator import MatrixTomographicOperator
 from .sum_operator import SumOperator
+from .ray_factors import RayFactorOperator
 from .bragg_edge_tomographic_operator import (
     BraggEdgeTomographicOperator,
     bragg_edge_matrix,
@@ -26,6 +27,7 @@ __all__ = [
     "QuadratureRule",
     "MatrixTomographicOperator",
     "SumOperator",
+    "RayFactorOperator",
     "BraggEdgeTomographicOperator",
     "bragg_edge_matrix",
     "build_bragg_matrix_gpu",

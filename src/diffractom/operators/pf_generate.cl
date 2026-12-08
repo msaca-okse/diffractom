@@ -211,9 +211,10 @@ __kernel void pf_gen_candidates(
                             MARK(mm);
                         }
 #else
-                        // eta sub-bin m has its centre at eta0 + (m + 0.5) * dsub
-                        int m_lo = (int)ceil((cc - w - eta0) / dsub - 0.5f);
-                        int m_hi = (int)floor((cc + w - eta0) / dsub - 0.5f);
+                        // eta sub-bin m has its centre at eta0 + (m + 0.5) * dsub (dsub < 0 when eta runs the other way)
+                        float u1 = (cc - w - eta0) / dsub - 0.5f, u2 = (cc + w - eta0) / dsub - 0.5f;
+                        int m_lo = (int)ceil(fmin(u1, u2));
+                        int m_hi = (int)floor(fmax(u1, u2));
                         if (m_hi - m_lo >= Msub) { m_lo = 0; m_hi = Msub - 1; }
                         for (int m = m_lo; m <= m_hi; ++m) {
                             int mm = m;
