@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### SPDHG: the full objective only when asked
+- `SPDHG` (and `SPDHGPoisson`) no longer computes the objective of the full data after every epoch by default: it
+  needs a forward pass of its own (about 15 % of an epoch). Default `diagnostics_interval=None`: every epoch when
+  `verbose`, otherwise only at the end (`iter_stats[i]["f"]` is None before the last epoch; `final_f` as before).
+  Same iterates (bitwise). 14-15 % faster (V100: K 10000, 400 x 400, 4 epochs 65.2 -> 55.4 s; K 2000, 120 x 120,
+  10 epochs 1.02 -> 0.88 s). `diagnostics_interval=1` gives the earlier behavior.
+
 ### Faster adjoint of the local operator
 - The adjoint PF product of `LocalSinglePhaseForwardOperator` shares each orientation patch's row among several
   work-items when a tile holds at most 16 patches (orientation batches up to 16): 2.6-7x faster adjoint at small
