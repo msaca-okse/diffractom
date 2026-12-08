@@ -290,6 +290,9 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
             self._jc = int(min(CP, max(32, budget // (4 * TY))))
         else:
             self._jc = int(min(CP, self._pf_chunk))
+        # the cooperative adjoint: its reduction buffer (LS_PA x TY floats) beside the staged data lines
+        self._jc_coop = int(min(CP, max(32, (min(32 * 1024, self.queue.device.local_mem_size - 2048) - 4 * TY * LS_PA) // (4 * TY)))
+                            if self._pf_chunk is None else min(CP, self._pf_chunk))
 
         bounds = np.searchsorted(P["pk"], [b["k_start"] for b in self.batches] + [self.K])
         self.local_batches = []
@@ -398,7 +401,8 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
             self._k_pfa_coop(self.queue, (LS_PA * Rs * self._n_tiles,), (LS_PA,), data.data, *self._pf_args(lb),
                              sb["row_ptr_a"].data, sb["col_j"].data, sb["val_a"].data, self._strips.data, np.int32(R),
                              np.int32(self.My), np.int32(self.N_seg), np.int32(Kb), np.int32(self._n_tiles), self._alpha,
-                             cl.LocalMemory(4 * TY * LS_PA), om.data, np.int32(compact), np.int32(int(data.shape[0]) < R))
+                             cl.LocalMemory(4 * TY * LS_PA), om.data, np.int32(compact), np.int32(int(data.shape[0]) < R),
+                             np.int32(self._jc_coop), cl.LocalMemory(4 * TY * self._jc_coop))
             return
         self._k_pfa(self.queue, (LS_PA * Rs * self._n_tiles,), (LS_PA,), data.data, *self._pf_args(lb),
                     sb["row_ptr_a"].data, sb["col_j"].data, sb["val_a"].data, self._strips.data, np.int32(R),

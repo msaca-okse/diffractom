@@ -6,11 +6,15 @@ import pytest
 from test_subsets import _context, _local_operator
 
 
+@pytest.mark.parametrize("chunk", [None, 7])
 @pytest.mark.parametrize("mode", ["sparse", "generated"])
-def test_coop_equals_chunked(mode):
+def test_coop_equals_chunked(mode, chunk):
+    """chunk 7: the data lines staged in 16 chunks of 7 segments (each lane resumes its row across chunks)."""
     import pyopencl.array as clarray
     ctx, queue = _context()
     op = _local_operator(ctx, queue, mode)
+    if chunk:
+        op._jc = op._jc_coop = chunk
     y = clarray.to_device(queue, np.random.default_rng(2).random(op.data_shape).astype(np.float32))
     out = {}
     for m in ("chunked", "coop"):

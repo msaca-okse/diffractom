@@ -322,8 +322,11 @@ __kernel void local_pf_adjoint(
 // tile one work-item, so with small orientation batches (few patches per tile) most of the 256-wide group idles while
 // each active item walks a row of thousands of entries, in JC chunks with a round trip of its strip per chunk. Here G
 // work-items (a power of two, G * NP = ls with NP >= the patches of the tile, capped at ls) share a row: lane l takes
-// entries row_start + l, + G, ... (coalesced), reads the data line directly (cached), and the G partial sums are added
-// in local memory. One pass over the segments, one write of the strip. Same sums up to the order of the additions.
+// entries row_start + l, + G, ... (coalesced), and the G partial sums are added in local memory; one write of the strip.
+// The tile's data lines are staged in local memory in chunks of JC segments (as local_pf_adjoint does; 2026-12-08:
+// reading them from global memory lost locality with many patches per tile, A40 3-8x slower than the chunked kernel
+// from 32 patches on); each lane keeps its own position in its row across the chunks (the rows are sorted by segment).
+// Same sums up to the order of the additions.
 __kernel void local_pf_adjoint_coop(
     __global const float *data,
     __global const int *tile_ptr,
@@ -339,7 +342,8 @@ __kernel void local_pf_adjoint_coop(
     const int R, const int My, const int CP, const int Kb, const int n_tiles, const float alpha,
     __local float *red,                  // ls * TY
     __global const int *omegas, const int compact,
-    const int cdata
+    const int cdata, const int JC,
+    __local float *ld                    // TY * JC
 ){
     const int lid = get_local_id(0), ls = get_local_size(0);
     const int rs = get_group_id(0) / n_tiles, tile = get_group_id(0) - rs * n_tiles;
@@ -361,19 +365,27 @@ __kernel void local_pf_adjoint_coop(
         float acc[TY];
         #pragma unroll
         for (int t = 0; t < TY; ++t) acc[t] = 0.0f;
-        int tlo = 0, thi = 0, p = -1;
+        int tlo = 0, thi = 0, p = -1, e = 0, e1 = 0;
         if (i < i1) {
             p = tile_patch[i];
             const int o = off[(size_t)p * R + r], Wp = W[p];
             tlo = max(0, o - y0); thi = min(ny, o + Wp - y0);
             const int row = rr * Kb + pk[p];
-            const int e1 = row_ptr[row + 1];
-            for (int e = row_ptr[row] + lane; e < e1; e += G) {
-                const int seg = (int)col_j[e];
+            e = row_ptr[row] + lane; e1 = row_ptr[row + 1];
+        }
+        for (int j0 = 0; j0 < CP; j0 += JC) {
+            const int jn = min(JC, CP - j0);
+            barrier(CLK_LOCAL_MEM_FENCE);
+            for (int t = 0; t < ny; ++t)
+                for (int jj = lid; jj < jn; jj += ls) ld[t * JC + jj] = dl[(size_t)t * CP + j0 + jj];
+            barrier(CLK_LOCAL_MEM_FENCE);
+            for (; e < e1; e += G) {
+                const int seg = (int)col_j[e] - j0;
+                if (seg >= jn) break;
                 const float v = val[e];
                 #pragma unroll
                 for (int t = 0; t < TY; ++t)
-                    if (t >= tlo && t < thi) acc[t] += v * dl[(size_t)t * CP + seg];
+                    if (t >= tlo && t < thi) acc[t] += v * ld[t * JC + seg];
             }
         }
         #pragma unroll
