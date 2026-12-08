@@ -46,7 +46,8 @@ from .single_phase_forward_operator import SinglePhaseForwardOperator
 
 TY = 8          # detector lines per tile of the PF products (local_kernels.cl)
 LS_PF = 256     # work-group size of the forward PF product (a work-item per segment)
-COOP_MAX_PATCHES = 64   # "auto": the cooperative adjoint for tiles of at most this many patches (>= 4 work-items per patch)
+COOP_MAX_PATCHES = 16   # "auto": the cooperative adjoint for tiles of at most this many patches (>= 16 work-items per patch;
+                        # A40: coop 2.6x faster at 12 patches but slower from 32 on: 21.7 vs 19.1 s at 32, 33.3 vs 10.6 at 60)
 LS_PA = 256     # work-group size of the adjoint PF product (a work-item per patch; V100: 8.8 ms vs 20.5 with 64)
 LS_RADON = 32   # strip projection: work-items per angle (bins of one patch)
 RADON_AB = 4    # strip projection: angles per work-group, in parallel

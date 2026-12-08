@@ -4,8 +4,8 @@
 
 ### Faster adjoint of the local operator
 - The adjoint PF product of `LocalSinglePhaseForwardOperator` shares each orientation patch's row among several
-  work-items when a tile holds at most 64 patches (orientation batches up to 64): 3-7x faster adjoint at small
-  batches (NWA 7034 Oligoclase aggregate, A100: 22.7 s -> 3.2 s at max_gb 0.4; 12.2 -> 5.9 s at max_gb 2); larger
+  work-items when a tile holds at most 16 patches (orientation batches up to 16): 2.6-7x faster adjoint at small
+  batches (NWA 7034 Oligoclase aggregate at max_gb 0.4: A100 22.7 s -> 3.2 s, A40 36.3 -> 14.0 s); larger
   batches keep the earlier kernel. Same adjoint up to the order of the additions (~3e-7 relative).
   `DIFFRACTOM_PF_ADJOINT=chunked` (earlier kernel) / `coop` force one.
 
