@@ -500,6 +500,8 @@ class SPDHGPoisson:
         if self.resident != "auto":
             return set(self.resident) & set(names)
         nbytes = 4 * int(np.prod(cshape))
+        if nbytes > self.queue.device.max_mem_alloc_size:   # larger than the device's largest buffer: stream all
+            return set()
         free = free_device_bytes(self.queue.device)
         if free is None:
             free = (self.queue.device.global_mem_size - self.op.device_bytes()
