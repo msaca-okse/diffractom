@@ -14,6 +14,8 @@ import warnings
 import numpy as np
 import pyopencl.array as clarray
 
+from .transfer import to_device as _to_device
+
 
 _FLAT_DATA = False
 
@@ -109,7 +111,7 @@ def to_device(queue, a, shape, name):
     pyopencl array (checked)."""
     if isinstance(a, clarray.Array):
         return check_device(a, shape, name)
-    return clarray.to_device(queue, as_host(a, shape, name))
+    return _to_device(queue, as_host(a, shape, name))
 
 
 def supports_streaming(op):
@@ -142,12 +144,12 @@ def prepare_inputs(op, queue, x0, b, weights):
         x0 = as_host(x0, cshape, "x0")
     elif not isinstance(x0, clarray.Array):
         host_x0 = as_host(x0, cshape, "x0")
-        x0 = clarray.to_device(queue, host_x0)
+        x0 = _to_device(queue, host_x0)
     else:
         check_device(x0, cshape, "x0")
     dshape = getattr(op, "data_shape", None) or tuple(b.shape)
     if not isinstance(b, clarray.Array):
-        b = clarray.to_device(queue, as_host(b, dshape, "b"))
+        b = _to_device(queue, as_host(b, dshape, "b"))
         uploaded.append(b)
     else:
         b = check_device(b, dshape, "b")
@@ -159,7 +161,7 @@ def prepare_inputs(op, queue, x0, b, weights):
             if w.size not in (n_seg, n_all):
                 raise ValueError(f"weights must have N_rings, N_seg = {n_seg} elements (one per segment) or the "
                                  f"data shape {tuple(dshape)} (one per data point), not shape {np.shape(weights)}")
-            weights = clarray.to_device(queue, w)
+            weights = _to_device(queue, w)
             uploaded.append(weights)
         elif weights.dtype != np.float32 or weights.size not in (n_seg, n_all) or not weights.flags.c_contiguous:
             raise ValueError(f"weights must be C-contiguous float32 with N_seg = {n_seg} elements (one per "

@@ -60,6 +60,7 @@ from .prox import support_mask_to_gpu
 from .streaming import _Pinned, batch_pass, host_map, streamer_for
 from ..utils.arrays import as_host, check_device, supports_streaming
 from ..utils.device_memory import free_device_bytes
+from ..utils.transfer import set_device, to_device as to_dev, to_host
 
 KERNELS = r"""
 inline float pv2(__global const float *a, const ulong p, const ulong i, const float dflt){
@@ -623,7 +624,7 @@ class SPDHGPoisson:
         host_x = None if x_on_gpu else as_host(x0, cshape, "x0")
         x_dev = check_device(x0, cshape, "x0") if x_on_gpu else None
         self.b = check_device(b, dshape, "b") if isinstance(b, clarray.Array) else \
-            clarray.to_device(q, as_host(b, dshape, "b"))
+            to_dev(q, as_host(b, dshape, "b"))
         dummy = clarray.zeros(q, (1,), np.float32)
         dummy_u8 = clarray.zeros(q, (1,), np.uint8)
         self.w, self.pw = _periodic(q, weights, dshape, "weights", uploaded)
@@ -664,7 +665,7 @@ class SPDHGPoisson:
         A = {}
         if "x" in res:
             if x_dev is None:
-                x_dev = clarray.to_device(q, host_x)
+                x_dev = to_dev(q, host_x)
             A["x"] = _Coeff(dev=x_dev)
         else:
             A["x"] = _Coeff(host=host_x.reshape(-1), pin_up=self.st.pin_up["x"], pin_dn=self.st.pin_dn["x"],
@@ -673,7 +674,7 @@ class SPDHGPoisson:
         if "z" in res:
             zd = clarray.zeros(q, cshape, np.float32)
             if z_given:
-                zd.set(as_host(state["z"], cshape, "state['z']"))
+                set_device(zd, as_host(state["z"], cshape, "state['z']"))
             A["z"] = _Coeff(dev=zd)
         else:
             zh = np.zeros(int(np.prod(cshape)), np.float32) if not z_given else \
@@ -693,7 +694,7 @@ class SPDHGPoisson:
                 if nm in res:
                     qd = clarray.zeros(q, cshape, np.float32)
                     if given:
-                        qd.set(as_host(state[nm], cshape, f"state['{nm}']"))
+                        set_device(qd, as_host(state[nm], cshape, f"state['{nm}']"))
                     A[nm] = _Coeff(dev=qd)
                 else:
                     pu = [_Pinned(self.ctx, q, npix * kmax) for _ in range(2)]
@@ -742,12 +743,12 @@ class SPDHGPoisson:
                 if not inside.all():
                     xf.reshape(op.K, npix)[:, ~inside] = 0.0
         if state is not None:
-            self.y.set(as_host(state["y"], dshape, "state['y']"))
+            set_device(self.y, as_host(state["y"], dshape, "state['y']"))
         if state is not None and not z_given:
             if A["z"].dev is not None:               # z = A^T y of this operator
                 op.adjoint_cl(self.y, A["z"].dev)
             else:
-                A["z"].host[:] = np.asarray(op.adjoint(self.y.get()), np.float32).reshape(-1)
+                A["z"].host[:] = np.asarray(op.adjoint(to_host(self.y)), np.float32).reshape(-1)
         t_setup = time.perf_counter() - t_start
 
         ep0 = int(state["epoch"]) if state is not None else 0
@@ -800,7 +801,7 @@ class SPDHGPoisson:
                 if x_on_gpu or A["x"].dev is None:
                     xc = x_dev if x_on_gpu else host_x
                 else:   # x resident for a NumPy x0: a host copy for the callback
-                    A["x"].dev.get(ary=host_x)
+                    to_host(A["x"].dev, out=host_x)
                     xc = host_x
                 stop = bool(callback(ep, xc, stats))
             if verbose and want_f:
@@ -810,16 +811,16 @@ class SPDHGPoisson:
         q.finish()
         z = A["z"]
         self.state = {"epoch": ep0 + len(self.iter_stats),
-                      "z": z.dev.get() if z.dev is not None else z.host.reshape(cshape), "y": self.y.get()}
+                      "z": to_host(z.dev) if z.dev is not None else z.host.reshape(cshape), "y": to_host(self.y)}
         if self.tv > 0:
             for nm in TV_NAMES:
                 c = A[nm]
-                self.state[nm] = c.dev.get() if c.dev is not None else c.host.reshape(cshape)
+                self.state[nm] = to_host(c.dev) if c.dev is not None else c.host.reshape(cshape)
         self.final_stats = {"epochs": len(self.iter_stats), "final_f": f, "setup_s": t_setup, "rho": self.rho_used,
                             "subsets": self.M, "resident": self.resident_used, "time": time.perf_counter() - t_start,
                             "tv": self.tv, "tv_prob": self.tv_prob, **self.scales}
         if A["x"].dev is not None and not x_on_gpu:
-            A["x"].dev.get(ary=host_x)
+            to_host(A["x"].dev, out=host_x)
             A["x"].dev.base_data.release()
         for c in [A["z"], A["T"]] + [A[nm] for nm in TV_NAMES if nm in A]:
             if c.dev is not None:
@@ -850,9 +851,9 @@ class SPDHGPoisson:
         uploaded = []
         x_on_gpu = isinstance(x0, clarray.Array)
         host_x = None if x_on_gpu else as_host(x0, cshape, "x0")
-        x = check_device(x0, cshape, "x0") if x_on_gpu else clarray.to_device(q, host_x)
+        x = check_device(x0, cshape, "x0") if x_on_gpu else to_dev(q, host_x)
         self.b = check_device(b, dshape, "b") if isinstance(b, clarray.Array) else \
-            clarray.to_device(q, as_host(b, dshape, "b"))
+            to_dev(q, as_host(b, dshape, "b"))
         dummy = clarray.zeros(q, (1,), np.float32)
         dummy_u8 = clarray.zeros(q, (1,), np.uint8)
         self.w, self.pw = _periodic(q, weights, dshape, "weights", uploaded)
@@ -918,15 +919,15 @@ class SPDHGPoisson:
         if state is not None:
             if self.tv > 0 and state.get("z") is None:
                 raise ValueError("continuing a TV run needs the state's z")
-            self.y.set(as_host(state["y"], dshape, "state['y']"))
+            set_device(self.y, as_host(state["y"], dshape, "state['y']"))
             if state.get("z") is not None:
-                z.set(as_host(state["z"], cshape, "state['z']"))
+                set_device(z, as_host(state["z"], cshape, "state['z']"))
             else:                                # z = A^T y of this operator
                 op.adjoint_cl(self.y, z)
             if self.tv > 0:
                 for a, nm in ((qx, "qx"), (qy, "qy")):
                     if state.get(nm) is not None:
-                        a.set(as_host(state[nm], cshape, f"state['{nm}']"))
+                        set_device(a, as_host(state[nm], cshape, f"state['{nm}']"))
                 for lev, (qa, qb) in zip(levels, state.get("tree_q", [])):
                     lev["qx"].set(qa)
                     lev["qy"].set(qb)
@@ -1004,16 +1005,16 @@ class SPDHGPoisson:
             stop = False
             if callback is not None:
                 if not x_on_gpu:
-                    x.get(ary=host_x)
+                    to_host(x, out=host_x)
                 stop = bool(callback(ep, x if x_on_gpu else host_x, stats))
             if verbose and want_f:
                 print(f"[spdhg epoch {ep:4d}] f={f:.8e} {time.perf_counter() - t_start:.1f} s", flush=True)
             if stop:
                 break
         q.finish()
-        self.state = {"epoch": ep0 + len(self.iter_stats), "z": z.get(), "y": self.y.get()}
+        self.state = {"epoch": ep0 + len(self.iter_stats), "z": to_host(z), "y": to_host(self.y)}
         if self.tv > 0:
-            self.state.update(qx=qx.get(), qy=qy.get())
+            self.state.update(qx=to_host(qx), qy=to_host(qy))
             for a in [qx, qy, dqx, dqy] + nbr:
                 a.base_data.release()
             if levels:
@@ -1027,7 +1028,7 @@ class SPDHGPoisson:
                             "subsets": self.M, "resident": self.resident_used, "time": time.perf_counter() - t_start,
                             "tv": self.tv, "tv_prob": self.tv_prob, **self.scales}
         if not x_on_gpu:
-            x.get(ary=host_x)
+            to_host(x, out=host_x)
             x.base_data.release()
         for a in (z, T, dz, self.y, self.sig, self.D):
             a.base_data.release()

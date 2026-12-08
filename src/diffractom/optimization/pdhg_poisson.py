@@ -47,6 +47,7 @@ from .launch import elementwise, reduction
 from .prox import support_mask_to_gpu
 from .streaming import batch_pass, host_map, streamer_for
 from ..utils.arrays import as_host, check_device, supports_streaming
+from ..utils.transfer import set_device, to_device as to_dev, to_host
 
 RHO_AUTO = 3e4
 RHO_LS_AUTO = 1e-4
@@ -312,9 +313,9 @@ class PDHGPoisson:
             x = as_host(x0, cshape, "x0")
         else:
             host_x0 = as_host(x0, cshape, "x0")
-            x = clarray.to_device(q, host_x0)
+            x = to_dev(q, host_x0)
         self.b = check_device(b, dshape, "b") if isinstance(b, clarray.Array) else \
-            clarray.to_device(q, as_host(b, dshape, "b"))
+            to_dev(q, as_host(b, dshape, "b"))
         dummy = clarray.zeros(q, (1,), np.float32)
         dummy_u8 = clarray.zeros(q, (1,), np.uint8)
         self.w, self.pw = _periodic(q, weights, dshape, "weights", uploaded)
@@ -369,12 +370,12 @@ class PDHGPoisson:
             from .tv_metric import MetricTV, TV_SAFETY
             tvb = MetricTV(q, cshape, self.tv)
             if state is not None and "qx" in state:
-                tvb.qx.set(as_host(state["qx"], cshape, "state['qx']"))
-                tvb.qy.set(as_host(state["qy"], cshape, "state['qy']"))
+                set_device(tvb.qx, as_host(state["qx"], cshape, "state['qx']"))
+                set_device(tvb.qy, as_host(state["qy"], cshape, "state['qy']"))
         self.pk.project_support(q, gx, None, x.data, supp, npix, nx)
         if state is not None:
-            xb.set(as_host(state["x_bar"], cshape, "state['x_bar']"))
-            ydual.set(as_host(state["y"], dshape, "state['y']"))
+            set_device(xb, as_host(state["x_bar"], cshape, "state['x_bar']"))
+            set_device(ydual, as_host(state["y"], dshape, "state['y']"))
         else:
             self.pk.copy_buf(q, gx, None, x.data, xb.data, nx)
         op.direct_cl(x, Ax)
@@ -410,9 +411,9 @@ class PDHGPoisson:
             if stop:
                 break
         q.finish()
-        self.state = {"it": it0 + len(self.iter_stats), "x_bar": xb.get(), "y": ydual.get()}
+        self.state = {"it": it0 + len(self.iter_stats), "x_bar": to_host(xb), "y": to_host(ydual)}
         if tvb is not None:
-            self.state.update(qx=tvb.qx.get(), qy=tvb.qy.get())
+            self.state.update(qx=to_host(tvb.qx), qy=to_host(tvb.qy))
             tvb.free()
         self.final_stats = {"niter": len(self.iter_stats), "final_f": f, "setup_s": t_setup, "rho": self.rho_used,
                             "time": time.perf_counter() - t_start}
@@ -420,7 +421,7 @@ class PDHGPoisson:
             a.base_data.release()
         self.b = self.w = self.g = self.bg = self._part = self._part2 = None
         if host_x0 is not None:
-            x.get(ary=host_x0)
+            to_host(x, out=host_x0)
             return host_x0
         return x
 
@@ -472,9 +473,9 @@ class PDHGPoisson:
             self.prg.primal_steps(q, g1, None, ns[s].data, gs[s].data, supp, npix, np.float32(tau0), n1)
         batch_pass(st, [], [(Tf, st.pin_dn["x"], ns)], steps)
         if state is not None:
-            ydual.set(np.ascontiguousarray(state["y"], np.float32).reshape(dshape))
-            Axb.set(np.ascontiguousarray(state["Ax_bar"], np.float32).reshape(dshape))
-            Ax.set(np.ascontiguousarray(state["Ax"], np.float32).reshape(dshape))
+            set_device(ydual, np.ascontiguousarray(state["y"], np.float32).reshape(dshape))
+            set_device(Axb, np.ascontiguousarray(state["Ax_bar"], np.float32).reshape(dshape))
+            set_device(Ax, np.ascontiguousarray(state["Ax"], np.float32).reshape(dshape))
         else:
             st.forward(xf, Ax)
             cl.enqueue_copy(q, Axb.data, Ax.data)  # x_bar_0 = x_0
@@ -509,7 +510,7 @@ class PDHGPoisson:
             if stop:
                 break
         q.finish()
-        self.state = {"it": it0 + len(self.iter_stats), "y": ydual.get(), "Ax_bar": Axb.get(), "Ax": Ax.get(),
+        self.state = {"it": it0 + len(self.iter_stats), "y": to_host(ydual), "Ax_bar": to_host(Axb), "Ax": to_host(Ax),
                       "streamed": True}
         self.final_stats = {"niter": len(self.iter_stats), "final_f": f, "setup_s": t_setup, "rho": self.rho_used,
                             "streamed": True, "time": time.perf_counter() - t_start}

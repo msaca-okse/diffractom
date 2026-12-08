@@ -132,6 +132,7 @@ from .launch import elementwise, pixel_orientation, reduction
 from .fused_update import FusedUpdate, fused_available
 from .streaming import fits_next_forward, streamer_for
 from ..utils.arrays import prepare_inputs
+from ..utils.transfer import to_host
 
 from .prox_tv import (
     TVProxKernels,
@@ -620,7 +621,7 @@ class FISTAHuber:
         # --------------------------------------------
 
         if host_x0 is not None:  # a NumPy start for an operator that cannot stream: the result back in it
-            x.get(ary=host_x0)
+            to_host(x, out=host_x0)
             x.base_data.release()
             x = host_x0
         return x

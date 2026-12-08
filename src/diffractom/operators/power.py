@@ -48,3 +48,38 @@ def estimate_L_power(op, niter: int = 20, seed: int = 0, eps: float = 1e-30, ver
     gc.collect()
     q.finish()
     return float(L_est)
+
+
+def lipschitz_bound(op) -> float:
+    """An upper bound of L = ||A^T A|| for an operator with non-negative entries: max_j (A^T A 1)_j, the largest row
+    sum of A^T A (for a non-negative symmetric matrix its largest eigenvalue is at most its largest row sum). One
+    forward and one adjoint pass (about the cost of one power iteration), no coefficient-sized array on the GPU for
+    batched operators. The native projector is non-negative; the FFT projector has small negative values, so the
+    bound is then approximate."""
+    q = op.queue
+    from ..utils.arrays import supports_streaming
+    if supports_streaming(op):  # batch by batch: ones made on the GPU, the adjoint's maximum per batch
+        npix, kmax = op.Nx * op.Ny, op.K_batch_max
+        ones = clarray.empty(q, (npix * kmax,), np.float32)
+        ones.fill(1.0)
+        g = clarray.empty(q, (npix * kmax,), np.float32)
+        Ax = clarray.zeros(q, op.data_shape, np.float32)
+        for ib in range(len(op.batches)):
+            op._direct_batch(ones, 0, kmax, ib, Ax)
+        maxima = []
+        for ib, b in enumerate(op.batches):
+            op._adjoint_batch(Ax, ib, g, 0, kmax)
+            maxima.append(clarray.max(g[:npix * b["K_batch"]]))
+        m = max(float(v.get()) for v in maxima)
+        for a in (ones, g, Ax):
+            a.base_data.release()
+        return m
+    x = clarray.empty(q, op.coeff_shape, np.float32)
+    x.fill(1.0)
+    Ax = clarray.empty(q, op.data_shape, np.float32)
+    op.direct_cl(x, Ax)
+    op.adjoint_cl(Ax, x)
+    m = float(clarray.max(x).get())
+    for a in (x, Ax):
+        a.base_data.release()
+    return m

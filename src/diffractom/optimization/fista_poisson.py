@@ -58,6 +58,7 @@ from .launch import elementwise, reduction
 from .prox import support_mask_to_gpu
 from .streaming import _Pinned, batch_pass, host_map, streamer_for
 from ..utils.arrays import as_host, check_device, supports_streaming, flat_data_shape, per_point_host
+from ..utils.transfer import set_device, to_device as to_dev, to_host
 
 KERNELS = r"""
 #pragma OPENCL EXTENSION cl_khr_fp64 : enable
@@ -309,7 +310,7 @@ def _periodic(queue, a, dshape, name, uploaded):
                              f"{n_all} elements; got shape {a.shape}, {a.dtype}")
         return a, int(a.size)
     h = per_point_host(a, dshape, name)
-    d = clarray.to_device(queue, h)
+    d = to_dev(queue, h)
     uploaded.append(d)
     return d, int(h.size)
 
@@ -462,11 +463,11 @@ class FISTAPoisson:
             x = as_host(x0, cshape, "x0")
         else:
             host_x0 = as_host(x0, cshape, "x0")
-            x = clarray.to_device(q, host_x0)
+            x = to_dev(q, host_x0)
         if isinstance(b, clarray.Array):
             self.b = check_device(b, dshape, "b")
         else:
-            self.b = clarray.to_device(q, as_host(b, dshape, "b"))
+            self.b = to_dev(q, as_host(b, dshape, "b"))
             uploaded.append(self.b)
         self._dummy = clarray.zeros(q, (1,), np.float32)
         self._dummy_u8 = clarray.zeros(q, (1,), np.uint8)
@@ -522,7 +523,7 @@ class FISTAPoisson:
         it0, t_mom, theta = 0, 1.0, 1.0
         if state is not None:
             it0, t_mom, theta = int(state["it"]), float(state["t"]), float(state["theta"])
-            y = clarray.to_device(q, as_host(state["y"], cshape, "state['y']"))
+            y = to_dev(q, as_host(state["y"], cshape, "state['y']"))
         else:
             y = clarray.empty(q, cshape, np.float32)
             self.k["copy_buf"](q, gx, None, x.data, y.data, nx)
@@ -539,8 +540,8 @@ class FISTAPoisson:
             from .tv_metric import MetricTV
             tvp = MetricTV(q, cshape, self.tv, self.tv_niter)
             if state is not None and "qx" in state:
-                tvp.qx.set(as_host(state["qx"], cshape, "state['qx']"))
-                tvp.qy.set(as_host(state["qy"], cshape, "state['qy']"))
+                set_device(tvp.qx, as_host(state["qx"], cshape, "state['qx']"))
+                set_device(tvp.qy, as_host(state["qy"], cshape, "state['qy']"))
 
         def reg(xa, xs):  # lam sum(x) + tv TV(x) (TV over the free coefficients, D > 0)
             return self.lam * xs + (self.tv * tvp.value(xa, D) if tvp is not None else 0.0)
@@ -633,9 +634,9 @@ class FISTAPoisson:
 
         q.finish()
         done = len(self.iter_stats)
-        self.state = {"it": it0 + done, "t": t_mom, "theta": theta, "y": y.get(), "wls_until": wls_until}
+        self.state = {"it": it0 + done, "t": t_mom, "theta": theta, "y": to_host(y), "wls_until": wls_until}
         if tvp is not None:
-            self.state.update(qx=tvp.qx.get(), qy=tvp.qy.get())
+            self.state.update(qx=to_host(tvp.qx), qy=to_host(tvp.qy))
             tvp.free()
         self.final_stats = {"niter": done, "final_f": f_x, "final_obj": F_x, "backtracks": n_bt_total,
                             "metric_updates_on_failure": n_metric,
@@ -645,7 +646,7 @@ class FISTAPoisson:
         del xn, grad, D, Ax, Axn, Ay, y, uploaded
         self.b = self.w = self.g = self.bg = self._part = None
         if host_x0 is not None:
-            x.get(ary=host_x0)
+            to_host(x, out=host_x0)
             return host_x0
         return x
 

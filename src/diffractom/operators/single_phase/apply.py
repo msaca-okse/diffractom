@@ -6,6 +6,7 @@ import pyopencl.array as clarray
 from pyclblast import gemmStridedBatched
 
 from ...utils.arrays import as_host, check_device
+from ...utils.transfer import to_device, to_host
 from .constants import SPMM_TY
 
 
@@ -105,7 +106,7 @@ class ApplyMixin:
         data = clarray.empty(self.queue, self.data_shape, dtype=np.float32)
         st = streamer_for(self)
         st.forward(x.ravel(), data)
-        out = data.get()
+        out = to_host(data)
         data.base_data.release()
         return out
 
@@ -211,7 +212,7 @@ class ApplyMixin:
             self.adjoint_cl(data, coeffs)
             return coeffs
         from ...optimization.streaming import streamer_for
-        d = clarray.to_device(self.queue, as_host(data, self.data_shape, "data"))
+        d = to_device(self.queue, as_host(data, self.data_shape, "data"))
         out = np.empty(self.coeff_shape, np.float32)
         st = streamer_for(self)
         st.adjoint_to_host(d, out.ravel())
