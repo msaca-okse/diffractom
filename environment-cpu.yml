@@ -1,0 +1,22 @@
+# diffractom without a GPU: PoCL (OpenCL on the CPU), with pyopencl from conda-forge so that it finds PoCL.
+# conda env create -f environment-cpu.yml; conda activate diffractom-cpu; pip install -e ".[examples]"
+# Linux, macOS and Windows. See docs/getting-started/cpu.md.
+name: diffractom-cpu
+
+channels:
+  - conda-forge
+
+dependencies:
+  - python=3.11
+  - numpy=2.3.5
+  - scipy=1.17.1
+  - clblast=1.5.2
+  - pyopencl=2026.1
+  - pocl>=6
+  - psutil
+  - pip
+  - pip:
+      - pyclblast==1.4.0
+      - pyvkfft==2025.1.1
+      - orix==0.14.1
+      - gemmi

@@ -8,6 +8,8 @@
   `python -c "import pyopencl as cl; print(cl.get_platforms())"`.
 - Enough GPU memory for the problem. The forward operators take a `max_gb` argument that limits the size of the
   batches they keep on the GPU.
+- No GPU? diffractom also runs on the CPU through PoCL (OpenCL for CPUs), about 80 times slower: fine for the
+  examples and small scans. See {doc}`cpu`.
 
 ## Installation
 
@@ -85,7 +87,8 @@ misfit = np.linalg.norm(op.direct(fit) - b) / np.linalg.norm(b)
 print(f"relative misfit after 100 epochs: {misfit:.3f}")
 ```
 
-The test suite (`pytest tests`, about 260 tests, a few minutes) needs a GPU as well.
+The test suite (`pytest tests`, about 270 tests) takes a few minutes on a GPU; on a CPU (PoCL) it takes much longer, and
+`pytest tests -m "not slow"` leaves out the slowest tests (the CPU job of the continuous integration runs these).
 
 ## Scripts written for diffractom 0.3
 

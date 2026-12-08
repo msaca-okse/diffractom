@@ -106,6 +106,9 @@ kernel with the differentiable forward model; about 17 minutes on a V100.
   `python -c "import pyopencl as cl; print(cl.get_platforms())"`.
 - Enough GPU memory for the problem. The forward operators take a `max_gb` argument that limits the size of the
   batches they keep on the GPU.
+- No GPU? diffractom also runs on the CPU through PoCL (OpenCL for CPUs), about 80 times slower: fine for the
+  examples and small scans. Use `environment-cpu.yml` instead of `environment.yml` below; see
+  [Running without a GPU](https://msaca-okse.github.io/diffractom/getting-started/cpu.html).
 
 ## Installation
 
