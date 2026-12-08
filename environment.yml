@@ -1,5 +1,9 @@
-# The environment diffractom was tested with (Linux, NVIDIA GPUs through OpenCL).
-# conda env create -f environment.yml; conda activate diffractom; pip install -e ".[examples]"
+# One environment for GPUs and CPUs (Linux). conda env create -f environment.yml; conda activate diffractom;
+# pip install -e ".[examples]"
+# pyopencl from conda-forge finds every OpenCL driver: the system's GPU drivers (NVIDIA, AMD, Intel; through
+# ocl-icd-system) and PoCL, which runs the same kernels on the CPU. diffractom picks a GPU when there is one and warns
+# when it falls back to the CPU; PYOPENCL_CTX chooses a device. macOS and Windows: delete the line ocl-icd-system
+# (Linux only); see docs/getting-started/install.md.
 name: diffractom
 
 channels:
@@ -10,9 +14,13 @@ dependencies:
   - numpy=2.3.5
   - scipy=1.17.1
   - clblast=1.5.2
+  - pyopencl=2026.1.5
+  - pocl=7.2
+  - ocl-icd-system
+  - psutil
   - pip
   - pip:
-      - pyopencl==2026.1.2
       - pyclblast==1.4.0
       - pyvkfft==2025.1.1
       - orix==0.14.1
+      - gemmi
