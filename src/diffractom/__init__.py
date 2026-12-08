@@ -14,6 +14,7 @@ from .operators.quadrature import QuadratureRule
 from .operators.matrix_tomographic_operator import MatrixTomographicOperator
 from .operators.sum_operator import SumOperator
 from .operators.ray_factors import RayFactorOperator
+from .operators.eta_binning import EtaBinnedOperator, eta_binned_cfg
 from .operators.bragg_edge_tomographic_operator import BraggEdgeTomographicOperator, bragg_edge_matrix
 from .optimization.losses import LeastSquares, Huber, Poisson
 from .optimization.regularizers import L1, TV, TreeTV
@@ -56,6 +57,8 @@ __all__ = [
     "MatrixTomographicOperator",
     "SumOperator",
     "RayFactorOperator",
+    "EtaBinnedOperator",
+    "eta_binned_cfg",
     "BraggEdgeTomographicOperator",
     "bragg_edge_matrix",
 ]
