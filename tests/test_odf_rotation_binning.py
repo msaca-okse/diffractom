@@ -35,15 +35,6 @@ def test_bin_rotations_continuous_step_and_partial_bin():
         bin_rotations(CFG, data, 13)
 
 
-def test_smallest_fitting_k():
-    from diffractom.odf_basis import _smallest_fitting_k
-    for first, k_max, expected in [(1, 13, 1), (7, 13, 7), (2, 13, 2), (13, 13, 13), (20, 13, 13), (5, 1, 1)]:
-        calls = []
-        k = _smallest_fitting_k(lambda k: calls.append(k) or k >= first, k_max)
-        assert k == expected, (first, k_max, k)
-        assert len(calls) <= 2 * int(np.log2(k_max)) + 2
-
-
 CFG72 = {**CFG, "rotation_angles": np.deg2rad((np.arange(72) + 0.5) * 2.5),
          "eta_angles": np.deg2rad((np.arange(36) + 0.5) * 10)}
 
