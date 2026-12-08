@@ -40,3 +40,25 @@ def _release_device_memory(request):
             mib = f"? {e}"
         with open(log, "a") as f:
             f.write(f"{request.node.nodeid}\t{mib}\n")
+
+
+_SLOW = os.path.join(os.path.dirname(__file__), "slow_tests.txt")
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "slow: slow on a CPU (tests/slow_tests.txt); the CPU CI job skips them "
+                                       "with -m 'not slow'")
+
+
+def pytest_collection_modifyitems(config, items):
+    """Mark the tests listed in slow_tests.txt (node ids relative to tests/, a file or a test
+    without its parameters; # comments) as slow."""
+    try:
+        with open(_SLOW) as f:
+            prefixes = tuple(l.split("#")[0].strip() for l in f if l.split("#")[0].strip())
+    except OSError:
+        return
+    for item in items:
+        nodeid = item.nodeid.removeprefix("tests/")
+        if any(nodeid == p or nodeid.startswith((p + "::", p + "[")) for p in prefixes):
+            item.add_marker(pytest.mark.slow)

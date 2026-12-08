@@ -5,8 +5,9 @@ OpenCL itself only reports the total (CL_DEVICE_GLOBAL_MEM_SIZE). On a shared GP
 may be in use by other processes, so budgets computed from the total can be far too large. For
 NVIDIA devices the free memory comes from NVML (libnvidia-ml, part of the driver), matched to the
 OpenCL device by its PCI bus (cl_nv_device_attribute_query); for AMD from
-CL_DEVICE_GLOBAL_FREE_MEMORY_AMD. Anything else, or any failure: None (callers then fall back to
-the total).
+CL_DEVICE_GLOBAL_FREE_MEMORY_AMD. A CPU device (e.g. PoCL) allocates its buffers in host memory, so
+its free memory is the host's available memory (psutil, else /proc/meminfo). Anything else, or any
+failure: None (callers then fall back to the total).
 """
 from __future__ import annotations
 
@@ -68,12 +69,32 @@ def _nvidia_free(device):
     return int(mem.free)
 
 
+def _host_available():
+    """Available host memory in bytes (what can be allocated without swapping), or None."""
+    try:
+        import psutil
+        return int(psutil.virtual_memory().available)
+    except Exception:
+        pass
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except Exception:
+        pass
+    return None
+
+
 def free_device_bytes(device):
     """Free memory of a pyopencl device in bytes, or None when the driver does not tell."""
     try:
         vendor = device.vendor.lower()
+        is_cpu = bool(device.type & 2)  # CL_DEVICE_TYPE_CPU
     except Exception:
         return None
+    if is_cpu:
+        return _host_available()
     if "nvidia" in vendor:
         return _nvidia_free(device)
     if "advanced micro devices" in vendor or "amd" in vendor:

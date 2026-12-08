@@ -1,0 +1,44 @@
+# Runs the tests on the CPU through PoCL (OpenCL for CPUs): no GPU on GitHub's runners. The tests listed in
+# tests/slow_tests.txt (the slowest on a CPU) are left out to keep the job short; the full suite still has to pass
+# on a GPU before a merge.
+name: tests-cpu
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-cpu-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pocl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-file: environment.yml
+          cache-environment: true
+          create-args: pytest
+      - name: Install diffractom
+        run: pip install -e ".[examples]"
+      - name: OpenCL devices
+        run: python -c "import pyopencl as cl; print([(d.name, d.max_compute_units) for p in cl.get_platforms() for d in p.get_devices()])"
+      - name: Cache PoCL's compiled kernels
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pocl
+          key: pocl-${{ runner.os }}-${{ hashFiles('src/**/*.cl', 'src/**/*.py') }}
+          restore-keys: pocl-${{ runner.os }}-
+      - name: Tests
+        env:
+          POCL_CACHE_DIR: /home/runner/.cache/pocl
+          PYOPENCL_CTX: "0"
+          MPLBACKEND: Agg
+        run: pytest tests -m "not slow" -q --durations=15

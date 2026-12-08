@@ -106,6 +106,9 @@ kernel with the differentiable forward model; about 17 minutes on a V100.
   `python -c "import pyopencl as cl; print(cl.get_platforms())"`.
 - Enough GPU memory for the problem. The forward operators take a `max_gb` argument that limits the size of the
   batches they keep on the GPU.
+- No GPU? The same environment also runs diffractom on the CPU (through PoCL), about 80 times slower: fine for
+  the examples and small scans, with a warning so that it is not missed; see
+  [Running without a GPU](https://msaca-okse.github.io/diffractom/getting-started/cpu.html).
 
 ## Installation
 
@@ -117,8 +120,9 @@ cd diffractom
 ```
 
 Create and activate the conda environment. It installs numpy, scipy, pyopencl,
-pyvkfft, CLBlast, pyclblast and orix, at the versions diffractom was tested
-with:
+PoCL (OpenCL on the CPU), pyvkfft, CLBlast, pyclblast, orix and gemmi, at the
+versions diffractom was tested with (Linux; on macOS and Windows delete the
+line `ocl-icd-system` first):
 
 ```bash
 conda env create -f environment.yml
@@ -136,15 +140,16 @@ Without the extras (`pip install -e .`) only the core dependencies are
 installed; `.[fft]` adds pyvkfft for the Fourier-slice projector if it is not
 in the environment already.
 
-Conda and pip are mixed on purpose: CLBlast comes from conda-forge, while
-pyopencl and pyclblast are installed with pip. If pyopencl finds no
-platform, or CLBlast fails to load, check the system's OpenCL drivers first.
-When several OpenCL devices are available, set `PYOPENCL_CTX` (for example
-`PYOPENCL_CTX=0:1`) to choose one.
+pyopencl comes from conda-forge and finds both the system's GPU drivers and
+PoCL; pyclblast is built by pip against the environment's CLBlast (it needs a
+C++ compiler). diffractom uses a GPU when there is one, and warns when it
+falls back to the CPU. To choose a device yourself, set `PYOPENCL_CTX` (for
+example `PYOPENCL_CTX=0:1`); if pyopencl finds no GPU, check the system's
+OpenCL drivers first.
 
-Tested with Python 3.11, numpy 2.3.5, scipy 1.17.1, pyopencl 2026.1.2,
-pyclblast 1.4.0 with CLBlast 1.5.2, pyvkfft 2025.1.1 and orix 0.14.1, on
-Linux with NVIDIA GPUs (V100, A40, L40S, A100).
+Tested with Python 3.11, numpy 2.3.5, scipy 1.17.1, pyopencl 2026.1.5, PoCL
+7.2, pyclblast 1.4.0 with CLBlast 1.5.2, pyvkfft 2025.1.1 and orix 0.14.1, on
+Linux with NVIDIA GPUs (V100, A40, L40S, A100) and on CPUs (PoCL).
 
 ## Basic usage
 
