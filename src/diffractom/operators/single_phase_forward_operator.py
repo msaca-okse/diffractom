@@ -169,7 +169,7 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         ctx, queue : optional
             OpenCL context/queue. None: the process's default context and queue (utils/context.py), shared by
             all operators built without them.
-        pf_mode : {"auto", "sparse", "generated", "dense"}
+        pf_mode : {"auto", "sparse", "generated", "dense", "spots"}
             How the pole-figure (PF) matrix is applied.
 
             * ``"sparse"``: the PF matrix is evaluated once here, stored in a
@@ -183,6 +183,14 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
               If all orientations fit in one batch (``max_gb``), it is evaluated
               once and reused; otherwise it is re-evaluated batch by batch in
               every call.
+            * ``"spots"`` (experimental): only a list of spots is stored (a signed pole and the rotation bins
+              where it is within the kernel's cut of the diffraction cone, ~16 bytes per spot and up to 8 bins);
+              the entries are computed in the PF products (pf_spots.py). The azimuthal profile of a spot is
+              integrated over the eta bins in closed form (the exact kernel's Gaussian approximation), the rotation
+              bins with the quadrature nodes: the same model as the other modes up to the eta quadrature (README
+              example: 0.05 % of the PF matrix, relative to a converged quadrature). Memory independent of the bin
+              sizes and kernel widths; for wide kernels and fine bins, where the sparse matrix does not fit. Needs
+              increasing rotation angles; no window_parallax, no PF gradients (diffractom.differentiable).
             * ``"auto"`` (default): sparse, unless the fill fraction of the first
               batch exceeds ``sparse_max_fill``, or exceeds ``sparse_max_fill_partial``
               and both CSR copies would not fit in ``sparse_max_gb`` (then dense). A
@@ -416,12 +424,13 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         self.ring_factors = None     # (K, N_peaks) per-orientation ring factors (set_ring_factors), None = off
         self._kfac_gpu = None
         # --- PF matrix mode ---
-        if pf_mode not in ("dense", "sparse", "generated", "auto"):
-            raise ValueError(f"pf_mode must be 'dense', 'sparse', 'generated' or 'auto', not {pf_mode!r}")
+        if pf_mode not in ("dense", "sparse", "generated", "auto", "spots"):
+            raise ValueError(f"pf_mode must be 'dense', 'sparse', 'generated', 'spots' or 'auto', not {pf_mode!r}")
         self.pf_mode = pf_mode
         self._pf_cached = False  # dense mode, single batch: PF matrix already in _basis_batch_kmax
         self.sparse_batches = None
         self.pf_gen = None  # generator (batches not stored, or stored without the forward CSR)
+        self.pf_spots = None  # pf_mode "spots": the spot lists (pf_spots.SpotPF)
         self.pf_storage = None
         # an automatic budget is measured again at every rebuild (differentiable.set_pf_parameters): wider kernels
         # make the matrix larger while solvers and refiners hold more of the device memory than at construction
@@ -440,7 +449,9 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         if pf_mode != "dense":
             self.build_sparse_pf(**self._pf_build)
         if self.verbose:
-            if self.pf_mode == "generated":
+            if self.pf_mode == "spots":
+                how = f"{len(self.batches)} batches, computed from {self.pf_spots.n_spots} spots in every call"
+            elif self.pf_mode == "generated":
                 how = f"{len(self.batches)} batches, stored: {self.pf_storage}, the others generated in every call"
             elif self.pf_mode == "sparse" or len(self.batches) == 1:
                 how = "evaluated once"
@@ -519,6 +530,8 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
             n += sum(a.nbytes for a in (sb or {}).values())
         if self.pf_gen is not None:
             n += self.pf_gen.nbytes()
+        if getattr(self, "pf_spots", None) is not None:
+            n += self.pf_spots.nbytes()
         if self.fradon is not None:
             n += self.fradon.nbytes()
         for r in getattr(self, "_sub_radon", None) or []:
@@ -558,6 +571,9 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         if getattr(self, "pf_gen", None) is not None:
             self.pf_gen.release()
             self.pf_gen = None
+        if getattr(self, "pf_spots", None) is not None:
+            self.pf_spots.release()
+            self.pf_spots = None
 
         # Release buffers if they exist
         for name in buffer_names:

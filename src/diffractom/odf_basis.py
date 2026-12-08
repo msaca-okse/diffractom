@@ -288,7 +288,8 @@ def refine_orientations(q, w, spacing, symmetry, keep_rel=1e-3, keep_mass=None, 
 def reconstruct_odf(cfg, material, data, weights=None, spacing=np.deg2rad(4.0), levels=5, sigma_factor=0.6,
                     niter=200, niter_first=50, keep_rel=1e-3, n_sub=4, grid_method="cubochoric",
                     huber_delta=1e30, max_gb=4.0, normalized=True, ctx=None, queue=None, verbose=1,
-                    niter_between=None, keep_mass=None, exact_thinning_max=1_000_000, callback=None, fit=None):
+                    niter_between=None, keep_mass=None, exact_thinning_max=1_000_000, callback=None, fit=None,
+                    pf_mode="auto"):
     """
     Coarse-to-fine ODF from the data summed over translations.
 
@@ -311,7 +312,9 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing=np.deg2rad(4.0), 
     (uniform_fundamental_zone, bulk_operator, a solver, refine_orientations) is in examples/al1050_odf_basis.
 
     data: (N_Omega, My, N_eta, N_rings) as for SinglePhaseForwardOperator (or already summed, My = 1);
-    weights: one per segment, as the losses' weights. Returns a list of ODFLevel, coarse to fine.
+    weights: one per segment, as the losses' weights. pf_mode: of the bulk operators (SinglePhaseForwardOperator;
+    "spots" computes the PF entries in the products instead of storing or generating the matrix: for fine rotation
+    bins and wide kernels). Returns a list of ODFLevel, coarse to fine.
     """
     sym = symmetry_rotations(material)
     b, wseg = _bulk_problem(cfg, material, data, weights)
@@ -323,7 +326,8 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing=np.deg2rad(4.0), 
     for lev in range(levels):
         sigma = sigma_factor * h
         t0 = time.perf_counter()
-        op = bulk_operator(cfg, material, q, sigma, max_gb=max_gb, normalized=normalized, ctx=ctx, queue=queue)
+        op = bulk_operator(cfg, material, q, sigma, max_gb=max_gb, normalized=normalized, ctx=ctx, queue=queue,
+                           pf_mode=pf_mode)
         ctx, queue = op.ctx, op.queue
         n_it = niter_first if lev == 0 else niter if lev == levels - 1 or niter_between is None else niter_between
         if fit is None:

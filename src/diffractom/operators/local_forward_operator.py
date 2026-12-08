@@ -137,7 +137,7 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
         if projector not in ("native", "auto"):
             raise ValueError("LocalSinglePhaseForwardOperator has its own projector (the native discretisation); "
                              f"projector={projector!r} is not supported")
-        if kwargs.get("pf_mode", "auto") == "dense":
+        if kwargs.get("pf_mode", "auto") in ("dense", "spots"):
             raise ValueError("LocalSinglePhaseForwardOperator needs a sparse PF mode ('auto', 'sparse', 'generated')")
         kwargs.setdefault("sparse_max_fill", 1.0)            # never the dense path
         kwargs.setdefault("sparse_max_fill_partial", 1.0)
