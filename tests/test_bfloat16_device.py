@@ -1,14 +1,13 @@
 """device_bfloat16 (the GPU conversion of bfloat16 data storage) gives the same bits as the host to_bfloat16."""
 import numpy as np
-import pyopencl as cl
 import pyopencl.array as clarray
 
 from diffractom.optimization.poisson_term import device_bfloat16, to_bfloat16
 
 
 def test_device_bfloat16_equals_host():
-    ctx = cl.create_some_context(interactive=False)
-    q = cl.CommandQueue(ctx)
+    from conftest import cl_context
+    ctx, q = cl_context()            # the suite's shared context (one per process under exclusive_process)
     rng = np.random.default_rng(0)
     a = (rng.standard_normal(100_003) * 10.0 ** rng.integers(-30, 30, 100_003)).astype(np.float32)
     a[:6] = [np.inf, -np.inf, np.nan, 0.0, -0.0, 3.4e38]
