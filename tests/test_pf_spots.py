@@ -161,3 +161,16 @@ def test_spots_refuses():
     with pytest.raises(NotImplementedError):
         _operator("spots", window_parallax=dict(windows=np.deg2rad([[8.0, 9.0], [9.3, 10.3], [13.5, 14.5]]),
                                                 sigma=np.deg2rad(0.05), distance=1000.0))
+
+
+def test_spots_tiled_forward_equals_simple():
+    """The tiled forward (spot parameters shared in local memory) visits the same entries as the per-bin one."""
+    rng = np.random.default_rng(9)
+    op = _operator("spots", sigma_deg=2.0)
+    if not op.pf_spots.tiled:
+        pytest.skip("tiled forward not usable on this device")
+    x = (rng.random(op.coeff_shape) * op.support_mask()[None]).astype(np.float32)
+    d_t = op.direct(x)
+    op.pf_spots.tiled = False
+    d_s = op.direct(x)
+    np.testing.assert_allclose(d_t, d_s, rtol=1e-5, atol=1e-6 * np.abs(d_s).max())

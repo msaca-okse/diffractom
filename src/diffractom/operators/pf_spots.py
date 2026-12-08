@@ -93,12 +93,18 @@ class SpotPF:
         key = (op.ctx.int_ptr, tuple(options))
         if key not in _PROGRAMS:
             prg = cl.Program(op.ctx, Path(__file__).with_name("pf_spots.cl").read_text()).build(options=options)
-            _PROGRAMS[key] = (cl.Kernel(prg, "spots_forward"), cl.Kernel(prg, "spots_adjoint"))
-        self.k_fwd, self.k_adj = _PROGRAMS[key]
+            _PROGRAMS[key] = (cl.Kernel(prg, "spots_forward"), cl.Kernel(prg, "spots_adjoint"),
+                              cl.Kernel(prg, "spots_forward_tiled"))
+        self.k_fwd, self.k_adj, self.k_fwd_t = _PROGRAMS[key]
         dv = q.device
         info = cl.kernel_work_group_info.WORK_GROUP_SIZE
         ls = min(128, self.k_fwd.get_work_group_info(info, dv), self.k_adj.get_work_group_info(info, dv))
         self.ls = max(32, 1 << (int(ls).bit_length() - 1))
+        # tiled forward: spot parameters of TILE = ls_t candidates at a time in local memory (16 S + 8 bytes each)
+        self.spot_bytes = 16 * S + 8
+        self.ls_t = 64
+        wg_t = self.k_fwd_t.get_work_group_info(info, dv)
+        self.tiled = (wg_t >= self.ls_t and self.ls_t * (self.spot_bytes + 8) <= dv.local_mem_size - 1024)
         self.batches = []
         self.n_spots = self.n_chunks = 0
 
@@ -266,6 +272,15 @@ class SpotPF:
         CP = self.C * self.P
         Rs = int(op.N_Omega) if omegas is None else int(n_rows)
         om = omegas if omegas is not None else self.ax_ring       # dummy
+        if self.tiled:
+            lt = self.ls_t
+            self.k_fwd_t(self.q, (-(-self.C // lt) * lt, -(-int(op.My) // SPMM_TY), Rs * self.P), (lt, 1, 1),
+                         sino.data, data.data, b["bptr"].data, b["fk"].data, b["fa"].data, b["fc0"].data,
+                         b["fnr"].data, om.data, np.int32(omegas is not None), np.int32(op.My), np.int32(self.C),
+                         np.int32(self.P), np.int32(Kstride), np.int32(b["k0"]), np.int32(self.nr), np.int32(b["LC"]),
+                         np.float32(self.e_lo), np.float32(self.de), np.int32(self.full), *self._spot_args(),
+                         cl.LocalMemory(lt * self.spot_bytes), cl.LocalMemory(4 * lt), cl.LocalMemory(4 * lt))
+            return
         self.k_fwd(self.q, (-(-CP // self.ls) * self.ls, -(-int(op.My) // SPMM_TY), Rs), (self.ls, 1, 1),
                    sino.data, data.data, b["bptr"].data, b["fk"].data, b["fa"].data, b["fc0"].data, b["fnr"].data,
                    om.data, np.int32(omegas is not None), np.int32(op.My), np.int32(self.C), np.int32(self.P),
