@@ -1,0 +1,18 @@
+# Tests left out of the CPU CI job (pytest -m "not slow"): those that took 10 s or more on PoCL (laptop, Core Ultra 7
+# 165U, 14 threads, 2026-12-08; whole suite 12 min there, these 16 took 515 s of it). Node ids relative to tests/.
+test_raw_detector.py::test_background_block                                      # 211 s
+test_readme.py::test_readme_basic_usage                                          # 73 s
+test_subsets.py::test_spdhg_local_basis                                          # 37 s
+test_rock_pipeline.py::test_osem_reaches_the_minimiser                           # 24 s
+test_spdhg_tv.py::test_spdhg_tv_matches_reference                                # 23 s
+test_subsets.py::test_spdhg_poisson_reaches_the_minimiser                        # 18 s
+test_tree_tv.py::test_tree_tv_matches_reference                                  # 16 s
+test_solver_matrix.py::test_all_solvers_reach_the_same_objective[TV-LeastSquares] # 15 s
+test_solver_matrix.py::test_all_solvers_reach_the_same_objective[TV-Huber]       # 14 s
+test_solver_matrix.py::test_all_solvers_reach_the_same_objective[L1+TV-LeastSquares] # 14 s
+test_solver_matrix.py::test_all_solvers_reach_the_same_objective[L1+TV-Huber]    # 14 s
+test_bragg_cell_integration.py::test_cells_add_up_to_the_powder[partner1]        # 12 s
+test_raw_detector.py::test_deviance_and_solvers_reach_the_minimum                # 12 s
+test_solver_matrix.py::test_all_solvers_reach_the_same_objective[TV-Poisson]     # 11 s
+test_solver_matrix.py::test_all_solvers_reach_the_same_objective[L1+TV-Poisson]  # 11 s
+test_poisson.py::test_pdhg_poisson_reaches_the_minimiser                         # 10 s
