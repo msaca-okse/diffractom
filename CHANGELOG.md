@@ -3,8 +3,8 @@
 ## Unreleased
 
 ### OSEM: no full forward passes it does not need
-- `OSEM.run` computes no deviance per epoch by default (`diagnostics_interval=0`; each one cost a full forward, about
-  a third of an epoch); `final_f` is computed on first access. The engine (`OSEMPoisson`) with
+- `OSEM.run` computes the deviance per epoch only when verbose (`diagnostics_interval=None`, as SPDHG; each one
+  cost a full forward, about half an epoch); `final_f` is computed on first access. The engine (`OSEMPoisson`) with
   `diagnostics_interval=0` no longer runs a full forward at the end (final_f None). Same iterates (bitwise).
   NWA 7034 slice 36 (V100): 21 s of a 63 s fixed cost per call. `diagnostics_interval=1` restores the per-epoch values.
 

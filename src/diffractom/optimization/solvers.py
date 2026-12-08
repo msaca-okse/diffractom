@@ -314,11 +314,13 @@ class OSEM(_Solver):
     def run(self, n_epochs, x0=None, **run_options):
         """n_epochs passes over all subsets from x0 (default zeros: every allowed coefficient starts at start_floor
         (default 0.01) x the uniform level, EM cannot move a zero); returns x. run_options: start_floor, verbose,
-        diagnostics_interval (default 0: no deviance per epoch; each costs a full forward), callback.
+        diagnostics_interval (default None: the deviance every epoch when verbose, otherwise none; each costs a full
+        forward), callback.
         final_f: the deviance of the returned x, computed on first access (a full forward) unless diagnostics gave it."""
         x0 = _zeros(self.op) if x0 is None else x0
         w = self.loss.solver_weights() if self._mlem else self.loss.weights
-        run_options.setdefault("diagnostics_interval", 0)
+        if run_options.get("diagnostics_interval") is None:          # as SPDHG: per epoch only when verbose
+            run_options["diagnostics_interval"] = 1 if run_options.get("verbose") else 0
         self._x_last = self.engine.run(x0, self.loss.b, n_epochs, weights=w, gain=getattr(self.loss, "gain", None),
                                        background=getattr(self.loss, "background", None), **run_options)
         return self._x_last
