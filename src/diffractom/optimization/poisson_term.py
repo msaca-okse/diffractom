@@ -58,6 +58,39 @@ def to_bfloat16(a):
     return r
 
 
+_BF16_KERNELS = {}
+
+
+def device_bfloat16(queue, a, shape, name, chunk=1 << 26):
+    """to_bfloat16 on the GPU (the same rounding, bit for bit): a pyopencl float32 array is converted in place on the
+    device, a NumPy array is uploaded as float32 in chunks of `chunk` values (one staging buffer) and converted there.
+    The host conversion took 3.3 s per GB (NWA slice 36: most of OSEM's 20 s of data setup per call)."""
+    ctx = queue.context
+    k = _BF16_KERNELS.get(ctx)
+    if k is None:
+        k = _BF16_KERNELS[ctx] = ElementwiseKernel(
+            ctx, "const float *a, unsigned short *out, unsigned long off",   # size: the chunk a
+            "const uint u = as_uint(a[i]); "
+            "out[off + i] = ((u & 0x7F800000u) == 0x7F800000u) ? "
+            "(ushort)((u >> 16) | (((u & 0x7FFFFFu) != 0u) ? 0x40u : 0u)) : "
+            "(ushort)((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16)", "to_bf16")
+    if isinstance(a, clarray.Array):
+        a = check_device(a, shape, name)
+        out = clarray.empty(queue, a.shape, np.uint16)
+        k(a, out, np.uint64(0), queue=queue)
+        return out
+    h = as_host(a, shape, name).ravel()
+    out = clarray.empty(queue, tuple(shape), np.uint16)
+    stage = clarray.empty(queue, (min(chunk, h.size),), np.float32)
+    for i0 in range(0, h.size, chunk):
+        n = min(chunk, h.size - i0)
+        st = stage[:n]
+        st.set(h[i0:i0 + n])
+        k(st, out, np.uint64(i0), queue=queue)
+    queue.finish()
+    return out
+
+
 def from_bfloat16(a):
     return (np.asarray(a, np.uint16).astype(np.uint32) << 16).view(np.float32)
 
@@ -78,13 +111,16 @@ class PoissonTerm:
         self._up = []
         one = np.ones(1, np.float32)
         if storage == "bfloat16":
-            bh = b.get() if isinstance(b, clarray.Array) else b
-            self.b = clarray.to_device(q, to_bfloat16(as_host(bh, dshape, "b")))
-            bgh = background.get() if isinstance(background, clarray.Array) else background
+            self.b = device_bfloat16(q, b, dshape, "b")
             self.bg, self.pbg = None, 0
-            if bgh is not None:
-                h = per_point_host(bgh, dshape, "background")
-                self.bg, self.pbg = clarray.to_device(q, to_bfloat16(h)), int(h.size)
+            if background is not None:
+                if isinstance(background, clarray.Array) and background.size == int(np.prod(dshape)):
+                    self.bg, self.pbg = device_bfloat16(q, background.reshape(dshape), dshape, "background"), \
+                        int(background.size)
+                else:
+                    bgh = background.get() if isinstance(background, clarray.Array) else background
+                    h = per_point_host(bgh, dshape, "background")
+                    self.bg, self.pbg = device_bfloat16(q, h, h.shape, "background"), int(h.size)
         else:
             self.b = check_device(b, dshape, "b") if isinstance(b, clarray.Array) else \
                 clarray.to_device(q, as_host(b, dshape, "b"))
