@@ -15,7 +15,8 @@ dependencies:
   - scipy=1.17.1
   - clblast=1.5.2
   - pyopencl=2026.1.5
-  - pocl=7.2
+  - pocl-cpu=7.2   # only the CPU device: the full pocl also has a CUDA device, which opens the GPU itself and so blocks
+                   # NVIDIA's driver on GPUs in exclusive_process mode (clusters)
   - ocl-icd-system
   - psutil
   - pip
