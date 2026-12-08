@@ -46,8 +46,10 @@ from .single_phase_forward_operator import SinglePhaseForwardOperator
 
 TY = 8          # detector lines per tile of the PF products (local_kernels.cl)
 LS_PF = 256     # work-group size of the forward PF product (a work-item per segment)
-COOP_MAX_PATCHES = 16   # "auto": the cooperative adjoint for tiles of at most this many patches (>= 16 work-items per patch;
-                        # A40: coop 2.6x faster at 12 patches but slower from 32 on: 21.7 vs 19.1 s at 32, 33.3 vs 10.6 at 60)
+COOP_MAX_PATCHES = None   # "auto": the cooperative adjoint for tiles of at most this many patches (None: always).
+                          # With its data staged in local memory it wins at every batch size (slice 36 Oligoclase, chunked /
+                          # coop at 12/32/60/116 patches: L40S 16.8/3.2, 9.1/2.1, 5.2/1.95, 3.2/2.0 s; V100 46/8.1, 25/5.4,
+                          # 14/4.8, 8.3/4.8 s); unstaged it lost on the A40 from 32 patches on (the old limit 16)
 LS_PA = 256     # work-group size of the adjoint PF product (a work-item per patch; V100: 8.8 ms vs 20.5 with 64)
 LS_RADON = 32   # strip projection: work-items per angle (bins of one patch)
 RADON_AB = 4    # strip projection: angles per work-group, in parallel
@@ -397,7 +399,8 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
     def _pf_adjoint(self, lb, sb, Kb, data, subset=None, compact=0):
         R = int(self.N_Omega)
         om, Rs = self._angles(subset)
-        if self._pfa_coop and (self._pfa_mode == "coop" or lb["max_tile"] <= COOP_MAX_PATCHES):
+        if self._pfa_coop and (self._pfa_mode == "coop" or COOP_MAX_PATCHES is None
+                                or lb["max_tile"] <= COOP_MAX_PATCHES):
             self._k_pfa_coop(self.queue, (LS_PA * Rs * self._n_tiles,), (LS_PA,), data.data, *self._pf_args(lb),
                              sb["row_ptr_a"].data, sb["col_j"].data, sb["val_a"].data, self._strips.data, np.int32(R),
                              np.int32(self.My), np.int32(self.N_seg), np.int32(Kb), np.int32(self._n_tiles), self._alpha,

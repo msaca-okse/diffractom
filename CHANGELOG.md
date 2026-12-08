@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Local operator: cooperative adjoint at every batch size
+- With its data lines staged in local memory the cooperative PF adjoint is faster than the chunked kernel at every
+  orientation batch size (NWA slice 36, L40S: 5.3x at 12 patches per tile, 1.6x at 116; V100 5.7x / 1.7x), so "auto"
+  now always uses it (the limit of 16 patches is gone; `DIFFRACTOM_PF_ADJOINT=chunked` gives the earlier kernel).
+  Batch size: the adjoint time is flat from max_gb 1-2 on; the default (2 GB) is there, max_gb 0.4 cost 1.6x.
+
 ### OSEM: no full forward passes it does not need
 - `OSEM.run` computes the deviance per epoch only when verbose (`diagnostics_interval=None`, as SPDHG; each one
   cost a full forward, about half an epoch); `final_f` is computed on first access. The engine (`OSEMPoisson`) with
