@@ -18,9 +18,7 @@
 ### Bulk ODF on coarser rotation bins (option, off by default)
 - `reconstruct_odf(..., rotation_binning=None)`: an int k fits every level to the mean of k consecutive rotation
   bins (new `odf_basis.bin_rotations`: centers and widths of the coarse bins, a partial last bin kept, step scans
-  as one step of rotation per frame); `"auto"` picks per level the smallest k whose sparse PF matrix is stored whole
-  (estimated from 512 of the level's orientations; at most 10 degrees of rotation per bin; depends on the free GPU
-  memory). `ODFLevel.rotation_binning` records k; a custom `fit` finds the counts in `op.rotation_bin_counts`.
+  as one step of rotation per frame). `ODFLevel.rotation_binning` records k; a custom `fit` finds the counts in `op.rotation_bin_counts`.
   Default None: unchanged (bitwise). Al1050 at 500 rotation bins (L40S): ODF 493 s (k 1), 204 s (k 2), 108 s (k 3),
   97 s (k 5). Held-out deviance of the basis fitted on the full data at equal K: the same for large bases
   (K 29464: 65.7, 65.4, 65.5, 66.3) but worse for small ones (K 9210: 73.9, 77.5, 82.1, 93.4).

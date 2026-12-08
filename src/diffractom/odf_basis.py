@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from types import SimpleNamespace
 
 import numpy as np
 import pyopencl.array as clarray
@@ -26,7 +25,6 @@ from scipy.spatial.transform import Rotation
 
 from .crystallography import point_groups
 from .operators._cfg import resolve_cfg, single_pixel_cfg, upgrade_cfg, uses_old_keys, with_material_wavelength
-from .operators.pf_generate import SparsePFGenerator
 from .operators.single_phase_forward_operator import SinglePhaseForwardOperator
 from .optimization.fista_huber import FISTAHuber
 from .optimization.streaming import estimate_L_power_streamed
@@ -250,69 +248,6 @@ def bin_rotations(cfg, data, k, material=None):
     return out, np.ascontiguousarray(mean, dtype=np.float32), n
 
 
-AUTO_BINNING_MAX_WIDTH = np.deg2rad(10.0)  # rotation_binning="auto" averages at most this rotation into one bin
-
-
-def _smallest_fitting_k(fits, k_max):
-    """The smallest k in 1 ... k_max with fits(k) (assumed monotone: doubling, then bisection); k_max if none fits."""
-    if k_max <= 1 or fits(1):
-        return 1
-    lo, k = 1, 2                          # lo: the largest k known not to fit
-    while True:
-        k = min(k, k_max)
-        if fits(k):
-            break
-        if k == k_max:
-            return k_max
-        lo, k = k, 2 * k
-    hi = k
-    while hi - lo > 1:
-        mid = (lo + hi) // 2
-        if fits(mid):
-            hi = mid
-        else:
-            lo = mid
-    return hi
-
-
-def _auto_rotation_binning(problem, material, q, sigma, max_gb, ctx, queue, n_probe=512, verbose=0, budget_gb=None):
-    """rotation_binning="auto" for one ODF level: the smallest k whose bulk PF matrix is stored whole as a sparse
-    matrix (both CSR copies within the operator's sparse budget, fill fraction <= 30 %), at most
-    AUTO_BINNING_MAX_WIDTH of rotation per bin. The size is estimated from a fixed sample of n_probe orientations
-    (an operator in pf_mode "generated": nothing stored). problem(k) -> (cfg, data, ...) of binning k; budget_gb:
-    instead of the operator's default sparse budget. Returns (k, ctx, queue)."""
-    cfg = problem(1)[0]
-    scan = resolve_cfg(upgrade_cfg(with_material_wavelength(cfg, material)), warn=False)
-    a = np.asarray(scan.angles, np.float64)
-    w = np.abs(np.gradient(a)) if scan.rotation_motion == "step" else np.asarray(scan.rotation_widths)
-    k_max = int(np.clip(AUTO_BINNING_MAX_WIDTH // max(float(np.max(w)), 1e-12), 1, len(a)))
-    K = len(q)
-    sub = q if K <= n_probe else q[np.sort(np.random.default_rng(0).choice(K, n_probe, replace=False))]
-    state = {"ctx": ctx, "queue": queue, "budget": None if budget_gb is None else budget_gb * 1024**3}
-    memo = {}
-
-    def fits(k):
-        if k not in memo:
-            probe = bulk_operator(problem(k)[0], material, sub, sigma, max_gb=max_gb, normalized=True,
-                                  pf_mode="generated", ctx=state["ctx"], queue=state["queue"])
-            state["ctx"], state["queue"] = probe.ctx, probe.queue
-            if state["budget"] is None:     # the operator's default sparse budget (free device memory)
-                state["budget"] = probe._pf_build["max_gb"] * 1024**3
-            R, CP, nb = probe.N_Omega, probe.N_seg, -(-K // 65536)
-            need = 12 * probe.sparse_nnz * K / len(sub) + 4 * (R * K + nb) + 4 * nb * (R * CP + 1)
-            memo[k] = probe.sparse_fill <= 0.3 and need <= 0.9 * state["budget"]
-            probe.free_memory()
-            if verbose > 1:
-                print(f"  rotation binning {k}: fill {100 * probe.sparse_fill:.2f} %, PF ~{need / 1024**3:.2f} GB "
-                      f"of {state['budget'] / 1024**3:.2f} GB", flush=True)
-        return memo[k]
-
-    # kernels too wide for the PF generator (bulk_operator's default pf_cutoff_sigma 4): no binning
-    if not SparsePFGenerator.usable(SimpleNamespace(pf_cutoff_sigma=4.0, sigma_cpu=np.array([sigma]))):
-        return 1, ctx, queue
-    return _smallest_fitting_k(fits, k_max), state["ctx"], state["queue"]
-
-
 @renamed_degree_keywords(sigma_deg="sigma")
 def bulk_operator(cfg, material, orientations, sigma, max_gb=4.0, sparse_batch_max=65536, **kwargs):
     """The texture operator on one pixel and one translation (bulk data = PF @ w) for the given
@@ -417,12 +352,11 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing=np.deg2rad(4.0), 
     cell 0.8 x the new spacing): refine_orientations. callback(level_index, ODFLevel) is called after every level.
 
     rotation_binning: None (default: the data's rotation bins), an int k: every level fits the mean of k
-    consecutive rotation bins (bin_rotations: coarse bins of k x the rotation, a partial last bin kept), or "auto":
-    per level the smallest k whose PF matrix is stored whole as a sparse matrix in the GPU memory the operator
-    may use (estimated from 512 of the level's orientations; at most 10 degrees of rotation per bin; k depends on
-    the free GPU memory: give an int for results that do not). The PF matrix shrinks about k-fold when the bins
-    are narrower than the kernels; the ODF only selects a basis, which is then fitted on the full data. Each
-    ODFLevel records its k (rotation_binning); residuals are relative to the binned data.
+    consecutive rotation bins (bin_rotations: coarse bins of k x the rotation, a partial last bin kept). The PF
+    matrix shrinks about k-fold when the bins are narrower than the kernels (stored instead of generated: faster);
+    the ODF only selects a basis, which is then fitted on the full data (Al1050, 500 bins: k 2-3 gave the same
+    held-out fit at large K, k 5-10 worse). Each ODFLevel records its k (rotation_binning); residuals are relative
+    to the binned data.
 
     fit: another fit of a level instead of the nonnegative least squares: fit(op, b, weights, niter) -> the
     weights w (NumPy, op.coeff_shape or flat), with op the level's bulk operator (bulk_operator), b the bulk data
@@ -446,10 +380,10 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing=np.deg2rad(4.0), 
             problems[k] = (cfg_k, b_k, float(np.linalg.norm(b_k[:, 0] * (1.0 if wseg is None else wseg))), n_k)
         return problems[k]
 
-    if rotation_binning is not None and not (isinstance(rotation_binning, str) and rotation_binning == "auto"):
+    if rotation_binning is not None:
         if isinstance(rotation_binning, str) or int(rotation_binning) != rotation_binning \
                 or not 1 <= int(rotation_binning) <= b.shape[0]:
-            raise ValueError(f"rotation_binning: None, 'auto' or an int from 1 to N_Omega ({b.shape[0]}), "
+            raise ValueError(f"rotation_binning: None or an int from 1 to N_Omega ({b.shape[0]}), "
                              f"not {rotation_binning!r}")
     q = uniform_fundamental_zone(spacing, sym, method=grid_method)
     h = float(spacing)
@@ -457,12 +391,7 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing=np.deg2rad(4.0), 
     for lev in range(levels):
         sigma = sigma_factor * h
         t0 = time.perf_counter()
-        if rotation_binning is None:
-            k = 1
-        elif isinstance(rotation_binning, str):
-            k, ctx, queue = _auto_rotation_binning(problem, material, q, sigma, max_gb, ctx, queue, verbose=verbose)
-        else:
-            k = int(rotation_binning)
+        k = 1 if rotation_binning is None else int(rotation_binning)
         cfg_l, b, bnorm, counts = problem(k)
         op = bulk_operator(cfg_l, material, q, sigma, max_gb=max_gb, normalized=normalized, ctx=ctx, queue=queue)
         if rotation_binning is not None:

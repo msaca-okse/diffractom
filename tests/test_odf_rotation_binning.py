@@ -75,7 +75,7 @@ def _same(a, c):
 
 def test_reconstruct_odf_rotation_binning():
     """rotation_binning=1 gives the levels of the default; an int k the levels of the binned bulk data with the binned
-    cfg (here with a partial last bin); a custom fit sees the counts; "auto" picks k per level within 10 degrees."""
+    cfg (here with a partial last bin); a custom fit sees the counts; anything else raises."""
     pytest.importorskip("orix")
     from diffractom.odf_basis import bin_rotations, bulk_data, reconstruct_odf
     mat, b, w, kw = _problem()
@@ -95,34 +95,6 @@ def test_reconstruct_odf_rotation_binning():
 
     reconstruct_odf(CFG72, mat, b, weights=w, rotation_binning=5, fit=fit, **{**kw, "levels": 1})
     assert seen == [(15, 15, [5] * 14 + [2])]
-    auto = reconstruct_odf(CFG72, mat, b, weights=w, rotation_binning="auto", **kw)
-    assert all(1 <= lv.rotation_binning <= 4 for lv in auto)          # 2.5 deg bins: at most 4 per 10 deg
-    for bad in (0, 73, 2.5, "fine"):
+    for bad in (0, 73, 2.5, "fine", "auto"):
         with pytest.raises(ValueError):
             reconstruct_odf(CFG72, mat, b, weights=w, rotation_binning=bad, **kw)
-
-
-def test_rotation_binning_changes_between_levels(monkeypatch):
-    """"auto" may pick another k at every level: each level bins the full data (here k 2, then 3)."""
-    pytest.importorskip("orix")
-    from diffractom import odf_basis
-    mat, b, w, kw = _problem()
-    picks = iter([2, 3])
-    monkeypatch.setattr(odf_basis, "_auto_rotation_binning", lambda *a, **k: (next(picks), kw["ctx"], kw["queue"]))
-    levels = odf_basis.reconstruct_odf(CFG72, mat, b, weights=w, rotation_binning="auto", **kw)
-    assert [lv.rotation_binning for lv in levels] == [2, 3]
-    ref = odf_basis.reconstruct_odf(CFG72, mat, b, weights=w, rotation_binning=2, **kw)
-    _same(levels[:1], ref[:1])
-
-
-def test_auto_rotation_binning_budget():
-    """The auto search: k 1 when the PF fits the budget, the coarsest allowed (10 deg: k 4) when nothing does."""
-    pytest.importorskip("orix")
-    from diffractom.odf_basis import (_auto_rotation_binning, bin_rotations, bulk_data,
-                                      uniform_fundamental_zone)
-    mat, b, w, kw = _problem()
-    bb = bulk_data(b)
-    q = uniform_fundamental_zone(np.deg2rad(20.0), mat)
-    args = (lambda k: bin_rotations(CFG72, bb, k, mat), mat, q, np.deg2rad(2.0), 4.0, kw["ctx"], kw["queue"])
-    assert _auto_rotation_binning(*args, budget_gb=1e3)[0] == 1
-    assert _auto_rotation_binning(*args, budget_gb=0.0)[0] == 4
