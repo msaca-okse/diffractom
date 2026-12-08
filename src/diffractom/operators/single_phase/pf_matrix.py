@@ -202,6 +202,8 @@ class PFMatrixMixin:
           mode "sparse" raises MemoryError instead).
         mode "generated": nothing is stored, every batch is generated in every call.
         """
+        if mode == "spots":
+            return self._build_spots()
         t0 = time.perf_counter()
         R = int(self.N_Omega)
         CP = int(self.N_eta * self.N_peaks)
@@ -354,6 +356,20 @@ class PFMatrixMixin:
                   f"call; scratch {scratch / 1024**2:.1f} MB (counts cached: "
                   f"{(self.pf_gen.cache_bytes() if self.pf_gen is not None else 0) / 1024**2:.1f} MB); "
                   f"set up in {time.perf_counter() - t0:.1f} s")
+
+    def _build_spots(self):
+        """pf_mode "spots": the spot lists of every batch (pf_spots.SpotPF); batches as in the sparse modes."""
+        from ..pf_spots import SpotPF
+        if getattr(self, "pf_spots", None) is not None:
+            self.pf_spots.release()
+            self.pf_spots = None
+        if not SparsePFGenerator.usable(self):
+            raise ValueError("pf_mode='spots' needs sigma < 20 degrees for every orientation.")
+        self._rebatch(self.sparse_batch_size(0.0))
+        self.pf_spots = SpotPF(self)
+        self.pf_spots.build(self.batches, self.poles_gpu.get(), self.sigma_cpu, verbose=self.verbose)
+        self.pf_mode = "spots"
+        self.pf_storage = "spots"
 
     def sparse_batch_size(self, fill):
         """

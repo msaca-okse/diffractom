@@ -139,8 +139,8 @@ class SubsetMixin:
         if self.projector not in ("native", "fft"):
             raise NotImplementedError(f"omega subsets need projector 'native' or 'fft' (this operator: "
                                       f"{self.projector!r})")
-        if self.pf_mode not in ("sparse", "generated"):
-            raise NotImplementedError(f"omega subsets need pf_mode 'sparse' or 'generated' (this operator: "
+        if self.pf_mode not in ("sparse", "generated", "spots"):
+            raise NotImplementedError(f"omega subsets need pf_mode 'sparse', 'generated' or 'spots' (this operator: "
                                       f"{self.pf_mode!r})")
         R = int(self.N_Omega)
         if np.isscalar(subsets):
@@ -166,7 +166,7 @@ class SubsetMixin:
                                                                 "zero_rows")}
         # sizes of the per-subset generation / transposition passes (read back once)
         self._sub_caps = [[None] * len(self.batches) for _ in out]
-        for ib, (b, sb) in enumerate(zip(self.batches, self.sparse_batches)):
+        for ib, (b, sb) in enumerate(zip(self.batches, self.sparse_batches or [])):
             if sb is not None and "row_ptr_f" in sb:
                 continue
             for m, om in enumerate(self._sub_omegas):

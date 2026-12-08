@@ -1,0 +1,301 @@
+"""
+The PF matrix of SinglePhaseForwardOperator from spot parameters (pf_mode="spots"): nothing but a list of spots is
+stored, and the entries are computed in the PF products (pf_spots.cl).
+
+A spot is a signed pole (+-poles[k, a]) of a ring over the rotation bins where it is within the kernel's cut of the
+diffraction cone (an interval of omega, from the pole and the geometry in closed form). Along the spot the exact
+amplitude exp(-(1 - cos psi) / sigma^2) (psi: the pole's distance from the cone) and the azimuth phi of its closest
+approach are evaluated at the omega quadrature nodes of each bin; the azimuthal profile is the exact kernel's
+Gaussian approximation (width sigma / sqrt(A), cut where the exact kernel is cut), integrated over the eta bins in
+closed form. Compared with the dense or sparse PF (quadrature over eta), this is the same model up to that
+approximation (prototype, README example: 0.05 % relative to a converged quadrature, sigma 0.4-2.4 deg).
+
+The spots are listed in chunks of at most NR rotation bins, in two layouts per orientation batch: by orientation
+(adjoint: row (r, k) gathers its chunks) and by (first bin, ring), sorted by the eta bin c0 of the chunk's center
+(forward: row (r, c, ring) gathers the chunks within LC eta bins). Memory: ~16 bytes per chunk (README example:
+~70 chunks per orientation; Al1050: ~600), instead of 6-12 bytes per non-zero of the sparse modes.
+"""
+import time
+import weakref
+from pathlib import Path
+
+import numpy as np
+import pyopencl as cl
+import pyopencl.array as clarray
+from scipy.spatial.transform import Rotation
+
+from .single_phase.constants import SPMM_TY
+
+NR_DEFAULT = 8          # rotation bins per chunk
+_PROGRAMS = {}
+
+
+def _node_weights(op):
+    """(S,) weights of the omega nodes of a bin (summing to 1)."""
+    S = int(op.N_Omega_subdivisions)
+    if op.quad_weights_cpu is None:
+        return np.full(S, 1.0 / S)
+    return np.asarray(op.quad_weights_cpu, np.float64).reshape(S, int(op.N_eta_subdivisions)).sum(axis=1)
+
+
+def _sinusoid(n, kd, d):
+    """(alpha, beta, gamma) of f(w) = (R(w) n).d = alpha cos w + beta sin w + gamma, R(w) = Rotation.from_rotvec(w kd)
+    (the probed directions are R(w)^T v0, so n.v = (R(w) n).v0)."""
+    kn = n @ kd
+    kxn = np.cross(kd, n)
+    gam = kn * (kd @ d)
+    return n @ d - gam, kxn @ d, gam
+
+
+def _rot(n, w, kd):
+    c, s = np.cos(w)[:, None], np.sin(w)[:, None]
+    return n * c + np.cross(kd, n) * s + kd * (n @ kd)[:, None] * (1 - c)
+
+
+class SpotPF:
+    """Spot lists of the orientation batches of an operator and the PF products computed from them."""
+
+    def __init__(self, op, nr=NR_DEFAULT):
+        self.op = weakref.proxy(op)
+        q = self.q = op.queue
+        self.nr = int(nr)
+        R, S = int(op.N_Omega), int(op.N_Omega_subdivisions)
+        if R > 65535:
+            raise ValueError("pf_mode='spots' supports up to 65535 rotation bins")
+        if op.N_axes > 32767:
+            raise ValueError("pf_mode='spots' supports up to 32767 pole axes")
+        if getattr(op, "wp_options", None):
+            raise NotImplementedError("pf_mode='spots' does not support window_parallax")
+        self.kd, self.d0, self.d90, self.p0 = (np.asarray(v, np.float64) for v in
+                                               (op.rotation_axis, op.eta_0_direction, op.eta_90_direction,
+                                                op.beam_direction))
+        nodes = np.asarray(op.angles_subdivided, np.float64).reshape(R, S)
+        self.span = np.stack([nodes.min(axis=1), nodes.max(axis=1)], axis=1)
+        if R > 1 and not (np.all(np.diff(self.span[:, 0]) > 0) and np.all(np.diff(self.span[:, 1]) > 0)):
+            raise NotImplementedError("pf_mode='spots' needs increasing rotation angles")
+        Rm = Rotation.from_rotvec(nodes.reshape(-1)[:, None] * self.kd).as_matrix()
+        frames = np.concatenate([np.einsum("oij,i->oj", Rm, v) for v in (self.d0, self.d90, self.p0)], axis=1)
+        theta = (op.axis_two_theta_cpu if op.reflection_two_theta
+                 else np.asarray(op.two_theta_peaks)[self._axis_ring()]).astype(np.float64) / 2.0
+        self.theta = theta
+        e0, e1 = (float(v) for v in op.eta_angle_range)
+        self.C, self.P = int(op.N_eta), int(op.N_peaks)
+        self.e_lo, self.de = e0, (e1 - e0) / self.C
+        self.full = abs((e1 - e0) - 2 * np.pi) < 1e-6
+        self.cut = 6.0 if op.pf_cutoff_sigma is None else float(op.pf_cutoff_sigma) ** 2 / 2
+        dev = lambda a, t=np.float32: clarray.to_device(q, np.ascontiguousarray(a, dtype=t))
+        self.frames = dev(frames)
+        self.ow = dev(_node_weights(op))
+        self.ax_th, self.ax_ct = dev(theta), dev(np.cos(theta))
+        self.ax_ring = dev(self._axis_ring(), np.int32)
+        self.sigma_gpu = dev(op.sigma_cpu)
+        options = [f"-DSPMM_TY={SPMM_TY}", f"-DSMAX={S}", *op.pf_cut_options]
+        key = (op.ctx.int_ptr, tuple(options))
+        if key not in _PROGRAMS:
+            prg = cl.Program(op.ctx, Path(__file__).with_name("pf_spots.cl").read_text()).build(options=options)
+            _PROGRAMS[key] = (cl.Kernel(prg, "spots_forward"), cl.Kernel(prg, "spots_adjoint"),
+                              cl.Kernel(prg, "spots_forward_tiled"))
+        self.k_fwd, self.k_adj, self.k_fwd_t = _PROGRAMS[key]
+        dv = q.device
+        info = cl.kernel_work_group_info.WORK_GROUP_SIZE
+        ls = min(128, self.k_fwd.get_work_group_info(info, dv), self.k_adj.get_work_group_info(info, dv))
+        self.ls = max(32, 1 << (int(ls).bit_length() - 1))
+        # tiled forward: spot parameters of TILE = ls_t candidates at a time in local memory (16 S + 8 bytes each)
+        self.spot_bytes = 16 * S + 8
+        self.ls_t = 64
+        wg_t = self.k_fwd_t.get_work_group_info(info, dv)
+        self.tiled = (wg_t >= self.ls_t and self.ls_t * (self.spot_bytes + 8) <= dv.local_mem_size - 1024)
+        self.batches = []
+        self.n_spots = self.n_chunks = 0
+
+    def _axis_ring(self):
+        st = np.asarray(self.op.axis_start_cpu)
+        return np.repeat(np.arange(len(st) - 1), np.diff(st))
+
+    # ---- spot lists ----
+    def _intervals(self, poles, sigma):
+        """Omega intervals where the signed poles are within the cut of the cone (|psi| < psi_c, relaxed slightly):
+        arrays (spot id = (k * A + a) * 2 + sign, lo, hi) in radians; poles (Kb, A, 3), sigma (Kb,)."""
+        Kb, A = poles.shape[:2]
+        n = np.concatenate([poles[:, :, None, :], -poles[:, :, None, :]], axis=2).reshape(-1, 3)   # (Kb A 2, 3)
+        th = np.repeat(np.tile(self.theta, Kb), 2)
+        sig = np.repeat(sigma, 2 * A)
+        psic = np.arccos(np.clip(1.0 - self.cut * (1.0 + 1e-3) * sig ** 2, -1, 1)) + 1e-6
+        zl = np.sin(np.clip(-th - psic, -np.pi / 2, np.pi / 2))
+        zh = np.sin(np.clip(-th + psic, -np.pi / 2, np.pi / 2))
+        az, bz, gz = _sinusoid(n, self.kd, self.p0)
+        Rz = np.maximum(np.hypot(az, bz), 1e-12)
+        phz = np.arctan2(bz, az)
+        cl_, ch = (zl - gz) / Rz, (zh - gz) / Rz
+        ok = (cl_ <= 1) & (ch >= -1)
+        t1 = np.arccos(np.clip(ch, -1, 1))
+        t2 = np.arccos(np.clip(cl_, -1, 1))
+        m0 = ok & (t1 <= 0)                      # one interval about phz
+        mp = ok & ~m0 & (t2 >= np.pi)            # one interval about phz + pi
+        two = ok & ~m0 & ~mp
+        ids = np.arange(len(n))
+        parts = [(ids[m0], (phz - t2)[m0], (phz + t2)[m0]),
+                 (ids[mp], (phz + t1)[mp], (phz + 2 * np.pi - t1)[mp]),
+                 (ids[two], (phz + t1)[two], (phz + t2)[two]),
+                 (ids[two], (phz - t2)[two], (phz - t1)[two])]
+        return tuple(np.concatenate([p[i] for p in parts]) for i in range(3))
+
+    def _runs(self, sid, lo, hi):
+        """Rotation-bin runs [first, last] of every interval (bins with a node inside it, mod 2 pi), merged per spot."""
+        s0, s1 = self.span[:, 0], self.span[:, 1]
+        out_id, out_f, out_l = [], [], []
+        lo_m = np.floor((s0[0] - hi) / (2 * np.pi)).astype(np.int64)        # shifts that can reach the scan
+        hi_m = np.ceil((s1[-1] - lo) / (2 * np.pi)).astype(np.int64)
+        for m in range(int(lo_m.min()), int(hi_m.max()) + 1):
+            a, b = lo + 2 * np.pi * m, hi + 2 * np.pi * m
+            f = np.searchsorted(s1, a, side="left")
+            l = np.searchsorted(s0, b, side="right") - 1
+            keep = f <= l
+            out_id.append(sid[keep]); out_f.append(f[keep]); out_l.append(l[keep])
+        sid, f, l = (np.concatenate(v) for v in (out_id, out_f, out_l))
+        o = np.lexsort((f, sid))
+        sid, f, l = sid[o], f[o], l[o]
+        # merge overlapping or touching runs of the same spot (no bin may be listed twice)
+        new = np.ones(len(sid), bool)
+        if len(sid) > 1:
+            # running max of l within each spot (a spot has few runs: a short loop over the run's position in it)
+            start = np.r_[True, sid[1:] != sid[:-1]]
+            pos = np.arange(len(sid)) - np.maximum.accumulate(np.where(start, np.arange(len(sid)), 0))
+            run_max = l.copy()
+            for i in range(1, int(pos.max()) + 1):
+                idx = np.flatnonzero(pos == i)
+                run_max[idx] = np.maximum(run_max[idx], run_max[idx - 1])
+            new[1:] = start[1:] | (f[1:] > run_max[:-1] + 1)
+        first = np.flatnonzero(new)
+        return sid[first], np.minimum.reduceat(f, first), np.maximum.reduceat(l, first)
+
+    def build(self, batches, poles_all, sigma_all, verbose=False):
+        """Spot lists of every batch (poles (K, A, 3) as the kernels read them, sigma (K,))."""
+        t0 = time.perf_counter()
+        self.release()
+        op = self.op
+        R, C, P, A, NR = int(op.N_Omega), self.C, self.P, int(op.N_axes), self.nr
+        ring = self._axis_ring()
+        s0, s1 = self.span[:, 0], self.span[:, 1]
+        # bound of the eta drift of a chunk: |dphi/domega| <= 1 / rho, rho = sqrt(1 - z^2) >= cos(theta + psi_c)
+        span_chunk = max(float(np.max(s1[min(NR, R) - 1:] - s0[:R - min(NR, R) + 1])), 0.0)
+        self.batches = []
+        n_spots = n_chunks = 0
+        for b in batches:
+            k0, Kb = int(b["k_start"]), int(b["K_batch"])
+            poles = np.asarray(poles_all[k0:k0 + Kb], np.float64)
+            sigma = np.asarray(sigma_all[k0:k0 + Kb], np.float64)
+            sid, lo, hi = self._intervals(poles, sigma)
+            sid, f, l = self._runs(sid, lo, hi)
+            n_spots += len(sid)                     # a spot: a run of consecutive rotation bins of a signed pole
+            if R * P * 65536 * Kb >= 2 ** 62:
+                raise ValueError("pf_mode='spots': batch too large for the sort key")
+            nch = (l - f) // NR + 1
+            cid = np.repeat(sid, nch)
+            off = np.arange(nch.sum()) - np.repeat(np.cumsum(nch) - nch, nch)
+            r_lo = np.repeat(f, nch) + NR * off
+            nr = np.minimum(np.repeat(l, nch) - r_lo + 1, NR)
+            k = cid // (2 * A)
+            a = (cid // 2) % A
+            sgn = cid % 2
+            # c0: the eta bin of phi at the chunk's center angle
+            wc = 0.5 * (s0[r_lo] + s1[r_lo + nr - 1])
+            n = poles[k, a] * (1.0 - 2.0 * sgn)[:, None]
+            m = _rot(n, wc, self.kd)
+            phi = np.arctan2(m @ self.d90, m @ self.d0)
+            c0 = np.floor((phi - self.e_lo) / self.de).astype(np.int64)
+            if self.full:
+                c0 = np.mod(c0, C)
+            c0 = np.clip(c0, -32768, 32767)
+            # window LC: drift of phi over half a chunk plus the eta half support, in bins, plus 1 (rounding of c0)
+            th = float(self.theta.max())
+            psic = float(np.arccos(np.clip(1.0 - self.cut * sigma.max() ** 2, -1, 1)))
+            rho = max(np.cos(min(th + psic, np.pi / 2 - 1e-3)), 1e-3)
+            half = sigma.max() / np.sqrt(np.cos(th) * rho) * np.sqrt(2.0 * self.cut)
+            LC = int(np.ceil((0.5 * span_chunk / rho + half) / self.de)) + 1
+            if self.full and 2 * LC + 1 >= C:
+                LC = -1
+            p = ring[a]
+            asg = (a | (sgn << 15)).astype(np.uint16)
+            # forward layout: buckets (r_lo, p), c0 ascending, then the generation order (k, a, sign, run, chunk)
+            key = ((r_lo * P + p) * 65536 + (c0 + 32768)) * Kb + k
+            o = np.argsort(key, kind="stable")
+            bptr = np.zeros(R * P + 1, np.int64)
+            np.cumsum(np.bincount(r_lo * P + p, minlength=R * P), out=bptr[1:])
+            # adjoint layout: by orientation, r_lo ascending
+            o2 = np.argsort(k * R + r_lo, kind="stable")
+            aptr = np.zeros(Kb + 1, np.int64)
+            np.cumsum(np.bincount(k, minlength=Kb), out=aptr[1:])
+            dev = lambda x, t: clarray.to_device(self.q, np.ascontiguousarray(x, dtype=t) if len(x) else np.zeros(1, t))
+            self.batches.append(dict(
+                k0=k0, Kb=Kb, LC=LC, n=len(k),
+                bptr=dev(bptr, np.int32), fk=dev(k[o], np.int32), fa=dev(asg[o], np.uint16),
+                fc0=dev(c0[o], np.int16), fnr=dev(nr[o], np.uint8),
+                aptr=dev(aptr, np.int32), aa=dev(asg[o2], np.uint16), ar=dev(r_lo[o2], np.uint16),
+                ac0=dev(c0[o2], np.int16), anr=dev(nr[o2], np.uint8)))
+            n_chunks += len(k)
+        self.q.finish()
+        self.n_spots, self.n_chunks = n_spots, n_chunks
+        self.build_seconds = time.perf_counter() - t0
+        if verbose:
+            print(f"PF spots: {n_spots} spots in {n_chunks} chunks of up to {NR} rotation bins "
+                  f"({n_spots / max(op.K, 1):.0f} spots per orientation), window LC "
+                  f"{[b['LC'] for b in self.batches][:4]}, {self.nbytes() / 1024**2:.1f} MB, "
+                  f"built in {self.build_seconds:.1f} s")
+
+    def nbytes(self):
+        n = sum(a.nbytes for a in (self.frames, self.ow, self.ax_th, self.ax_ct, self.ax_ring, self.sigma_gpu))
+        for b in self.batches:
+            n += sum(v.nbytes for v in b.values() if isinstance(v, clarray.Array))
+        return n
+
+    def release(self):
+        for b in self.batches:
+            for v in b.values():
+                if isinstance(v, clarray.Array) and v.base_data is not None:
+                    v.base_data.release()
+        self.batches = []
+
+    # ---- products ----
+    def _spot_args(self):
+        op = self.op
+        return [op.poles_gpu.data, np.int32(op.N_axes), self.ax_th.data, self.ax_ct.data, op.axis_count_gpu.data,
+                self.ax_ring.data, self.sigma_gpu.data, op.inv_sigma2_gpu.data, op.norm_factor_gpu.data,
+                op.intens_gpu.data, np.int32(bool(op.normalized)), op.kfac_gpu_or_dummy().data,
+                np.int32(op.ring_factors is not None), self.frames.data, self.ow.data]
+
+    def forward(self, ib, sino, Kstride, data, omegas=None, n_rows=None):
+        """data[r] += PF_batch(ib) sino[r] for all angles, or for the angles omegas (a device int32 array; sino rows
+        compact: row s is angle omegas[s]; data compact too when it has fewer rows than N_Omega)."""
+        op = self.op
+        b = self.batches[ib]
+        CP = self.C * self.P
+        Rs = int(op.N_Omega) if omegas is None else int(n_rows)
+        om = omegas if omegas is not None else self.ax_ring       # dummy
+        if self.tiled:
+            lt = self.ls_t
+            self.k_fwd_t(self.q, (-(-self.C // lt) * lt, -(-int(op.My) // SPMM_TY), Rs * self.P), (lt, 1, 1),
+                         sino.data, data.data, b["bptr"].data, b["fk"].data, b["fa"].data, b["fc0"].data,
+                         b["fnr"].data, om.data, np.int32(omegas is not None), np.int32(omegas is not None and int(data.shape[0]) < int(op.N_Omega)), np.int32(op.My), np.int32(self.C),
+                         np.int32(self.P), np.int32(Kstride), np.int32(b["k0"]), np.int32(self.nr), np.int32(b["LC"]),
+                         np.float32(self.e_lo), np.float32(self.de), np.int32(self.full), *self._spot_args(),
+                         cl.LocalMemory(lt * self.spot_bytes), cl.LocalMemory(4 * lt), cl.LocalMemory(4 * lt))
+            return
+        self.k_fwd(self.q, (-(-CP // self.ls) * self.ls, -(-int(op.My) // SPMM_TY), Rs), (self.ls, 1, 1),
+                   sino.data, data.data, b["bptr"].data, b["fk"].data, b["fa"].data, b["fc0"].data, b["fnr"].data,
+                   om.data, np.int32(omegas is not None), np.int32(omegas is not None and int(data.shape[0]) < int(op.N_Omega)), np.int32(op.My), np.int32(self.C), np.int32(self.P),
+                   np.int32(Kstride), np.int32(b["k0"]), np.int32(self.nr), np.int32(b["LC"]),
+                   np.float32(self.e_lo), np.float32(self.de), np.int32(self.full), *self._spot_args())
+
+    def adjoint(self, ib, data, sino, Kstride, alpha, omegas=None, n_rows=None):
+        """sino[r] = alpha PF_batch(ib)^T data[r] (rows as in forward)."""
+        op = self.op
+        b = self.batches[ib]
+        Rs = int(op.N_Omega) if omegas is None else int(n_rows)
+        om = omegas if omegas is not None else self.ax_ring
+        self.k_adj(self.q, (-(-b["Kb"] // self.ls) * self.ls, -(-int(op.My) // SPMM_TY), Rs), (self.ls, 1, 1),
+                   data.data, sino.data, np.float32(alpha), b["aptr"].data, b["aa"].data, b["ar"].data,
+                   b["ac0"].data, b["anr"].data, om.data, np.int32(omegas is not None), np.int32(omegas is not None and int(data.shape[0]) < int(op.N_Omega)), np.int32(op.My),
+                   np.int32(self.C), np.int32(self.P), np.int32(Kstride), np.int32(b["Kb"]), np.int32(b["k0"]),
+                   np.int32(self.nr), np.int32(b["LC"]), np.float32(self.e_lo), np.float32(self.de),
+                   np.int32(self.full), *self._spot_args())

@@ -84,7 +84,7 @@ class ApplyMixin:
         """The channels the native projector computes for a batch of Kb orientations: Kb rounded up to 4 in the
         sparse modes (the PF products read only the batch's channels), all K_batch_max with the dense GEMM (which
         reads every channel)."""
-        if self.pf_mode in ("sparse", "generated"):
+        if self.pf_mode in ("sparse", "generated", "spots"):
             return -(-int(Kb) // 4) * 4
         return self.K_batch_max
 
@@ -153,6 +153,9 @@ class ApplyMixin:
                 nch = self._radon_channels(Kb)
                 self.radon.gather(src, self._img_k, k_src, Kb, Kmax, nch)
                 self._sub_radon[m].forward(self._img_k, self.coeffs_sino_C, Kmax, nch)
+            if self.pf_mode == "spots":
+                self.pf_spots.forward(ib, self.coeffs_sino_C, Kmax, data, omegas=self._sub_omegas[m], n_rows=Rm)
+                return
             sb, compact = self._pf_batch_sub(ib, True, m)
             ls, chunk = self._spmm_setup()
             kc = min(Kb, chunk)
@@ -172,7 +175,9 @@ class ApplyMixin:
             self.radon.forward(self._img_k, self.coeffs_sino_C, Kmax, nch)
 
         # 2) PF matrix product, accumulated into data
-        if self.pf_mode in ("sparse", "generated"):
+        if self.pf_mode == "spots":
+            self.pf_spots.forward(ib, self.coeffs_sino_C, Kmax, data)
+        elif self.pf_mode in ("sparse", "generated"):
             sb = self._pf_batch(ib, forward=True)
             ls, chunk = self._spmm_setup()
             kc = min(Kb, chunk)
@@ -402,14 +407,17 @@ class ApplyMixin:
         if subset is not None:
             m = self._subset(subset)
             Rm = len(self.omega_subsets[m])
-            sb, compact = self._pf_batch_sub(ib, False, m)
-            ls, chunk = self._spmm_setup()
-            jc = min(CP, chunk)
-            self._sub_k["spmm_pf_adjoint_sub"](
-                self.queue, (-(-Kb // ls) * ls, -(-My // SPMM_TY), Rm), (ls, 1, 1), data.data, sb["row_ptr_a"].data,
-                sb["col_j"].data, sb["val_a"].data, self.coeffs_sino_C.data, self._sub_omegas[m].data, np.int32(My),
-                np.int32(Kb), np.int32(CP), np.int32(Kmax), np.float32(alpha), np.int32(jc),
-                cl.LocalMemory(4 * SPMM_TY * jc), np.int32(compact), np.int32(int(data.shape[0]) < R))
+            if self.pf_mode == "spots":
+                self.pf_spots.adjoint(ib, data, self.coeffs_sino_C, Kmax, alpha, omegas=self._sub_omegas[m], n_rows=Rm)
+            else:
+                sb, compact = self._pf_batch_sub(ib, False, m)
+                ls, chunk = self._spmm_setup()
+                jc = min(CP, chunk)
+                self._sub_k["spmm_pf_adjoint_sub"](
+                    self.queue, (-(-Kb // ls) * ls, -(-My // SPMM_TY), Rm), (ls, 1, 1), data.data, sb["row_ptr_a"].data,
+                    sb["col_j"].data, sb["val_a"].data, self.coeffs_sino_C.data, self._sub_omegas[m].data, np.int32(My),
+                    np.int32(Kb), np.int32(CP), np.int32(Kmax), np.float32(alpha), np.int32(jc),
+                    cl.LocalMemory(4 * SPMM_TY * jc), np.int32(compact), np.int32(int(data.shape[0]) < R))
             if self.projector == "fft":
                 self._sub_radon[m].backward(self.coeffs_sino_C, Kmax, target, k_target, Kb)
             else:
@@ -419,7 +427,9 @@ class ApplyMixin:
             return
 
         # 1) PF^T product -> coeffs_sino_C (R, My, Kmax)
-        if self.pf_mode in ("sparse", "generated"):
+        if self.pf_mode == "spots":
+            self.pf_spots.adjoint(ib, data, self.coeffs_sino_C, Kmax, alpha)
+        elif self.pf_mode in ("sparse", "generated"):
             sb = self._pf_batch(ib, forward=False)
             ls, chunk = self._spmm_setup()
             jc = min(CP, chunk)
