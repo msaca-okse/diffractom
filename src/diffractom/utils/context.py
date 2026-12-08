@@ -9,6 +9,7 @@ Without it, a GPU is preferred: one from its vendor's driver, then any other GPU
 CPU only when there is no GPU, with a warning (a CPU is about 80 times slower).
 """
 import os
+import sys
 import warnings
 
 import pyopencl as cl
@@ -57,6 +58,15 @@ def device_rank(device):
     return 0
 
 
+def _outside_package_level():
+    """The warnings stacklevel of the first caller outside diffractom (the user's line), seen from choose_device."""
+    package = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    frame, level = sys._getframe(2), 2
+    while frame is not None and os.path.abspath(frame.f_code.co_filename).startswith(package + os.sep):
+        frame, level = frame.f_back, level + 1
+    return level
+
+
 def choose_device(devices):
     """The device default_context uses when PYOPENCL_CTX is not set: the first of the best rank (device_rank), with
     a warning when that is a CPU."""
@@ -68,5 +78,5 @@ def choose_device(devices):
         warnings.warn(f"diffractom runs on the CPU ({best.platform.name.strip()}: {best.name.strip()}): no GPU "
                       "OpenCL device was found. A CPU is about 80 times slower than a GPU; on a cluster, run on a GPU "
                       "node. Set PYOPENCL_CTX to choose a device (this also silences the warning).",
-                      RuntimeWarning, stacklevel=3)
+                      RuntimeWarning, stacklevel=_outside_package_level())
     return best
