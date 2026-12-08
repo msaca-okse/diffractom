@@ -21,6 +21,19 @@
   Same iterates (bitwise). 14-15 % faster (V100: K 10000, 400 x 400, 4 epochs 65.2 -> 55.4 s; K 2000, 120 x 120,
   10 epochs 1.02 -> 0.88 s). `diagnostics_interval=1` gives the earlier behavior.
 
+### OSEM does not run out of GPU memory
+- `OSEM` plans its GPU memory before the run allocates anything (free device memory, 1.5 GB margin). It stores the
+  subset sensitivities A_m^T(w / g) that fit and recomputes the others (`store_sensitivities="auto"`, the new
+  default; before: all M, which ran out of memory on large problems: K 10000, 400 x 400 with 8 subsets needs 8 x
+  6.4 GB). When x does not fit on the GPU, or is larger than the device's largest buffer, it stays in host memory and
+  is streamed batch by batch (`resident="auto"`; `"all"` / `"none"` force one; dense layout without TV). A problem
+  that fits neither way raises MemoryError with the sizes before the run starts. Same iterates in every mode
+  (bitwise; the streamed run up to the rounding of the flat start level). `solver.engine.memory_plan` shows the plan.
+  The plan counts the compact subset arrays and the bfloat16 data storage; streaming works with both.
+- `SPDHG` streams the coefficient arrays when one of them is larger than the device's largest buffer (NVIDIA: a
+  quarter of the memory); before, `resident="auto"` tried to keep x on the GPU and failed with INVALID_BUFFER_SIZE
+  (K 10000, 600 x 600: 14.4 GB on a 48 GB L40S).
+
 ### Faster adjoint of the local operator
 - The adjoint PF product of `LocalSinglePhaseForwardOperator` shares each orientation patch's row among several
   work-items when a tile holds at most 16 patches (orientation batches up to 16): 2.6-7x faster adjoint at small

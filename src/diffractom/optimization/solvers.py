@@ -291,7 +291,9 @@ class OSEM(_Solver):
     subsets : the number of interleaved angle subsets (of the loss's fitted rows), a list of angle-index arrays, or
         None (MLEM over the fitted angles).
     options : passed to OSEMPoisson
-        (seed, store_sensitivities, tv_niter, compact, data_storage).
+        (seed, store_sensitivities, resident, tv_niter, compact, data_storage). Memory is planned before the run:
+        the subset sensitivities that fit are stored, x is streamed from host memory when it does not fit on the GPU
+        (see optimization.osem_poisson).
 
     run(n_epochs, x0=None, start_floor=0.01) -> x
     """

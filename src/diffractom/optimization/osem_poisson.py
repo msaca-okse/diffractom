@@ -40,10 +40,16 @@ Least squares and Huber (loss="least_squares" / "huber"): the multiplicative upd
 (the Huber weights om are those of iteratively reweighted least squares: the quadratic through the current residual
 majorizes the Huber function). Two subset adjoints per update instead of one; no step size; the same start.
 
-Memory: x and the back-projection (coefficient-sized, on the GPU), one sensitivity A_m^T(w / g) per subset
-(store_sensitivities=True; False recomputes it in every iteration: an extra subset adjoint), and the data-sized
-arrays: b and the background (if data-shaped) plus, for the Poisson loss with subsets, two arrays of one subset's rows
-(compact=True; 1 / M each), else three full ones. The coefficients are not streamed: they must fit on the GPU with these arrays.
+Memory, planned before the run allocates anything (from the free device memory, with a margin of MARGIN_GB): x and
+the back-projection (coefficient-sized) on the GPU; the data arrays: b and the background (if data-shaped; 2 bytes
+per point with data_storage="bfloat16") plus, for the Poisson loss with subsets, two arrays of one subset's rows
+(compact=True; 1 / M of a data array each), else three full ones; and the sensitivities A_m^T(w / g) of as many
+subsets as fit (store_sensitivities="auto"; the others are recomputed in every update of their subset: an extra
+subset adjoint; True: all subsets, False: none). When the coefficient arrays do not fit (or one is larger than the
+device's largest buffer), x stays in host memory and is streamed through the GPU batch by batch (resident="auto";
+"all" / "none" force one; dense layout without TV): per subset a forward pass (x up) and an update pass (x up and
+down, the subset's sensitivity recomputed per batch). Every choice gives the same iterates (the streamed run: up to
+the rounding of the flat start level). A problem that fits neither way raises MemoryError before the run starts.
 """
 import time
 
@@ -53,7 +59,11 @@ from pyopencl.elementwise import ElementwiseKernel
 
 from .poisson_term import PoissonTerm
 from .prox import support_mask_to_gpu
-from ..utils.arrays import as_host, check_device
+from .streaming import batch_pass, streamer_for
+from ..utils.arrays import as_host, check_device, supports_streaming
+from ..utils.device_memory import free_device_bytes
+
+MARGIN_GB = 1.5   # device memory the memory plan leaves free (the operator's scratch, the driver)
 
 
 class OSEMPoisson:
@@ -62,8 +72,8 @@ class OSEMPoisson:
     _legacy = False      # True in the deprecated public name (diffractom.OSEMPoisson): lam per subset
 
     def __init__(self, operator, *, subsets=8, lam=0.0, support="fov", eps_counts=1e-3, seed=0,
-                 store_sensitivities=True, loss="poisson", huber_delta=np.inf, tv=0.0, tv_niter=20, compact=True,
-                 data_storage="float32"):
+                 store_sensitivities="auto", loss="poisson", huber_delta=np.inf, tv=0.0, tv_niter=20, compact=True,
+                 data_storage="float32", resident="auto"):
         """subsets: the number of interleaved angle subsets, or a list of angle-index arrays (passed to
         operator.set_omega_subsets, as SPDHGPoisson's; evaluation.interleaved_subsets builds them from a held-out
         split; angles in no subset are not fitted), or None: MLEM over all angles (subset=None in the operator calls;
@@ -76,7 +86,9 @@ class OSEMPoisson:
         prediction and the EM ratio for the current subset's rows only (1 / M of a data array each; the same
         iterates; False: full data-sized arrays, as before diffractom 0.4.1). data_storage: "float32" or "bfloat16"
         (Poisson loss: b and a data-shaped background stored in 16 bits on the GPU, half their memory; see
-        PoissonTerm)."""
+        PoissonTerm). store_sensitivities ("auto", True, False) and resident ("auto": x on the GPU if it fits there,
+        else streamed from host memory; "all"; "none"): memory (module docstring); the plan of the last run is in
+        memory_plan."""
         if loss not in ("poisson", "least_squares", "huber"):
             raise ValueError("loss must be 'poisson', 'least_squares' or 'huber'")
         self.loss_kind = loss
@@ -100,11 +112,19 @@ class OSEMPoisson:
             raise ValueError("lam must be >= 0")
         self.eps_counts = float(eps_counts)
         self.rng = np.random.default_rng(seed)
-        self.store_sensitivities = bool(store_sensitivities)
         self.compact = bool(compact)
         if data_storage != "float32" and loss != "poisson":
             raise ValueError("data_storage='bfloat16' is for the Poisson loss")
         self.data_storage = data_storage
+        if isinstance(store_sensitivities, str) and store_sensitivities != "auto":
+            raise ValueError("store_sensitivities must be 'auto', True or False")
+        self.store_sensitivities = store_sensitivities if isinstance(store_sensitivities, str) \
+            else bool(store_sensitivities)
+        if resident not in ("auto", "all", "none"):
+            raise ValueError("resident must be 'auto', 'all' or 'none'")
+        self.resident = resident
+        self.memory_plan = None
+        self._st = None
         q = self.queue
         if getattr(operator, "coefficient_layout", "dense") == "local":
             self.mask = clarray.to_device(q, (np.asarray(operator.coefficient_mask()) > 0).astype(np.uint8))
@@ -166,6 +186,124 @@ class OSEMPoisson:
         else:
             self.op.adjoint_cl(r, out, subset=m)
 
+    def _compact(self, poisson):
+        """Compact subset data arrays in this run (compact=True, the Poisson loss, M > 1 subsets, an operator with
+        subset_data_shape)."""
+        return (self.compact and poisson and self.subsets is not None and self.M > 1
+                and hasattr(self.op, "subset_data_shape"))
+
+    def _plan(self, on_gpu, cshape, dshape, poisson, inputs):
+        """The memory plan of a run (module docstring): {"streamed", "sensitivities_stored", "free_gb",
+        "coefficient_gb"}. Raises MemoryError when the problem fits neither on the GPU nor streamed."""
+        op, dev, M = self.op, self.queue.device, self.M
+        gb = 1024 ** 3
+        npts = int(np.prod(dshape))
+        coef, data = 4 * int(np.prod(cshape)), 4 * npts
+        free = dev.global_mem_size - op.device_bytes()   # the operator's buffers may not be committed yet
+        nvml = free_device_bytes(dev)
+        if nvml is not None:
+            free = min(free, nvml)
+        free -= int(MARGIN_GB * gb)
+        max_buf = int(dev.max_mem_alloc_size)
+        # data arrays. Poisson: the inputs PoissonTerm stores (b and the background in 2 bytes per point with
+        # data_storage="bfloat16", converted also when given on the GPU; float32 inputs given on the GPU are used in
+        # place) and the temporaries: compact, the prediction and the ratio of one subset's rows (+ w / g of them
+        # when streamed), else the prediction, the ratio and w / g. Least squares, Huber: the prediction, two IRLS
+        # arrays, the data and the weights.
+        if poisson:
+            b16 = self.data_storage == "bfloat16"
+            bufs = []
+            for a, half in zip(inputs, (True, False, False, True)):     # b, weights, gain, background
+                if a is None:
+                    continue
+                if half and b16:
+                    bufs.append(2 * int(np.size(a)))
+                elif not isinstance(a, clarray.Array):
+                    bufs.append(4 * int(np.size(a)))
+            part = 4 * max(len(s_) for s_ in self.subsets) * (npts // dshape[0]) if self._compact(poisson) else 0
+            data_need = sum(bufs) + (2 * part if part else 3 * data)
+            data_need_streamed = data_need + part
+            largest = max(bufs + [part if part else data])
+        else:
+            data_need = data_need_streamed = 5 * data
+            largest = data
+        if largest > max_buf:
+            raise MemoryError(f"OSEM: a data array ({largest / gb:.2f} GB) is larger than the device's largest "
+                              f"buffer ({max_buf / gb:.2f} GB); bin the data (fewer angles, eta bins or translations)")
+        # coefficient-sized arrays besides the stored sensitivities: x (unless given on the GPU), the
+        # back-projection, one sensitivity (Poisson) or the ISRA denominator, and with TV x_EM, the metric, the TV
+        # step's three arrays and the support mask of its value
+        n_core = (0 if on_gpu else 1) + 2 + (6 if self.tv > 0 else 0)
+        fits = coef <= max_buf and data_need + n_core * coef <= free
+        streamable = supports_streaming(op) and self.tv == 0 and not on_gpu
+        if on_gpu or self.resident == "all":
+            streamed = False
+        elif self.resident == "none":
+            streamed = True
+        else:
+            streamed = not fits and streamable
+        if streamed and not streamable:
+            raise ValueError("resident='none' (x streamed from host memory) needs a NumPy x0, an operator with "
+                             "orientation batches and the dense layout, and no TV")
+        plan = {"streamed": streamed, "sensitivities_stored": 0, "free_gb": free / gb, "coefficient_gb": coef / gb}
+        if streamed:
+            st = streamer_for(op)   # allocates its staging buffers (counted below)
+            batch = 4 * op.Nx * op.Ny * op.K_batch_max
+            need = data_need_streamed + 3 * batch          # the batch's back-projection, sensitivity, ones (flat start)
+            if st.nbytes() + need > free:
+                raise MemoryError(f"OSEM: even with x streamed from host memory the GPU needs {need / gb:.2f} GB "
+                                  f"(data-sized arrays) + {st.nbytes() / gb:.2f} GB (staging), {free / gb:.2f} GB "
+                                  f"free after a {MARGIN_GB} GB margin; bin the data, or build the operator with a "
+                                  f"smaller max_gb (smaller orientation batches)")
+            self._st = st
+            return plan
+        if not fits:
+            hint = ("; pass a NumPy x0 to stream it from host memory" if on_gpu and supports_streaming(op)
+                    and self.tv == 0 else "; with TV OSEM runs on the GPU only (SPDHG with TV streams)"
+                    if self.tv > 0 else "; resident='auto' streams x from host memory" if streamable else "")
+            big = (f"one coefficient array ({coef / gb:.2f} GB) is larger than the device's largest buffer "
+                   f"({max_buf / gb:.2f} GB)" if coef > max_buf else
+                   f"{n_core} coefficient arrays of {coef / gb:.2f} GB and {data_need / gb:.2f} GB of data arrays "
+                   f"need {(n_core * coef + data_need) / gb:.2f} GB, {free / gb:.2f} GB free after a {MARGIN_GB} GB "
+                   f"margin")
+            raise MemoryError(f"OSEM: the arrays do not fit on the GPU: {big}{hint}")
+        if poisson and self.store_sensitivities is not False:
+            spare = free - data_need - n_core * coef     # for the sensitivities beyond the one counted
+            if (M - 1) * coef <= spare:
+                plan["sensitivities_stored"] = M
+            elif self.store_sensitivities is True:
+                raise MemoryError(f"OSEM: store_sensitivities=True needs {M} sensitivity arrays of {coef / gb:.2f} GB, "
+                                  f"{(spare + coef) / gb:.2f} GB free for them; store_sensitivities='auto' stores "
+                                  f"those that fit and recomputes the others")
+            else:
+                plan["sensitivities_stored"] = int(max(spare, 0) // coef)
+        return plan
+
+    def _fwd_streamed(self, xh, out, sub):
+        """out = A_sub x (sub None: all angles) with x in host memory (flat), batch by batch."""
+        op, st = self.op, self._st
+        kmax = op.K_batch_max
+        if sub is None:
+            out.fill(0.0)
+        else:
+            op.zero_subset_rows(out, sub)
+        batch_pass(st, [(xh, st.pin_up["x"], st.xs)], [],
+                   lambda ib, s, n: op._direct_batch(st.xs[s], 0, kmax, ib, out, sub))
+
+    def _update_streamed(self, xh, sub, r, num2, back, aux, lam_m, poisson):
+        """The EM (Poisson; aux: the sensitivity A_sub^T(w / g) of the batch, num2 = w / g) or ISRA (aux: the
+        denominator, num2 the weighted prediction) update of x in host memory, batch by batch."""
+        op, st = self.op, self._st
+        kmax, pm = op.K_batch_max, np.uint64(self.pmask)
+
+        def compute(ib, s, n):
+            xs = st.xs[s]
+            op._adjoint_batch(r, ib, back, 0, kmax, sub)
+            op._adjoint_batch(num2, ib, aux, 0, kmax, sub)
+            kern = self._update if poisson else self._isra
+            kern(xs[:n], back[:n], aux[:n], self.mask, pm, lam_m)
+        batch_pass(st, [(xh, st.pin_up["x"], st.xs)], [(xh, st.pin_dn["x"], st.xs)], compute)
+
     def run(self, x0, b, n_epochs, *, weights=None, gain=None, background=None, start_floor=0.01, verbose=0,
             diagnostics_interval=1, callback=None):
         """n_epochs passes over all subsets. x0: a pyopencl array (updated in place and returned) or a NumPy array (a
@@ -177,58 +315,88 @@ class OSEMPoisson:
         value whose prediction matches the fitted data's total (background subtracted), as MLEM does.
 
         Diagnostics: the deviance on the fitted angles (a full forward each time) every diagnostics_interval epochs
-        and at the end, in iter_stats (epoch, f, time) and final_f; diagnostics_interval=0: none (final_f None). callback(epoch, x, stats) after every epoch
-        (x a host copy for a NumPy x0); a true return value stops the run."""
+        and at the end, in iter_stats (epoch, f, time) and final_f; diagnostics_interval=0: none (final_f None).
+        callback(epoch, x, stats) after every epoch (x a host copy for a NumPy x0; with x streamed, the solver's own
+        host array); a true return value stops the run. Memory: module docstring (memory_plan: the plan of this run)."""
         t0 = time.perf_counter()
         q, op = self.queue, self.op
         cshape, dshape = tuple(op.coeff_shape), tuple(op.data_shape)
         on_gpu = isinstance(x0, clarray.Array)
-        x = check_device(x0, cshape, "x0") if on_gpu else clarray.to_device(q, as_host(x0, cshape, "x0"))
+        poisson = self.loss_kind == "poisson"
+        plan = self.memory_plan = self._plan(on_gpu, cshape, dshape, poisson, (b, weights, gain, background))
+        streamed = plan["streamed"]
+        if on_gpu:
+            x = check_device(x0, cshape, "x0")
+        elif streamed:
+            x = None
+        else:
+            x = clarray.to_device(q, as_host(x0, cshape, "x0"))
         fit = None
         if self.subsets is not None:
             fit = np.zeros(dshape[0], bool)
             for s in self.subsets:
                 fit[np.asarray(s, np.int64)] = True
-        poisson = self.loss_kind == "poisson"
         # the weights per subset update (module docstring); the deprecated name keeps lam per subset (<= 0.3)
         lam_m = np.float32(self.lam if self._legacy else self.lam / self.M)
         # compact (Poisson with subsets): the prediction and the ratio hold the current subset's rows only
         # (operator.subset_data_shape), so these temporaries take 1 / M of a data array each
-        compact = (self.compact and poisson and self.subsets is not None and self.M > 1
-                   and hasattr(op, "subset_data_shape"))
+        compact = self._compact(poisson)
+        # back-projection, sensitivities and the ISRA denominator: coefficient-sized, or batch-sized when streamed
+        csz = (op.Nx * op.Ny * op.K_batch_max,) if streamed else cshape
+        n_keep = plan["sensitivities_stored"]
+
+        def wg_rows(m, buf):
+            """w / g on the data rows of subset m (compact: computed into buf), else the full array."""
+            if not compact:
+                return wg
+            v = sub_view(buf, m)
+            pt.weight_over_gain(v, rows_d[m])
+            return v
+
+        def sensitivity(m):
+            """The sensitivity of subset m: stored, or recomputed into the spare buffer."""
+            if m < n_keep:
+                return sens[m]
+            self._adj(wg_rows(m, rbuf), sens[-1], m)
+            return sens[-1]
+
+        def subset_of(m):
+            return None if self.subsets is None else m
+
+        def views(m):
+            """The prediction and the ratio of subset m's update (compact: views of its rows)."""
+            return (sub_view(pbuf, m), sub_view(rbuf, m)) if compact else (pred, r)
+
+        def em_ratio(m, pv, rv):
+            if compact:
+                pt.em_ratio(pv, rv, rows_d[m])
+            else:
+                pt.em_ratio(pv, rv)
+
+        wg = wbuf = pbuf = rbuf = None
         if compact:
             row = int(np.prod(dshape[1:]))
             nmax = max(len(s_) for s_ in self.subsets)
             pbuf = clarray.empty(q, (nmax * row,), np.float32)
             rbuf = clarray.empty(q, (nmax * row,), np.float32)
+            if streamed:      # w / g of the subset's rows during the streamed update pass (rbuf holds the ratio)
+                wbuf = clarray.empty(q, (nmax * row,), np.float32)
             rows_d = [clarray.to_device(q, np.asarray(s_, np.int32)) for s_ in self.subsets]
             sub_view = lambda buf, m: buf[:len(self.subsets[m]) * row].reshape((len(self.subsets[m]),) + dshape[1:])
             pred = r = None
         else:
             pred = clarray.zeros(q, dshape, np.float32)
             r = clarray.empty(q, dshape, np.float32)
-        back = clarray.empty(q, cshape, np.float32)
+        back = clarray.empty(q, csz, np.float32)
         if poisson:
             pt = PoissonTerm(q, dshape, b, weights, gain, background, fit, self.eps_counts,
                              storage=self.data_storage)
-            n_sens = self.M if self.store_sensitivities else 1
-            sens = [clarray.empty(q, cshape, np.float32) for _ in range(n_sens)]
-            if compact:
-                wg = None
-
-                def sens_of(m, out):           # A_m^T (w / g) through the compact ratio buffer
-                    rv = sub_view(rbuf, m)
-                    pt.weight_over_gain(rv, rows_d[m])
-                    self._adj(rv, out, m)
-            else:
+            if not compact:
                 wg = clarray.empty(q, dshape, np.float32)
                 pt.weight_over_gain(wg)
-
-                def sens_of(m, out):
-                    self._adj(wg, out, m)
-            if self.store_sensitivities:
-                for m in range(self.M):
-                    sens_of(m, sens[m])
+            sens = [clarray.empty(q, csz, np.float32) for _ in range(n_keep if n_keep == self.M else n_keep + 1)]
+            for m in range(n_keep):
+                self._adj(wg_rows(m, rbuf), sens[m], m)
         else:  # least squares / Huber: c = b - bg, data-shaped weights (0 on the angles not fitted)
             from ..optimization.losses import _broadcast
             bh = np.asarray(b.get() if isinstance(b, clarray.Array) else b, np.float32).reshape(dshape)
@@ -242,7 +410,7 @@ class OSEMPoisson:
             c_dev = clarray.to_device(q, np.ascontiguousarray(ch, np.float32))
             w_dev = clarray.to_device(q, np.ascontiguousarray(wh, np.float32))
             r2 = clarray.empty(q, dshape, np.float32)
-            den = clarray.empty(q, cshape, np.float32)
+            den = clarray.empty(q, csz, np.float32)
             delta = np.float32(self.huber_delta if np.isfinite(self.huber_delta) else np.finfo(np.float32).max)
 
         def full_value():
@@ -251,11 +419,27 @@ class OSEMPoisson:
                 f_ = 0.0
                 for m_ in range(self.M):
                     pv = sub_view(pbuf, m_)
-                    op.direct_cl(x, pv, subset=m_)
+                    if streamed:
+                        self._fwd_streamed(xh, pv, m_)
+                    else:
+                        op.direct_cl(x, pv, subset=m_)
                     f_ += pt.deviance(pv, rows_d[m_])
                 return f_
-            op.direct_cl(x, pred)
+            if streamed:
+                self._fwd_streamed(xh, pred, None)
+            else:
+                op.direct_cl(x, pred)
             return data_value(pred)
+
+        def fitted_total():
+            """The sum over the fitted data of (w / g)(b - bg) (the flat start)."""
+            if compact or pt.storage != "float32":
+                return pt.fitted_total()
+            tot = float(clarray.dot(wg, pt.b, dtype=np.float64).get())
+            if pt.pbg:
+                tot -= float((wg.get().ravel().astype(np.float64)
+                              * np.resize(pt.bg.get(), int(np.prod(dshape)))).sum())
+            return tot
 
         def data_value(p_):
             if poisson:
@@ -271,40 +455,37 @@ class OSEMPoisson:
 
         # start
         n = int(np.prod(cshape))
-        xh = x.get().ravel()
-        allowed = np.resize(self.mask.get().astype(bool), n) if self.pmask else np.ones(n, bool)
-        xh = np.where(allowed, xh, 0.0)
-        if start_floor:
-            pos = xh[xh > 0]
-            if pos.size:
-                floor = float(start_floor) * float(np.median(pos))
-            elif not poisson:
-                # flat start c minimizing the weighted misfit of c A 1: c = <A 1, w (b - bg)> / <A 1, w A 1>
-                ones = clarray.to_device(q, allowed.astype(np.float32).reshape(cshape))
-                op.direct_cl(ones, pred)
-                num_ = float(clarray.dot(pred * w_dev, c_dev, dtype=np.float64).get())
-                den_ = float(clarray.dot(pred * w_dev, pred, dtype=np.float64).get())
-                floor = max(num_, 0.0) / den_ if den_ > 0 else 1.0
-                floor = floor if floor > 0 else 1.0
-            else:
-                # flat start c: c sum_j (A_fit^T(w/g))_j = sum_fitted (w/g)(b - bg), the sum over the allowed j
-                st = 0.0
-                for m in range(self.M):
-                    if not self.store_sensitivities:
-                        sens_of(m, sens[0])
-                    st += float(sens[m if self.store_sensitivities else 0].get().ravel()[allowed].sum(dtype=np.float64))
-                if compact or pt.storage != "float32":
-                    tot = pt.fitted_total()
+        if streamed:
+            xh = self._streamed_start(x0, cshape, start_floor, pred, None if poisson else (c_dev, w_dev),
+                                      (lambda m: wg_rows(m, wbuf)) if poisson else None,
+                                      fitted_total if poisson else None, sens[-1] if poisson else None)
+        else:
+            xh = x.get().ravel()
+            allowed = np.resize(self.mask.get().astype(bool), n) if self.pmask else np.ones(n, bool)
+            xh = np.where(allowed, xh, 0.0)
+            if start_floor:
+                pos = xh[xh > 0]
+                if pos.size:
+                    floor = float(start_floor) * float(np.median(pos))
+                elif not poisson:
+                    # flat start c minimizing the weighted misfit of c A 1: c = <A 1, w (b - bg)> / <A 1, w A 1>
+                    ones = clarray.to_device(q, allowed.astype(np.float32).reshape(cshape))
+                    op.direct_cl(ones, pred)
+                    num_ = float(clarray.dot(pred * w_dev, c_dev, dtype=np.float64).get())
+                    den_ = float(clarray.dot(pred * w_dev, pred, dtype=np.float64).get())
+                    floor = max(num_, 0.0) / den_ if den_ > 0 else 1.0
+                    floor = floor if floor > 0 else 1.0
                 else:
-                    tot = float(clarray.dot(wg, pt.b, dtype=np.float64).get())
-                    if pt.pbg:
-                        tot -= float((wg.get().ravel().astype(np.float64)
-                                      * np.resize(pt.bg.get(), int(np.prod(dshape)))).sum())
-                floor = max(tot, 0.0) / st if st > 0 else 1.0
-            xh = np.where(allowed, np.maximum(xh, floor), 0.0)
-            self.start_floor_used = floor
-        x.set(xh.astype(np.float32).reshape(cshape))
-        xmin = np.float32(1e-3 * float(xh[allowed].mean()) if allowed.any() else 0.0)
+                    # flat start c: c sum_j (A_fit^T(w/g))_j = sum_fitted (w/g)(b - bg), the sum over the allowed j
+                    st = 0.0
+                    for m in range(self.M):
+                        st += float(sensitivity(m).get().ravel()[allowed].sum(dtype=np.float64))
+                    tot = fitted_total()
+                    floor = max(tot, 0.0) / st if st > 0 else 1.0
+                xh = np.where(allowed, np.maximum(xh, floor), 0.0)
+                self.start_floor_used = floor
+            x.set(xh.astype(np.float32).reshape(cshape))
+            xmin = np.float32(1e-3 * float(xh[allowed].mean()) if allowed.any() else 0.0)
 
         self.iter_stats = []
         f = None
@@ -312,22 +493,21 @@ class OSEMPoisson:
             order = self.rng.permutation(self.M) if self.M > 1 else [0]
             for m in order:
                 m = int(m)
-                if compact:
-                    pv, rv = sub_view(pbuf, m), sub_view(rbuf, m)
-                    self._fwd(x, pv, m)
-                    pt.em_ratio(pv, rv, rows_d[m])
-                    self._adj(rv, back, m)
-                else:
-                    self._fwd(x, pred, m)
-                if poisson:
-                    if not compact:
-                        pt.em_ratio(pred, r)
-                        self._adj(r, back, m)
-                    if self.store_sensitivities:
-                        s = sens[m]
+                pv, rv = views(m)
+                if streamed:
+                    self._fwd_streamed(xh, pv, subset_of(m))
+                    if poisson:
+                        em_ratio(m, pv, rv)
+                        self._update_streamed(xh, subset_of(m), rv, wg_rows(m, wbuf), back, sens[-1], lam_m, True)
                     else:
-                        sens_of(m, sens[0])
-                        s = sens[0]
+                        self._irls(r, r2, pred, c_dev, w_dev, delta)
+                        self._update_streamed(xh, subset_of(m), r, r2, back, den, lam_m, False)
+                    continue
+                self._fwd(x, pv, m)
+                if poisson:
+                    em_ratio(m, pv, rv)
+                    self._adj(rv, back, m)
+                    s = sensitivity(m)
                 else:
                     self._irls(r, r2, pred, c_dev, w_dev, delta)
                     self._adj(r, back, m)
@@ -346,16 +526,64 @@ class OSEMPoisson:
                 f = full_value()
                 stats["f"] = f
                 if self.lam or tvm is not None:
-                    stats["obj"] = f + self.lam * float(clarray.sum(x, dtype=np.float64).get()) + (
-                        self.tv * self._tv_value(tvm, x) if tvm is not None else 0.0)
+                    xsum = float(xh.sum(dtype=np.float64)) if streamed else \
+                        float(clarray.sum(x, dtype=np.float64).get())
+                    stats["obj"] = f + self.lam * xsum + (self.tv * self._tv_value(tvm, x) if tvm is not None else 0.0)
                 if verbose:
                     print(f"OSEM epoch {ep + 1}: deviance {f:.6g} ({stats['time']:.1f} s)", flush=True)
             self.iter_stats.append(stats)
-            if callback is not None and callback(ep + 1, x if on_gpu else x.get(), stats):
-                break
+            if callback is not None:
+                xc = xh.reshape(cshape) if streamed else x if on_gpu else x.get()
+                if callback(ep + 1, xc, stats):
+                    break
         if f is None and diagnostics_interval:
             f = full_value()
         self.final_f = f              # None with diagnostics_interval=0 (no extra full forward)
         if tvm is not None:
             tvm.free()
+        if streamed:
+            return xh.reshape(cshape)
         return x if on_gpu else x.get()
+
+    def _streamed_start(self, x0, cshape, start_floor, pred, ls, wg_of, total, sens_b):
+        """The start of a streamed run (as in run: x0 on the allowed coefficients, at least start_floor x the median
+        of its positive ones, or flat) as a new flat host array. Least squares / Huber: ls = (c, w) on the GPU;
+        Poisson: wg_of(m) w / g on the rows of subset m, total() the fitted total, sens_b a batch-sized buffer."""
+        op, q, st = self.op, self.queue, self._st
+        npix, kmax = op.Nx * op.Ny, op.K_batch_max
+        xh = np.array(as_host(x0, cshape, "x0"), np.float32).reshape(-1)
+        X = xh.reshape(-1, npix)
+        inside = self.mask.get().astype(bool) if self.pmask else np.ones(npix, bool)
+        X[:, ~inside] = 0.0
+        if not start_floor:
+            return xh
+        pos = xh[xh > 0]
+        if pos.size:
+            floor = float(start_floor) * float(np.median(pos))
+        elif wg_of is None:
+            # flat start c = <A 1, w (b - bg)> / <A 1, w A 1>, A 1 over the allowed coefficients
+            c_dev, w_dev = ls
+            ones = clarray.to_device(q, np.tile(inside.astype(np.float32), kmax))
+            pred.fill(0.0)
+            for ib in range(len(op.batches)):
+                op._direct_batch(ones, 0, kmax, ib, pred, None)
+            num_ = float(clarray.dot(pred * w_dev, c_dev, dtype=np.float64).get())
+            den_ = float(clarray.dot(pred * w_dev, pred, dtype=np.float64).get())
+            floor = max(num_, 0.0) / den_ if den_ > 0 else 1.0
+            floor = floor if floor > 0 else 1.0
+            del ones
+        else:
+            # flat start c: c sum_j (A_fit^T(w/g))_j = sum_fitted (w/g)(b - bg), per batch
+            tot_s = 0.0
+            for m in range(self.M):
+                sub = None if self.subsets is None else m
+                wv = wg_of(m)
+                for ib, bt in enumerate(op.batches):
+                    op._adjoint_batch(wv, ib, sens_b, 0, kmax, sub)
+                    nb = npix * bt["K_batch"]
+                    tot_s += float(sens_b[:nb].get().reshape(-1, npix)[:, inside].sum(dtype=np.float64))
+            tot = total()
+            floor = max(tot, 0.0) / tot_s if tot_s > 0 else 1.0
+        X[:, inside] = np.maximum(X[:, inside], floor)
+        self.start_floor_used = floor
+        return xh
