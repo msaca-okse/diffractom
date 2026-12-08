@@ -7,21 +7,8 @@ not synchrotron-size data.
 
 ## Install
 
-The simplest route is one conda environment where pyopencl and PoCL both come from conda-forge. It works on Linux
-(x86_64, aarch64), macOS (Intel and Apple silicon) and Windows. From the repository root:
-
-```bash
-conda env create -f environment-cpu.yml
-conda activate diffractom-cpu
-pip install -e ".[examples]"
-```
-
-`environment-cpu.yml` is `environment.yml` with PoCL added and pyopencl taken from conda-forge (the pip wheel of
-pyopencl does not see a conda PoCL by itself). pyclblast is built from source by pip against the CLBlast of the
-environment; it needs a C++ compiler and the environment activated (CMake finds CLBlast through it).
-
-On Linux x86_64 there is also a pip-only route: `pip install "pyopencl[pocl]"` installs the PoCL binary
-distribution with pyopencl.
+Nothing extra: the environment of {doc}`install` contains PoCL, so the same installation runs on a GPU where there
+is one and on the CPU where there is not. Tested on Linux (x86_64).
 
 Check that the CPU appears as an OpenCL device:
 
@@ -31,10 +18,24 @@ python -c "import pyopencl as cl; print([d.name for p in cl.get_platforms() for 
 
 The check script of {doc}`install` then runs as on a GPU.
 
+Other systems: conda-forge has PoCL and pyopencl for macOS and Windows too, but not `ocl-icd-system` (delete that
+line from `environment.yml`), and it has no CLBlast for Apple-silicon Macs, which pyclblast needs (Homebrew has
+one). Neither is tested yet.
+
 ## Choosing the device
 
-With several OpenCL devices (a GPU and PoCL, say), set `PYOPENCL_CTX`, e.g. `PYOPENCL_CTX=0` for the first platform,
-or pass `ctx=` and `queue=` to the operator. diffractom creates one context per process.
+Without `PYOPENCL_CTX`, diffractom picks a GPU from its vendor's driver, then any other GPU, and the CPU only when
+there is no GPU. Then it warns, once per process:
+
+```text
+RuntimeWarning: diffractom runs on the CPU (Portable Computing Language: cpu-haswell-...): no GPU OpenCL device
+was found. A CPU is about 80 times slower than a GPU; on a cluster, run on a GPU node. Set PYOPENCL_CTX to choose
+a device (this also silences the warning).
+```
+
+On a cluster this usually means the script ran on a login node or in a CPU queue. To use a device on purpose, set
+`PYOPENCL_CTX` (e.g. `PYOPENCL_CTX=0` for the first platform; the list above shows the order) or pass `ctx=` and
+`queue=` to the operator; neither warns. diffractom creates one context per process.
 
 PoCL uses all cores by default. Environment variables:
 
