@@ -71,7 +71,7 @@ def odf(mode, b, angles):
         t0 = time.perf_counter()
         op = orig(*a, **kw)
         op.queue.finish()
-        info.append(dict(K=op.K, pf_mode=op.pf_mode, pf_MB=pf_bytes(op) / 2**20, op_MB=op.nbytes() / 2**20,
+        info.append(dict(K=op.K, pf_mode=op.pf_mode, pf_MB=pf_bytes(op) / 2**20, op_MB=op.device_bytes() / 2**20,
                          build_s=time.perf_counter() - t0))
         return op
     ob.bulk_operator = wrapped
