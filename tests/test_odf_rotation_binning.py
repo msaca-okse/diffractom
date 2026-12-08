@@ -102,6 +102,19 @@ def test_reconstruct_odf_rotation_binning():
             reconstruct_odf(CFG72, mat, b, weights=w, rotation_binning=bad, **kw)
 
 
+def test_rotation_binning_changes_between_levels(monkeypatch):
+    """"auto" may pick another k at every level: each level bins the full data (here k 2, then 3)."""
+    pytest.importorskip("orix")
+    from diffractom import odf_basis
+    mat, b, w, kw = _problem()
+    picks = iter([2, 3])
+    monkeypatch.setattr(odf_basis, "_auto_rotation_binning", lambda *a, **k: (next(picks), kw["ctx"], kw["queue"]))
+    levels = odf_basis.reconstruct_odf(CFG72, mat, b, weights=w, rotation_binning="auto", **kw)
+    assert [lv.rotation_binning for lv in levels] == [2, 3]
+    ref = odf_basis.reconstruct_odf(CFG72, mat, b, weights=w, rotation_binning=2, **kw)
+    _same(levels[:1], ref[:1])
+
+
 def test_auto_rotation_binning_budget():
     """The auto search: k 1 when the PF fits the budget, the coarsest allowed (10 deg: k 4) when nothing does."""
     pytest.importorskip("orix")

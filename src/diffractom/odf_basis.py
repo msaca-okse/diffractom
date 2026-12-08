@@ -442,7 +442,7 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing=np.deg2rad(4.0), 
 
     def problem(k):
         if k not in problems:
-            cfg_k, b_k, n_k = bin_rotations(cfg, b, k, material)
+            cfg_k, b_k, n_k = bin_rotations(cfg, problems[1][1], k, material)  # (b is the last level's data)
             problems[k] = (cfg_k, b_k, float(np.linalg.norm(b_k[:, 0] * (1.0 if wseg is None else wseg))), n_k)
         return problems[k]
 
