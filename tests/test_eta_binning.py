@@ -64,12 +64,13 @@ def test_eta_binned_cfg():
         eta_binned_cfg(_cfg(), 5)
 
 
-@pytest.mark.parametrize("kind,f", [("dense", 2), ("dense", 3), ("local", 4)])
+@pytest.mark.parametrize("kind,f", [("dense", 2), ("dense", 3), ("local", 4), ("dense_pf", 2)])
 def test_spread_and_adjoint(kind, f):
     from diffractom import EtaBinnedOperator, eta_binned_cfg
     ctx, queue = _context()
-    make = _dense if kind == "dense" else _local
-    inner = make(ctx, queue, eta_binned_cfg(_cfg(), f))
+    c = eta_binned_cfg(_cfg(), f)
+    inner = _dense(ctx, queue, c) if kind == "dense" else _local(ctx, queue, c) if kind == "local" else \
+        _dense(ctx, queue, c, pf_mode="dense")     # no omega subsets: calls on all rows in one piece
     op = EtaBinnedOperator(inner, f)
     assert op.data_shape == (30, 21, N_ETA, 3) and op.N_eta == N_ETA
     x = _x(inner)

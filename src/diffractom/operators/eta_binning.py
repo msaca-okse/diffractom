@@ -116,6 +116,7 @@ class EtaBinnedOperator:
         self._k = {n: cl.Kernel(self._prg, n) for n in ("eb_spread", "eb_sum", "eb_zero")}
         self._rows_all = clarray.to_device(self.queue, np.arange(self.N_Omega, dtype=np.int32))
         self._gacc = self._bacc = None
+        self._chunking = False
         self.n_chunks = int(n_chunks)
         old = getattr(operator, "omega_subsets", None)
         if old is None:
@@ -127,19 +128,30 @@ class EtaBinnedOperator:
     def set_omega_subsets(self, subsets):
         """As the inner operator's (a number: interleaved subsets); the inner operator also gets the rows in no
         subset as one more, for calls on all rows."""
+        subsets = self._set(subsets)
+        self.n_user = len(subsets)
+        return subsets
+
+    def _set(self, subsets):
         if np.isscalar(subsets):
             subsets = [np.arange(m, self.N_Omega, int(subsets)) for m in range(int(subsets))]
         subsets = [np.unique(np.asarray(s, np.int64)) for s in subsets]
         rest = np.setdiff1d(np.arange(self.N_Omega), np.concatenate(subsets))
         self._full = subsets + ([rest] if rest.size else [])
-        self.n_user = len(subsets)
-        self._apply_subsets()
+        self._apply_subsets(user=True)
         return subsets
 
-    def _apply_subsets(self):
+    def _apply_subsets(self, user=False):
+        self._whole = False
         old = getattr(self.op, "omega_subsets", None)
         if old is None or len(old) != len(self._full) or not all(np.array_equal(a, b) for a, b in zip(old, self._full)):
-            self.op.set_omega_subsets(self._full)
+            try:
+                self.op.set_omega_subsets(self._full)
+            except NotImplementedError:
+                if user and not self._chunking:
+                    raise
+                # an operator without omega subsets (pf_mode "dense"): calls on all rows in one piece
+                self._full, self._whole = [np.arange(self.N_Omega)], True
         self._rows_sub = [clarray.to_device(self.queue, np.asarray(s, np.int32)) for s in self._full]
         n = max(len(s) for s in self._full) * self.My * (self.N_seg // self.f)
         key = self.ctx.int_ptr
@@ -149,12 +161,17 @@ class EtaBinnedOperator:
             _SCRATCH[key] = clarray.empty(self.queue, (n,), np.float32)
 
     def release_omega_subsets(self):
-        """Drop the user's subsets: calls on all rows run over n_chunks interleaved chunks."""
-        self.set_omega_subsets(min(self.n_chunks, self.N_Omega))
+        """Drop the user's subsets: calls on all rows run over n_chunks interleaved chunks (in one piece for an
+        inner operator without omega subsets)."""
+        self._chunking = True
+        try:
+            self._set(min(self.n_chunks, self.N_Omega))
+        finally:
+            self._chunking = False
         self.n_user = 0
 
     def _ensure(self):
-        if getattr(self.op, "omega_subsets", None) is None:
+        if not self._whole and getattr(self.op, "omega_subsets", None) is None:
             self._apply_subsets()
 
     @property
@@ -207,7 +224,7 @@ class EtaBinnedOperator:
         co = int(self._compact(data, subset))
         for m in self._subsets_of(subset):
             t = self._view(m)
-            self.op.direct_cl(coeffs, t, subset=m)
+            self.op.direct_cl(coeffs, t, subset=None if self._whole else m)
             self._spread(data, t, self._rows_sub[m], cin=1, cout=co, add=int(accumulate))
         return data
 
@@ -218,11 +235,11 @@ class EtaBinnedOperator:
             t = self._view(m)
             self._sum(t, data, self._rows_sub[m], cin=ci, cout=1)
             if j == 0:
-                self.op.adjoint_cl(t, coeffs, subset=m)
+                self.op.adjoint_cl(t, coeffs, subset=None if self._whole else m)
             else:
                 if self._gacc is None or self._gacc.shape != coeffs.shape:
                     self._gacc = clarray.empty_like(coeffs)
-                self.op.adjoint_cl(t, self._gacc, subset=m)
+                self.op.adjoint_cl(t, self._gacc, subset=None if self._whole else m)
                 coeffs += self._gacc
         return coeffs
 
@@ -233,7 +250,7 @@ class EtaBinnedOperator:
         for m in self._subsets_of(subset):
             t = self._view(m)
             t.fill(0.0)
-            self.op._direct_batch(src, k_src, K_src, ib, t, m)
+            self.op._direct_batch(src, k_src, K_src, ib, t, None if self._whole else m)
             self._spread(data, t, self._rows_sub[m], cin=1, cout=co, add=1)
 
     def _adjoint_batch(self, data, ib, target, k_target, K_target, subset=None):
@@ -243,7 +260,7 @@ class EtaBinnedOperator:
             t = self._view(m)
             self._sum(t, data, self._rows_sub[m], cin=ci, cout=1)
             if j == 0:
-                self.op._adjoint_batch(t, ib, target, k_target, K_target, m)
+                self.op._adjoint_batch(t, ib, target, k_target, K_target, None if self._whole else m)
                 continue
             # all rows: the chunks' parts add up (the inner call overwrites its orientations)
             kb = int(self.op.batches[ib]["K_batch"])
@@ -251,7 +268,7 @@ class EtaBinnedOperator:
             if self._bacc is None or self._bacc.size < kb * npix:
                 self._bacc = clarray.empty(self.queue, (kb * npix,), np.float32)
             g = self._bacc[:kb * npix]
-            self.op._adjoint_batch(t, ib, g, 0, kb, m)
+            self.op._adjoint_batch(t, ib, g, 0, kb, None if self._whole else m)
             tv = target.reshape(-1)[k_target * npix:(k_target + kb) * npix]
             tv += g
 
