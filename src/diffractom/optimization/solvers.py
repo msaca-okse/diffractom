@@ -314,8 +314,21 @@ class OSEM(_Solver):
     def run(self, n_epochs, x0=None, **run_options):
         """n_epochs passes over all subsets from x0 (default zeros: every allowed coefficient starts at start_floor
         (default 0.01) x the uniform level, EM cannot move a zero); returns x. run_options: start_floor, verbose,
-        diagnostics_interval, callback."""
+        diagnostics_interval (default 0: no deviance per epoch; each costs a full forward), callback.
+        final_f: the deviance of the returned x, computed on first access (a full forward) unless diagnostics gave it."""
         x0 = _zeros(self.op) if x0 is None else x0
         w = self.loss.solver_weights() if self._mlem else self.loss.weights
-        return self.engine.run(x0, self.loss.b, n_epochs, weights=w, gain=getattr(self.loss, "gain", None),
-                               background=getattr(self.loss, "background", None), **run_options)
+        run_options.setdefault("diagnostics_interval", 0)
+        self._x_last = self.engine.run(x0, self.loss.b, n_epochs, weights=w, gain=getattr(self.loss, "gain", None),
+                                       background=getattr(self.loss, "background", None), **run_options)
+        return self._x_last
+
+    @property
+    def final_f(self):
+        """The data term (deviance) of the last run's result on the fitted angles; computed here on first access
+        (a full forward of the returned x as it is now) when the run had no diagnostics."""
+        if self.engine.final_f is None and self.__dict__.get("_x_last") is not None:
+            subs = self.engine.subsets
+            rows = "fitted" if subs is None else np.unique(np.concatenate([np.asarray(s_, np.int64) for s_ in subs]))
+            self.engine.final_f = float(self.loss(self.op.direct(self._x_last), rows=rows))
+        return self.engine.final_f

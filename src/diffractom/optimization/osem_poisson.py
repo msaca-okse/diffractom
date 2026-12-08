@@ -167,7 +167,7 @@ class OSEMPoisson:
         value whose prediction matches the fitted data's total (background subtracted), as MLEM does.
 
         Diagnostics: the deviance on the fitted angles (a full forward each time) every diagnostics_interval epochs
-        and at the end, in iter_stats (epoch, f, time) and final_f. callback(epoch, x, stats) after every epoch
+        and at the end, in iter_stats (epoch, f, time) and final_f; diagnostics_interval=0: none (final_f None). callback(epoch, x, stats) after every epoch
         (x a host copy for a NumPy x0); a true return value stops the run."""
         t0 = time.perf_counter()
         q, op = self.queue, self.op
@@ -297,10 +297,10 @@ class OSEMPoisson:
             self.iter_stats.append(stats)
             if callback is not None and callback(ep + 1, x if on_gpu else x.get(), stats):
                 break
-        if f is None:
+        if f is None and diagnostics_interval:
             op.direct_cl(x, pred)
             f = data_value(pred)
-        self.final_f = f
+        self.final_f = f              # None with diagnostics_interval=0 (no extra full forward)
         if tvm is not None:
             tvm.free()
         return x if on_gpu else x.get()
