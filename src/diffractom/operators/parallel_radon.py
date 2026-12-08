@@ -69,10 +69,12 @@ class ParallelRadon:
         of angles and bins in the forward projection, the sinogram bins of a pixel tile in the
         backward one) instead of reading it from the caches about twice per angle; the plain kernels
         do not. Both give bitwise the same results; which is faster depends on the GPU, the grid and
-        the angles. "auto" (default): the forward and the backward projection each use the faster of
-        the tiled kernel and the plain one in slices of 128 or 64 channels, timed once here on a
-        scratch stack (see ``modes``). True / False: the tiled / plain kernels for both. A dict
-        ``modes`` of another instance: its choice (e.g. for subsets of the same angles).
+        the angles. "auto" (default): the forward and the backward projection each use the fastest of
+        the tiled kernel (all channels at once) and the plain one in slices of 128 or 256 channels or
+        all at once, timed at the first call of each direction on that call's arrays (``modes``,
+        times in ``tune_times``). True / False: the tiled / plain kernels for both. A dict ``modes``
+        of another instance: shared with it (a direction neither has timed yet is timed at the first
+        call on either; e.g. for subsets of the same angles).
         Measured (500 angles over 360 degrees, 512 channels, ms): forward tiled / plain-128 on an
         A100 at 64, 115, 200, 400 pixels 5.9/2.1, 9.8/6.3, 27.7/19.0, 124/138, on a V100 6.0/2.9,
         17.5/9.3, 50/52, 225/268; backward tiled / plain on the A100 at 115 and 400 pixels
@@ -82,11 +84,11 @@ class ParallelRadon:
         ones at 120 pixels too.
     channels_per_launch : int, optional
         The projections run in slices of this many channels (a multiple of 4). Default: all at
-        once with the tiled kernels; with the plain kernels (tiled=False) 64 for images of 160 x 160
-        pixels or more, 128 otherwise (measured on an A40, 360 angles: for 400 x 400 pixels one
-        launch over 256-1024 channels took 2.6x as long as slices of 64; for 99 x 99 up to 3x as
-        long as slices of 128). Given, it applies to both kernels (and "auto" only chooses between
-        them).
+        once with the tiled kernels, 128 with the plain kernels (tiled=False; a work-group spans 128
+        channels, smaller slices leave lanes idle). One launch over all channels is up to 3.5x faster
+        on small grids (99 x 99, 22 angles, 544 channels) and up to 3.5x slower on large ones (400 x
+        400, 360 angles, 512 channels; L40S). Given, it applies to both kernels (and "auto" only
+        chooses between them).
     """
 
     def __init__(self, queue, img_shape, angles, n_detectors, image_width, detector_width,
@@ -126,17 +128,24 @@ class ParallelRadon:
         self.bins_per_item = int(bins_per_item)
         if channels_per_launch is not None and (channels_per_launch % 4 or channels_per_launch <= 0):
             raise ValueError("channels_per_launch must be a positive multiple of 4")
-        plain_cpl = channels_per_launch or (64 if self.Nx * self.Ny >= 160 * 160 else 128)
+        self.channels_per_launch = channels_per_launch
+        plain_cpl = channels_per_launch or 128
+        self.tune_times = None
         if isinstance(tiled, dict):
-            self.modes = {d: (bool(tiled[d][0]), int(tiled[d][1])) for d in ("forward", "backward")}
+            # shared with the instance it came from: a direction neither has timed yet is timed (once, for both) at
+            # the first call of that direction on either
+            for d in ("forward", "backward"):
+                if tiled[d] is not None:
+                    tiled[d] = (bool(tiled[d][0]), int(tiled[d][1]))
+            self.modes = tiled
         elif tiled == "auto":
-            self.modes = None   # timed below
+            self.modes = {"forward": None, "backward": None}   # timed at the first call of each direction
         elif tiled in (True, False):
             m = (True, channels_per_launch or 1 << 30) if tiled else (False, plain_cpl)
             self.modes = {"forward": m, "backward": m}
         else:
             raise ValueError(f"tiled must be 'auto', True, False or a modes dict, not {tiled!r}")
-        self._use_tiled = self.modes is None or any(m[0] for m in self.modes.values())
+        self._use_tiled = any(m is None or m[0] for m in (self.modes["forward"], self.modes["backward"]))
         src = Path(__file__).with_name("radon_kernels.cl").read_text()
         options = [f"-DNB={self.bins_per_item}"]
         if kernel == "trapezoid":
@@ -153,11 +162,6 @@ class ParallelRadon:
             self._bwd_t = self.prg.radon_backward_tiled
         self._gather = self.prg.gather_channels_k_fastest
         self._scatter = self.prg.scatter_channels_k_fastest
-        if self.modes is None:
-            cand = [(True, channels_per_launch or 1 << 30)]
-            cand += [(False, channels_per_launch)] if channels_per_launch else [(False, 128), (False, 64)]
-            self.modes = self._tune(cand)
-        self.tune_times = getattr(self, "tune_times", None)
 
     # work-group shapes of the tiled kernels: forward (channel quads, strips, angles), backward
     # (channel quads, 8 x 8 pixels). Forward measured on an A40 (360 angles, us per channel at
@@ -236,50 +240,46 @@ class ParallelRadon:
         self._scatter(self.queue, gsize, (32, 8), img_k.data, coeffs.data,
                       np.int32(Npix), np.int32(k0), np.int32(Kb), np.int32(Kstride))
 
-    TUNE_BYTES = 256 * 2**20   # scratch of the timing in __init__ (tiled="auto")
+    def _candidates(self, nch):
+        """The (tiled, channels per launch) modes tiled="auto" times for a call over nch channels: the tiled kernels
+        over all channels at once, the plain kernels in slices of 128 or 256 channels or all at once (or both in
+        slices of channels_per_launch, when given)."""
+        cpl = self.channels_per_launch
+        if cpl:
+            return [(True, cpl), (False, cpl)]
+        return [(True, 1 << 30)] + [(False, c) for c in (128, 256) if c < nch] + [(False, 1 << 30)]
 
-    def _tune(self, cand):
-        """The fastest of the candidate (tiled, channels per launch) modes of the forward and the backward
-        projection, timed (best of 3) on a scratch stack of up to 256 channels."""
+    def _tune(self, d, run, nch):
+        """Time the candidate modes of direction d on the arrays of this call (run(mode) launches the projection;
+        every mode gives bitwise the same output, so the output is right after any successful run), best of 3 (of 1
+        above 0.1 s per call), and keep the fastest in self.modes[d]."""
         q = self.queue
-        npix = self.Nx * self.Ny
-        C = 4 * max(1, min(64, self.TUNE_BYTES // (16 * (npix + self.R * self.Ns))))
-        while True:
+        q.finish()
+        times = self.tune_times if self.tune_times is not None else {}
+        best, tb, ok = None, np.inf, False
+        for c in self._candidates(nch):
             try:
-                img = clarray.empty(q, (npix * C,), np.float32)
-                sino = clarray.empty(q, (self.R * self.Ns * C,), np.float32)
-                break
-            except cl.MemoryError:
-                if C == 4:            # no room even for 4 channels: the tiled kernels, untimed
-                    self.tune_times = {}
-                    return {"forward": cand[0], "backward": cand[0]}
-                C = max(4, C // 8 * 4)
-        img.fill(np.float32(1.0))
-        sino.fill(np.float32(1.0))
-        out, times = {}, {}
-        for d, f in (("forward", lambda: self.forward(img, sino, C)), ("backward", lambda: self.backward(sino, img, C))):
-            best, tb = None, np.inf
-            for c in cand:
-                self.modes = {d: c, "forward" if d == "backward" else "backward": c}
-                try:
-                    f()
-                    q.finish()
+                t0 = time.perf_counter()
+                run(c)                      # first run of this mode: not timed unless slow
+                q.finish()
+                tc = time.perf_counter() - t0
+                if tc < 0.1:
                     tc = np.inf
                     for _ in range(3):
                         t0 = time.perf_counter()
-                        f()
+                        run(c)
                         q.finish()
                         tc = min(tc, time.perf_counter() - t0)
-                except cl.Error:     # e.g. OUT_OF_RESOURCES for the work-group of a tiled kernel
-                    tc = np.inf
-                times[(d,) + c] = tc
-                if tc < tb:
-                    best, tb = c, tc
-            out[d] = best if best is not None else (False, 128)
-        img.base_data.release()
-        sino.base_data.release()
+                ok = True
+            except cl.Error:     # e.g. OUT_OF_RESOURCES for the work-group of a tiled kernel
+                tc, ok = np.inf, False
+            times[(d, nch) + c] = tc
+            if tc < tb:
+                best, tb = c, tc
+        self.modes[d] = best if best is not None else (False, 128)
         self.tune_times = times
-        return out
+        if not ok:                   # the last candidate failed: the output of the chosen one
+            run(self.modes[d])
 
     def forward(self, img_k, sino_k, Kstride, n_channels=None):
         """sino_k (R, Ns, Kstride) = forward projection of img_k (Nx*Ny, Kstride): of its first n_channels channels
@@ -287,8 +287,15 @@ class ParallelRadon:
         of the computed ones do not depend on n_channels."""
         assert Kstride % 4 == 0, "Kstride must be a multiple of 4"
         nch = self._n_channels(Kstride, n_channels)
+        run = lambda mode: self._forward(mode, img_k, sino_k, Kstride, nch)  # noqa: E731
+        if self.modes["forward"] is None:
+            self._tune("forward", run, nch)
+        else:
+            run(self.modes["forward"])
+
+    def _forward(self, mode, img_k, sino_k, Kstride, nch):
         n_strips = -(-self.Ns // self.bins_per_item)
-        tiled, cpl = self.modes["forward"]
+        tiled, cpl = mode
         if tiled:
             for k4, n4 in self._slices(nch, cpl):
                 gsize = (_round_up(n4, self.FCQ), _round_up(n_strips, self.FSB), self.n_blocks * self.FAB)
@@ -309,7 +316,14 @@ class ParallelRadon:
         (as forward)."""
         assert Kstride % 4 == 0, "Kstride must be a multiple of 4"
         nch = self._n_channels(Kstride, n_channels)
-        tiled, cpl = self.modes["backward"]
+        run = lambda mode: self._backward(mode, sino_k, img_k, Kstride, nch)  # noqa: E731
+        if self.modes["backward"] is None:
+            self._tune("backward", run, nch)
+        else:
+            run(self.modes["backward"])
+
+    def _backward(self, mode, sino_k, img_k, Kstride, nch):
+        tiled, cpl = mode
         if tiled:
             for k4, n4 in self._slices(nch, cpl):
                 gsize = (_round_up(n4, self.BCQ), _round_up(self.Nx, self.BT), _round_up(self.Ny, self.BT))

@@ -65,7 +65,7 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
     All heavy computation runs on OpenCL.
     """
 
-    # projector modes of the native ParallelRadon: "auto" times the tiled and plain kernels once per operator. Subclasses
+    # projector modes of the native ParallelRadon: "auto" times the kernels at the first call of each direction. Subclasses
     # that project with their own kernels (the local operator) set False: no timing, no tiled build.
     _RADON_TILED = "auto"
 
@@ -403,7 +403,7 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
                 detector_width=self.My,
                 detector_shift=self.cor_offset,
                 angle_weights=angle_weight,
-                bins_per_item=3,
+                bins_per_item=4,
                 kernel=radon_kernel,
                 tiled=self._RADON_TILED,
             )

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Native Radon projector: forward skips zero weights, kernels timed per direction at the first call
+- The forward kernels (`radon_forward_k`, `radon_forward_tiled`) add only the pixel-bin terms with a nonzero weight
+  (warp-uniform branch; the operators now use 4 bins per work item instead of 3). Same projections bitwise for finite
+  inputs; a NaN / Inf pixel now reaches only the bins its footprint touches (before, also the other bins of the strips
+  that read it).
+- `ParallelRadon(tiled="auto")` times the candidates of each direction at its first call on that call's arrays (no
+  scratch stack, the real channel count): tiled, plain in slices of 128 or 256 channels, or plain over all channels in
+  one launch (new; up to 3.5x faster on small grids). Subset projectors share one timing. Plain slices of 64 channels
+  are gone (half of each work-group idle); `tiled=False` uses 128.
+
 ### Local operator: cooperative adjoint at every batch size
 - With its data lines staged in local memory the cooperative PF adjoint is faster than the chunked kernel at every
   orientation batch size (NWA slice 36, L40S: 5.3x at 12 patches per tile, 1.6x at 116; V100 5.7x / 1.7x), so "auto"

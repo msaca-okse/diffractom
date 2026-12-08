@@ -181,13 +181,13 @@ class SubsetMixin:
         R = int(self.N_Omega)
         if self.projector == "fft":           # sharing the 2D grid buffers and FFT plans of self.fradon
             return [self.fradon.subset(s) for s in subsets]
-        out = []   # the kernels (tiled or plain, ParallelRadon tiled="auto") are timed for the first subset
+        out = []   # the subsets share one choice of kernels (ParallelRadon tiled="auto"), timed at the first call
         for s in subsets:
             out.append(ParallelRadon(
                 self.queue, (self.Nx, self.Ny), self.angles[s], self.My, image_width=self.image_width,
                 detector_width=self.My, detector_shift=self.detector_shifts()[s],
                 angle_weights=np.pi / R * getattr(self, '_bp_scale', 1.0),
-                bins_per_item=3,
+                bins_per_item=4,
                 kernel=self.radon_kernel, tiled=out[0].modes if out else "auto"))
         return out
 
