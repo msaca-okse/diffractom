@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Faster large host-device copies and a faster streamed power iteration
+- Large copies between NumPy arrays and the GPU (the solvers' end-of-run x and state, data and weights uploads,
+  `op.direct` / `op.adjoint` with NumPy arrays) go in chunks through cached page-locked buffers, the DMA overlapping
+  a multi-threaded memcpy (`diffractom.utils.transfer`): NVIDIA copied large pageable arrays device-to-host with one
+  CPU thread at 2.7 GB/s (V100 node; 1 GB/s into an untouched `np.zeros` array on the L40S node). V100, 6.4 GB:
+  2.3 -> 0.6 s down, 1.35 -> 0.7 s up. SPDHG, K 10000, 400 x 400, 4 epochs (V100): 58.0 -> 52.2 s.
+- The streamed power iteration of `FISTA(L="auto")` (`estimate_L_power_streamed`) computes its float64 dot products
+  while the adjoint pass downloads (the GPU waited for them) and normalizes during the next upload: the same L
+  (bitwise), FISTA setup 69.3 -> 48.1 s (V100, K 10000, 400 x 400), 33.3 -> 21.9 s (L40S, K 100000, 120 x 120).
+- Same results (bitwise) everywhere.
+- New option (off by default): `FISTA(L="bound")`, an upper bound of the Lipschitz constant guaranteed for the
+  non-negative native projector, from power steps started at the all-ones vector (`power_iterations`, default 2;
+  `operators.power.lipschitz_bound`); `power_iterations` also sets the steps of `L="auto"` (default 6; fewer
+  diverged in tests: the estimate from the random start is 0.45 of the converged value after 3 steps).
+
 ### Runs without a GPU (PoCL); one environment for GPU and CPU
 - `environment.yml` now installs pyopencl from conda-forge with PoCL (`pocl-cpu`, OpenCL on the CPU) and
   `ocl-icd-system` (the system's GPU drivers): the same environment runs on a GPU, or on the CPU where there is none.
