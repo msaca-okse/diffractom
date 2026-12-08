@@ -187,7 +187,6 @@ class SubsetMixin:
                 self.queue, (self.Nx, self.Ny), self.angles[s], self.My, image_width=self.image_width,
                 detector_width=self.My, detector_shift=self.detector_shifts()[s],
                 angle_weights=np.pi / R * getattr(self, '_bp_scale', 1.0),
-                bins_per_item=4,
                 kernel=self.radon_kernel, tiled=out[0].modes if out else "auto"))
         return out
 

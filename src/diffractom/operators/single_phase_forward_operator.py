@@ -403,7 +403,6 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
                 detector_width=self.My,
                 detector_shift=self.cor_offset,
                 angle_weights=angle_weight,
-                bins_per_item=4,
                 kernel=radon_kernel,
                 tiled=self._RADON_TILED,
             )

@@ -48,8 +48,9 @@ class ParallelRadon:
     angle_weights : (R,) array or float, optional
         Weights of the backward projection, e.g. the angular width of each projection.
         Default: pi / R, i.e. R evenly spaced angles covering 180 degrees.
-    bins_per_item : int
-        Detector bins computed per work item in the forward projection.
+    bins_per_item : int, optional
+        Detector bins computed per work item in the forward projection (the same projections for any
+        value). Default: 4 for images of 200 x 200 pixels or more, 3 below.
     kernel : {"trapezoid", "hat"}
         How a pixel is spread over the detector bins.
         "trapezoid" (default): the footprint of the pixel, a box as wide as the spacing A of neighbouring pixel
@@ -92,7 +93,7 @@ class ParallelRadon:
     """
 
     def __init__(self, queue, img_shape, angles, n_detectors, image_width, detector_width,
-                 detector_shift=0.0, angle_weights=None, bins_per_item=3, channels_per_launch=None,
+                 detector_shift=0.0, angle_weights=None, bins_per_item=None, channels_per_launch=None,
                  tiled="auto", kernel="trapezoid"):
         self.queue = queue
         self.Nx, self.Ny = (int(n) for n in img_shape)
@@ -125,6 +126,8 @@ class ParallelRadon:
         geo = np.stack([X, Y, T0, self.angle_weights], axis=1).astype(np.float32)
         self.geo_gpu = clarray.to_device(queue, np.ascontiguousarray(geo))
 
+        if bins_per_item is None:   # interleaved A/B, V100 + A100: 4 is 10-20 % faster at 400 x 400, 3 at 99 x 99
+            bins_per_item = 4 if self.Nx * self.Ny >= 200 * 200 else 3
         self.bins_per_item = int(bins_per_item)
         if channels_per_launch is not None and (channels_per_launch % 4 or channels_per_launch <= 0):
             raise ValueError("channels_per_launch must be a positive multiple of 4")

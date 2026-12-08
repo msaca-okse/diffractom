@@ -4,7 +4,7 @@
 
 ### Native Radon projector: forward skips zero weights, kernels timed per direction at the first call
 - The forward kernels (`radon_forward_k`, `radon_forward_tiled`) add only the pixel-bin terms with a nonzero weight
-  (warp-uniform branch; the operators now use 4 bins per work item instead of 3). Same projections bitwise for finite
+  (warp-uniform branch; 4 bins per work item instead of 3 from 200 x 200 pixels: 10-20 % faster there). Same projections bitwise for finite
   inputs; a NaN / Inf pixel now reaches only the bins its footprint touches (before, also the other bins of the strips
   that read it).
 - `ParallelRadon(tiled="auto")` times the candidates of each direction at its first call on that call's arrays (no
