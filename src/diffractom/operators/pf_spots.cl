@@ -928,3 +928,109 @@ __kernel void spots_forward_vt2(
         }
     }
 }
+
+#ifndef SPOTS_NYA
+#define SPOTS_NYA 4
+#endif
+// Adjoint with one work-group per (orientation k, row, block of ls * SPOTS_NYA y lines): the lanes set up k's chunks
+// at this row (one chunk per lane), enumerate their eta bins (prefix sum in local memory), compute the entries ls at
+// a time (one bin per lane: the same entry functions as the other kernels, so still the exact transpose) and apply
+// each entry to their y lines of the transposed data dT (rows, C P, MyP): coalesced reads, every entry computed once
+// per row and y block (spots_adjoint_t computes it once per y tile). Range (Kb ls, n_yblocks, rows), local (ls, 1, 1).
+__kernel void spots_adjoint_g(
+    __global const float *dT, __global float *sino, const float alpha,
+    __global const int *aptr, __global const ushort *aa, __global const ushort *ar, __global const short *ac0,
+    __global const uchar *anr,
+    __global const int *omegas, const int use_om,
+    const int My, const int C, const int P, const int Kstride, const int Kb, const int MyP, const int rs0,
+    const int k0, const int NR, const int LC, const float e_lo, const float de, const int full,
+    SPOT_ARGS, __local spot_t *lsp, __local int *lpre, __local int *lcx, __local int *lrow, __local float *lv,
+    __local int *lidx)
+{
+    const int lid = get_local_id(0), ls = get_local_size(0);
+    const int k = get_group_id(0);
+    const int yb = get_group_id(1) * ls * SPOTS_NYA + lid;
+    const int rl = get_group_id(2);
+    const int rs = rs0 + rl;
+    const int r = use_om ? omegas[rs] : rs;
+    const int CP = C * P;
+    __global const float *drow = dT + (size_t)rl * CP * MyP + yb;
+    float acc[SPOTS_NYA];
+    #pragma unroll
+    for (int t = 0; t < SPOTS_NYA; ++t) acc[t] = 0.0f;
+    const int e = aptr[k + 1];
+    const int ib = lower_bound_us(ar, aptr[k], e, r - NR + 1);
+    const int ie = lower_bound_us(ar, ib, e, r + 1);
+    for (int i0 = ib; i0 < ie; i0 += ls) {
+        const int nc = min(ls, ie - i0);
+        int nb = 0;
+        if (lid < nc) {
+            const int i = i0 + lid;
+            if (r - (int)ar[i] < (int)anr[i]) {
+                spot_t sp;
+                const int as = aa[i];
+                const int a = as & 0x7fff;
+                spot_setup(&sp, k0 + k, a, as >> 15, r, P, SPOT_PASS);
+                if (sp.active) {
+                    const int2 cr = spot_bins(&sp, ac0[i], LC, C, e_lo, de, full);
+                    nb = max(0, cr.y - cr.x + 1);
+                    lcx[lid] = cr.x;
+                    lrow[lid] = ax_ring[a];
+                    lsp[lid] = sp;
+                }
+            }
+        }
+        lpre[lid] = nb;
+        barrier(CLK_LOCAL_MEM_FENCE);
+        for (int o = 1; o < ls; o <<= 1) {               // inclusive prefix sum of the bin counts
+            const int add = lid >= o ? lpre[lid - o] : 0;
+            barrier(CLK_LOCAL_MEM_FENCE);
+            lpre[lid] += add;
+            barrier(CLK_LOCAL_MEM_FENCE);
+        }
+        const int T = lpre[nc - 1];
+        for (int q0 = 0; q0 < T; q0 += ls) {
+            const int q = q0 + lid;
+            float v = 0.0f;
+            int idx = 0;
+            if (q < T) {
+                int lo = 0, hi = nc - 1;                   // chunk j: the first with lpre[j] > q
+                while (lo < hi) {
+                    const int m = (lo + hi) >> 1;
+                    if (lpre[m] > q) hi = m; else lo = m + 1;
+                }
+                const int cc = lcx[lo] + q - (lo ? lpre[lo - 1] : 0);
+                const int c = full ? ((cc % C) + C) % C : cc;
+                spot_t sp = lsp[lo];
+#ifdef SPOTS_EDGE
+                float F0[SMAX], F1[SMAX];
+                spot_edge(&sp, cc, C, e_lo, de, full, F0);
+                spot_edge(&sp, cc + 1, C, e_lo, de, full, F1);
+                v = spot_bin(&sp, F0, F1, de);
+#else
+                v = spot_entry(&sp, e_lo + ((float)c + 0.5f) * de, de, full);
+#endif
+                idx = c * P + lrow[lo];
+            }
+            lv[lid] = v;
+            lidx[lid] = idx;
+            barrier(CLK_LOCAL_MEM_FENCE);
+            const int nu = min(ls, T - q0);
+            for (int u = 0; u < nu; ++u) {
+                const float w = lv[u];
+                if (w == 0.0f) continue;
+                __global const float *dl = drow + (size_t)lidx[u] * MyP;
+                #pragma unroll
+                for (int t = 0; t < SPOTS_NYA; ++t)
+                    if (yb + t * ls < My) acc[t] += w * dl[t * ls];
+            }
+            barrier(CLK_LOCAL_MEM_FENCE);
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);                      // lpre / lsp of this block read by every lane
+    }
+    #pragma unroll
+    for (int t = 0; t < SPOTS_NYA; ++t) {
+        const int y = yb + t * ls;
+        if (y < My) sino[((size_t)rs * My + y) * Kstride + k] = alpha * acc[t];
+    }
+}

@@ -183,9 +183,10 @@ def test_spots_kernel_variants_agree(angle_range):
     for trim in (False, True):
         sp.trim = trim
         sp._build_kernels()
-        for fv, av, scr in (("simple", "simple", 0), ("tiled", "local", 0), ("local", "simple", 0),
-                            ("v", "local", 0), ("vt", "t", 2**28), ("vt", "t", 50000)):
-            sp.fwd_variant, sp.adj_variant = fv, av
+        for fv, av, scr, lsg in (("simple", "simple", 0, 64), ("tiled", "local", 0, 64), ("local", "simple", 0, 64),
+                                 ("v", "local", 0, 64), ("vt", "t", 2**28, 64), ("vt", "t", 50000, 64),
+                                 ("vt", "g", 2**28, 64), ("vt", "g", 50000, 4)):
+            sp.fwd_variant, sp.adj_variant, sp.ls_g = fv, av, lsg   # "g" with 4 lanes: 2 y blocks, chunk blocks
             sp.scratch_bytes = scr or 2**28          # 50000 bytes: transposed rows in several blocks
             f, a = op.direct(x), op.adjoint(y)
             if ref_f is None:
@@ -197,12 +198,13 @@ def test_spots_kernel_variants_agree(angle_range):
     # one erf per bin edge (SPOTS_EDGE): the same model up to rounding, still a transpose pair
     sp.edge = True
     sp._build_kernels()
-    for fv, scr, ty in (("vt", 2**28, 40), ("vt", 50000, 40), ("vt2", 2**28, 8), ("vt2", 50000, 8)):
+    for fv, av, scr, ty, lsg in (("vt", "t", 2**28, 40, 64), ("vt", "g", 50000, 40, 64), ("vt", "g", 2**28, 40, 4),
+                                 ("vt2", "t", 2**28, 8, 64), ("vt2", "g", 50000, 8, 64)):
         if ty != sp.ty:
             sp.ty = ty                               # vt2 with 3 y tiles per work-group (My 21)
             sp._build_kernels()
             assert fv != "vt2" or sp.nyt == 3
-        sp.fwd_variant, sp.adj_variant, sp.scratch_bytes = fv, "t", scr
+        sp.fwd_variant, sp.adj_variant, sp.scratch_bytes, sp.ls_g = fv, av, scr, lsg
         f, a = op.direct(x), op.adjoint(y)
         np.testing.assert_allclose(f, ref_f, rtol=1e-4, atol=1e-5 * np.abs(ref_f).max())
         np.testing.assert_allclose(a, ref_a, rtol=1e-4, atol=1e-5 * np.abs(ref_a).max())

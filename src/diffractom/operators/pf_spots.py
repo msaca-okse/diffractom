@@ -28,6 +28,7 @@ from .single_phase.constants import SPMM_TY
 
 NR_DEFAULT = 8          # rotation bins per chunk
 _PROGRAMS = {}
+SPOTS_NYA = 4          # y lines per lane in spots_adjoint_g (the kernel's SPOTS_NYA default)
 
 
 def _node_weights(op):
@@ -122,7 +123,7 @@ class SpotPF:
         op, dv = self.op, self.q.device
         src = Path(__file__).with_name("pf_spots.cl").read_text() if source is None else source
         names = ("spots_forward", "spots_adjoint", "spots_forward_tiled", "spots_adjoint_l", "spots_forward_l",
-                 "spots_forward_v", "spots_forward_vt", "spots_adjoint_t", "spots_transpose", "spots_forward_vt2")
+                 "spots_forward_v", "spots_forward_vt", "spots_adjoint_t", "spots_transpose", "spots_forward_vt2", "spots_adjoint_g")
         kern = {}
         for ty in sorted({int(self.ty), int(self.ty_a)}):
             options = [f"-DSPMM_TY={ty}", f"-DSMAX={self.S}", *op.pf_cut_options]
@@ -138,6 +139,7 @@ class SpotPF:
                 _PROGRAMS[key] = {n: cl.Kernel(prg, n) for n in names}
             kern[ty] = _PROGRAMS[key]
         kf, ka = kern[int(self.ty)], kern[int(self.ty_a)]
+        self.k_adj_g = ka["spots_adjoint_g"]
         (self.k_fwd, self.k_fwd_t, self.k_fwd_l, self.k_fwd_v, self.k_fwd_vt, self.k_tr, self.k_fwd_vt2) = (
             kf[n] for n in ("spots_forward", "spots_forward_tiled", "spots_forward_l", "spots_forward_v",
                             "spots_forward_vt", "spots_transpose", "spots_forward_vt2"))
@@ -149,6 +151,7 @@ class SpotPF:
         info = cl.kernel_work_group_info.WORK_GROUP_SIZE
         wg = lambda k: k.get_work_group_info(info, dv)
         ls = min(128, wg(self.k_fwd), wg(self.k_adj))
+        self.ls_g = int(min(64, wg(self.k_adj_g)))
         self.ls = max(32, 1 << (int(ls).bit_length() - 1))
         # tiled forward: spot parameters of TILE = ls_t candidates at a time in local memory (20 S + 8 bytes each)
         self.spot_bytes = 20 * self.S + 8
@@ -449,9 +452,9 @@ class SpotPF:
         b = self.batches[ib]
         Rs = int(op.N_Omega) if omegas is None else int(n_rows)
         om = omegas if omegas is not None else self.ax_ring
-        if self.profile != "gauss" and not (self.edge and self.t_ok and self.adj_variant == "t"):
-            raise NotImplementedError("the spots profile 'poly' needs the edge kernels (adj_variant 't')")
-        if self.adj_variant == "t" and self.t_ok:
+        if self.profile != "gauss" and not (self.edge and self.t_ok and self.adj_variant in ("t", "g")):
+            raise NotImplementedError("the spots profile 'poly' needs the edge kernels (adj_variant 't' / 'g')")
+        if self.adj_variant in ("t", "g") and self.t_ok:
             My, MyP, Kb, CP = int(op.My), self.MyP_a, int(b["Kb"]), self.C * self.P
             compact = omegas is not None and int(data.shape[0]) < int(op.N_Omega)
             use_map = int(omegas is not None and not compact)
@@ -464,6 +467,17 @@ class SpotPF:
                 if rb < Rs or ib == 0 or key != self._dT_key:
                     self._transpose(data, dT, om, use_map, rs0, nrows, CP, CP, MyP)
                 self._dT_key = key if rb >= Rs else None
+                if self.adj_variant == "g":
+                    lg = self.ls_g
+                    self.k_adj_g(self.q, (Kb * lg, -(-My // (lg * SPOTS_NYA)), nrows), (lg, 1, 1),
+                                 dT.data, sino.data, np.float32(alpha), b["aptr"].data, b["aa"].data, b["ar"].data,
+                                 b["ac0"].data, b["anr"].data, om.data, np.int32(omegas is not None), np.int32(My),
+                                 np.int32(self.C), np.int32(self.P), np.int32(Kstride), np.int32(Kb), np.int32(MyP),
+                                 np.int32(rs0), np.int32(b["k0"]), np.int32(self.nr), np.int32(b["LC"]),
+                                 np.float32(self.e_lo), np.float32(self.de), np.int32(self.full), *self._spot_args(),
+                                 cl.LocalMemory(lg * self.spot_bytes), cl.LocalMemory(4 * lg), cl.LocalMemory(4 * lg),
+                                 cl.LocalMemory(4 * lg), cl.LocalMemory(4 * lg), cl.LocalMemory(4 * lg))
+                    continue
                 self.k_adj_t(self.q, (-(-Kb // self.ls) * self.ls, -(-My // self.ty_a), nrows), (self.ls, 1, 1),
                              dT.data, sino.data, np.float32(alpha), b["aptr"].data, b["aa"].data, b["ar"].data,
                              b["ac0"].data, b["anr"].data, om.data, np.int32(omegas is not None), np.int32(My),
