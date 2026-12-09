@@ -69,7 +69,7 @@ nb_output_stderr = "remove"           # compiler warnings of pyopencl (with loca
 # -- API reference -----------------------------------------------------------------------------------------------------
 autosummary_generate = True
 autosummary_imported_members = False
-autodoc_mock_imports = ["pyopencl", "gratopy", "pyclblast", "pyvkfft", "h5py", "orix", "matplotlib", "pynvml"]
+autodoc_mock_imports = ["pyopencl", "gratopy", "pyvkfft", "h5py", "orix", "matplotlib", "pynvml"]
 
 # Annotations such as `clarray.Array | None` and flags such as `cl.mem_flags.READ_ONLY | ...` are evaluated at
 # import time; Sphinx's mock objects do not support `|`, so give them one.

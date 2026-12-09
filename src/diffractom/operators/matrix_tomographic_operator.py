@@ -3,7 +3,7 @@ import numpy as np
 import gc
 import pyopencl as cl
 import pyopencl.array as clarray
-from pyclblast import gemmStridedBatched
+from .gemm import gemm_strided_batched
 from .parallel_radon import ParallelRadon
 from .power import estimate_L_power
 from ..utils.arrays import as_host, check_device
@@ -307,7 +307,7 @@ class MatrixTomographicOperator:
 
 
 def _batched_gemm(queue, A3, B3, C3, R, M, K_inner, N, alpha=1.0, beta=0.0):
-    """Batched GEMM via CLBlast: C[r] = alpha * A[r] @ B[r] + beta * C[r].
+    """Batched GEMM: C[r] = alpha * A[r] @ B[r] + beta * C[r].
 
     Parameters
     ----------
@@ -315,17 +315,5 @@ def _batched_gemm(queue, A3, B3, C3, R, M, K_inner, N, alpha=1.0, beta=0.0):
     B3 : clarray, (R, K_inner, N), C-order
     C3 : clarray, (R, M, N), C-order
     """
-    A = A3.reshape((R * M, K_inner))
-    B = B3.reshape((R * K_inner, N))
-    C = C3.reshape((R * M, N))
-
-    gemmStridedBatched(
-        queue,
-        M, N, K_inner,
-        R,
-        A, B, C,
-        K_inner, N, N,
-        M * K_inner, K_inner * N, M * N,
-        alpha=alpha,
-        beta=beta,
-    )
+    gemm_strided_batched(queue, M, N, K_inner, R, A3, B3, C3, K_inner, N, N, M * K_inner, K_inner * N, M * N,
+                         alpha=alpha, beta=beta)

@@ -3,78 +3,25 @@ import numpy as np
 from pathlib import Path
 import pyopencl as cl
 import pyopencl.array as clarray
-from pyclblast import gemmStridedBatched
 
 from ...utils.arrays import as_host, check_device
 from ...utils.transfer import to_device, to_host
+from ..gemm import gemm_strided_batched
 from .constants import SPMM_TY
 
 
-def batched_gemm_clblast(queue, A3, B3, C3, R, M, K, N):
-    """Batched GEMM via CLBlast: C += A @ B, per-batch (beta=1 accumulate)."""
-
-    # reshape views (NO COPY)
-    A = A3.reshape((R*M, K))
-    B = B3.reshape((R*K, N))
-    C = C3.reshape((R*M, N))
-
-    # leading dimensions (row-major)
-    a_ld = K
-    b_ld = N
-    c_ld = N
-
-    # strides between batches (in elements)
-    a_stride = M * K
-    b_stride = K * N
-    c_stride = M * N
-
-    gemmStridedBatched(
-        queue,
-        M, N, K,
-        R,              # batch_count
-        A, B, C,        # MUST be 2D
-        a_ld, b_ld, c_ld,
-        a_stride, b_stride, c_stride,
-        alpha=1.0,
-        beta=1.0,
-    )
+def batched_gemm_fwd(queue, A3, B3, C3, R, M, K, N):
+    """Batched GEMM: C += A @ B per rotation (beta = 1 accumulates); A3 (R, M, K), B3 (R, K, N), C3 (R, M, N)."""
+    gemm_strided_batched(queue, M, N, K, R, A3, B3, C3, K, N, N, M * K, K * N, M * N, alpha=1.0, beta=1.0)
 
 
+def batched_gemm_adj(queue, Y3, B3, X3, R, Mx, Nsub, K, alpha):
+    """Batched adjoint GEMM: X = alpha * Y @ B^T per rotation (beta = 0 overwrites).
 
-
-def batched_gemm_adj_clblast(queue, Y3, B3, X3, R, Mx, Nsub, K, alpha):
-    """Batched adjoint GEMM: X = alpha * Y @ B^T, per-batch (beta=0 overwrite).
-
-    B3 is the PF batch as stored, (R, K, Nsub); CLBlast transposes it on the fly.
+    Y3 (R, Mx, Nsub); B3 is the PF batch as stored, (R, K, Nsub), read transposed; X3 (R, Mx, K).
     """
-
-    # 2D views (NO COPY)
-    A = Y3.reshape((R * Mx, Nsub))   # (R*Mx, Nsub)
-    B = B3.reshape((R * K, Nsub))    # (R*K, Nsub), used transposed
-    C = X3.reshape((R * Mx, K))      # (R*Mx, K)
-
-    # leading dimensions (row-major)
-    a_ld = Nsub
-    b_ld = Nsub
-    c_ld = K
-
-    # batch strides (in elements)
-    a_stride = Mx * Nsub
-    b_stride = K * Nsub
-    c_stride = Mx * K
-
-    gemmStridedBatched(
-        queue,
-        Mx, K, Nsub,     # m, n, k
-        R,               # batch_count
-        A, B, C,
-        a_ld, b_ld, c_ld,
-        a_stride, b_stride, c_stride,
-        alpha=alpha,
-        beta=0.0,
-        a_transp=False,
-        b_transp=True,
-    )
+    gemm_strided_batched(queue, Mx, K, Nsub, R, Y3, B3, X3, Nsub, Nsub, K, Mx * Nsub, K * Nsub, Mx * K,
+                         alpha=alpha, beta=0.0, b_transp=True)
 
 
 class ApplyMixin:
@@ -200,8 +147,8 @@ class ApplyMixin:
             )
         else:
             self._dense_pf_batch(k0, Kb)
-            batched_gemm_clblast(self.queue, self.coeffs_sino_C, self._basis_batch_kmax.reshape((R, Kmax, CP)),
-                                 data, R=R, M=My, K=Kmax, N=CP)
+            batched_gemm_fwd(self.queue, self.coeffs_sino_C, self._basis_batch_kmax.reshape((R, Kmax, CP)),
+                             data, R=R, M=My, K=Kmax, N=CP)
 
     def adjoint(self, data):
         """
@@ -454,8 +401,8 @@ class ApplyMixin:
         else:
             self._dense_pf_batch(k0, Kb)
             # batched gemm with the PF batch transposed on the fly; overwrites coeffs_sino_C
-            batched_gemm_adj_clblast(self.queue, data, self._basis_batch_kmax.reshape((R, Kmax, CP)),
-                                     self.coeffs_sino_C, R, My, CP, Kmax, alpha)
+            batched_gemm_adj(self.queue, data, self._basis_batch_kmax.reshape((R, Kmax, CP)),
+                             self.coeffs_sino_C, R, My, CP, Kmax, alpha)
 
         # 2) backprojection into the target
         if self.projector == "fft":

@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Own matrix products in OpenCL: pyclblast and CLBlast are no longer needed
+- The batched matrix products of the dense PF path (`pf_mode="dense"`), `MatrixTomographicOperator` and the
+  experimental `FISTAGram` use diffractom's own GEMM (`diffractom.operators.gemm`, plain OpenCL like the rest of the
+  package) instead of CLBlast through pyclblast. `pip install diffractom` no longer has to build pyclblast (no
+  wheels on PyPI, no conda-forge package; it needed a C++ compiler and CLBlast), and `import diffractom` no longer
+  fails without it.
+- The kernel: 64 x 128 tiles of C per work-group (4 x 8 outputs per work-item, 64 x 64 and 32 x 32 for small
+  matrices), K in chunks of 16 through local memory, any sizes, transposes, strides and offsets. Each chunk is
+  summed on its own before it is added (two-level summation).
+- Faster than CLBlast on the shapes the package uses (ms, ours / CLBlast; R batches of M x K times K x N; L40S and
+  V100-PCIe): dense PF of the README example (R 180, M 103, K 543, N 900): forward 1.29 / 2.10 and 2.88 / 4.17,
+  adjoint 1.34 / 1.97 and 2.96 / 3.64. A larger dense case (R 250, M 200, K 1000, N 3000): forward 18.3 / 28.3 and
+  41.9 / 53.7, adjoint 18.3 / 28.4 and 41.7 / 56.0. FISTAGram Gram build (R 180, 544 x 900 x 544): 5.6 / 7.9 and
+  12.8 / 15.0. Over 14 benchmark shapes: 0.54-0.74x CLBlast's time on the L40S, 0.48-0.87x on V100s (PCIe and SXM2)
+  except one (R 90, 64 x 600 x 128: 1.04x).
+- Results change at float32 rounding level (not bitwise; the summation order differs): ours is closer to a float64
+  reference than CLBlast (max relative error 2e-7 to 1.1e-6 vs 5e-7 to 4e-6, median 3e-8 to 1.4e-7 vs 8e-8 to
+  6e-7). Against the CLBlast results (V100): dense forward / adjoint of the README example 4.7e-7 / 1.7e-7 (max
+  difference over max value), 10 FISTA iterations on the dense path 4.3e-7, MatrixTomographicOperator 7e-7,
+  FISTAGram Gram matrices 6e-7 and 20 iterations 7e-6. Every other path is bitwise unchanged (sparse, generated,
+  spots and auto products, SPDHG, OSEM).
+
 ### PF from spots: pf_mode="auto" uses it where the stored sparse PF does not fit
 - `pf_mode="spots"` stores only a list of spots (a signed pole and the rotation bins where it is within the kernel's
   cut, ~16 bytes per spot) and computes the PF entries in the products: the azimuthal profile in closed form over

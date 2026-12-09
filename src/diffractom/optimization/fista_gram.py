@@ -23,8 +23,8 @@ import time
 import numpy as np
 import pyopencl as cl
 import pyopencl.array as clarray
-from pyclblast import gemmStridedBatched
 
+from ..operators.gemm import gemm_strided_batched
 from .fista_huber import build_fista_program
 from .launch import elementwise
 from .prox import ProxKernels, apply_support, prox_l1, prox_nonneg, prox_nonneg_l1, support_mask_to_gpu
@@ -173,16 +173,16 @@ class FISTAGram:
         for ia, (ka, na) in enumerate(chunks):
             self._eval_pf_chunk(bufA, ka, na, Kc)
             # B[r, :, ka:ka+na] = (W b)_r P_a^T
-            gemmStridedBatched(q, My, na, CP, R, bw2, A2, Bm2, CP, CP, Kp, My * CP, Kc * CP, My * Kp,
-                               alpha=float(self.alpha), beta=0.0, b_transp=True, c_offset=ka)
+            gemm_strided_batched(q, My, na, CP, R, bw2, A2, Bm2, CP, CP, Kp, My * CP, Kc * CP, My * Kp,
+                                 alpha=float(self.alpha), beta=0.0, b_transp=True, c_offset=ka)
             if W_gpu is not None:  # bufA <- P_a W
                 gws, n = elementwise(bufA.size)
                 self.k_scale(q, gws, None, bufA.data, W_gpu.data, np.uint64(CP), n)
             for kb, nb in chunks[ia:]:
                 self._eval_pf_chunk(bufB, kb, nb, Kc)
                 # G[r, ka:ka+na, kb:kb+nb] = alpha (P_a W) P_b^T
-                gemmStridedBatched(q, na, nb, CP, R, A2, B2, G2, CP, CP, Kp, Kc * CP, Kc * CP, Kp * Kp,
-                                   alpha=float(self.alpha), beta=0.0, b_transp=True, c_offset=ka * Kp + kb)
+                gemm_strided_batched(q, na, nb, CP, R, A2, B2, G2, CP, CP, Kp, Kc * CP, Kc * CP, Kp * Kp,
+                                     alpha=float(self.alpha), beta=0.0, b_transp=True, c_offset=ka * Kp + kb)
         gws, n = elementwise(R * K * K)
         self.k_mirror(q, gws, None, self.G.data, np.int32(Kp), np.int32(K), n)
         self.negB = -Bm
@@ -216,9 +216,8 @@ class FISTAGram:
     def _times_G(self, beta):
         """T = S G + beta T, per rotation."""
         R, My, Kp = self.R, self.My, self.Kp
-        gemmStridedBatched(self.queue, My, Kp, Kp, R, self.S.reshape((R * My, Kp)), self.G.reshape((R * Kp, Kp)),
-                           self.T.reshape((R * My, Kp)), Kp, Kp, Kp, My * Kp, Kp * Kp, My * Kp,
-                           alpha=1.0, beta=float(beta))
+        gemm_strided_batched(self.queue, My, Kp, Kp, R, self.S, self.G, self.T, Kp, Kp, Kp, My * Kp, Kp * Kp, My * Kp,
+                             alpha=1.0, beta=float(beta))
 
     def gradient(self, x, grad):
         """grad = A^T W (A x - b) (C-contiguous float32 pyopencl arrays (K, Ny, Nx)); returns

@@ -19,8 +19,7 @@ python -c "import pyopencl as cl; print([d.name for p in cl.get_platforms() for 
 The check script of {doc}`install` then runs as on a GPU.
 
 Other systems: conda-forge has PoCL and pyopencl for macOS and Windows too, but not `ocl-icd-system` (delete that
-line from `environment.yml`), and it has no CLBlast for Apple-silicon Macs, which pyclblast needs (Homebrew has
-one). Neither is tested yet.
+line from `environment.yml`). Neither is tested yet.
 
 ## Choosing the device
 
