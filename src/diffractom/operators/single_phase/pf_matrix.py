@@ -14,11 +14,6 @@ from .constants import SPARSE_MIN_BATCHES, SPMM_TY
 # it to the dense path (AUTO_SPOTS_DENSE; before: dense, which has no omega subsets).
 AUTO_SPOTS = True
 AUTO_SPOTS_DENSE = True
-# ... and where the sparse PF fits but the kernels are wide (AUTO_SPOTS_WIDE): median sigma >= AUTO_SPOTS_ETA_BINS eta
-# bin widths. The sparse PF has ~45 non-zeros per spot and rotation bin per eta bin of sigma, which the spots compute
-# in closed form; from 2 eta bins on spots were as fast or faster (README example, Al1050, L40S).
-AUTO_SPOTS_WIDE = True
-AUTO_SPOTS_ETA_BINS = 2.0
 
 
 class PFMatrixMixin:
@@ -238,12 +233,6 @@ class PFMatrixMixin:
                 raise ValueError("pf_mode='generated' needs sigma < 20 degrees for every orientation.")
             return self._build_sparse_from_dense(auto=auto, max_fill=max_fill, max_gb=max_gb)
 
-        if auto and spots and AUTO_SPOTS_WIDE and self._spots_ok():
-            w = self.kernel_eta_bins()
-            if w >= AUTO_SPOTS_ETA_BINS:
-                self._auto_spots(f"the kernels are {w:.2f} eta bins wide (median sigma; >= {AUTO_SPOTS_ETA_BINS:g})")
-                return
-
         # fill fraction of the first batch
         b0 = self.batches[0]
         gen = SparsePFGenerator(self, b0["K_batch"])
@@ -391,11 +380,6 @@ class PFMatrixMixin:
         if getattr(self, "coefficient_layout", "dense") != "dense":
             return False
         return SparsePFGenerator.usable(self) and SpotPF.usable(self)
-
-    def kernel_eta_bins(self):
-        """The median kernel width sigma in eta bin widths (pf_mode "auto" uses spots from AUTO_SPOTS_ETA_BINS on)."""
-        e0, e1 = (float(v) for v in self.eta_angle_range)
-        return float(np.median(self.sigma_cpu)) / (abs(e1 - e0) / int(self.N_eta))
 
     def _sparse_only_hint(self):
         """For the errors of what needs a stored or generated sparse PF: how to get one when auto chose spots."""

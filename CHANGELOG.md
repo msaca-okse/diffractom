@@ -23,6 +23,10 @@
   monotonic rotation angles and kernels below 20 deg; otherwise auto does as before. To reproduce the old choice:
   `pf_mode="generated"` (or `"sparse"` / `"dense"`), or set
   `diffractom.operators.single_phase.pf_matrix.AUTO_SPOTS = AUTO_SPOTS_DENSE = False`.
+- Where the sparse PF fits it stays the choice: the speed of spots relative to it depends on the GPU (V100-SXM2,
+  SPDHG: README example sigma 1-5 deg 1.08-1.32x the sparse time, Al1050 1.22x, Al8 sigma 3.5 deg 0.83x; L40S:
+  as fast or faster from 2 eta bins of sigma). Al1050 bulk ODF (`reconstruct_odf`, levels 0 and 2 now spots,
+  before dense and generated; V100-SXM2): 547 s vs 560 s, residuals within 0.1 %.
 - `adjoint_multi_cl` (orientation search) and `AbsorptionOperator` need the stored or generated sparse PF: their
   error names `pf_mode="generated"` when auto chose spots.
 - Fix: the sparse `PFGradient` left out the per-orientation ring factors (`set_ring_factors`): its entries now carry

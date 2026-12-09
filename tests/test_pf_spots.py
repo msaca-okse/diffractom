@@ -317,24 +317,3 @@ def test_auto_spots_and_pf_rebuild():
     s0 = op.pf_spots.n_chunks
     set_pf_parameters(op, sigma=op.sigma_cpu * 1.5)
     assert op.pf_mode == "spots" and op.pf_spots.n_chunks >= s0
-
-
-def test_auto_uses_spots_for_wide_kernels():
-    """pf_mode "auto" with a sparse PF that fits: spots when the median kernel is at least AUTO_SPOTS_ETA_BINS eta bins
-    wide (here 4 deg kernels on 10 deg bins: 0.4 bins; the threshold lowered for the test), sparse below it or with
-    AUTO_SPOTS_WIDE off; a rebuild keeps spots."""
-    import diffractom.operators.single_phase.pf_matrix as pm
-    from diffractom.differentiable.update import set_pf_parameters
-    op = _operator("auto")
-    assert op.pf_mode == "sparse" and abs(op.kernel_eta_bins() - 0.4) < 1e-6
-    t0 = pm.AUTO_SPOTS_ETA_BINS
-    pm.AUTO_SPOTS_ETA_BINS = 0.39
-    try:
-        op = _operator("auto")
-        assert op.pf_mode == "spots"
-        set_pf_parameters(op, sigma=op.sigma_cpu * 0.5)       # narrower than the threshold: stays spots in a fit
-        assert op.pf_mode == "spots"
-        pm.AUTO_SPOTS_WIDE = False
-        assert _operator("auto").pf_mode == "sparse"
-    finally:
-        pm.AUTO_SPOTS_ETA_BINS, pm.AUTO_SPOTS_WIDE = t0, True
