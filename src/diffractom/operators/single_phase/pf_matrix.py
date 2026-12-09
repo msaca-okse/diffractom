@@ -376,8 +376,8 @@ class PFMatrixMixin:
         """Whether pf_mode "auto" may use spots: they represent this operator (pf_spots.SpotPF.usable), and it is
         not the local-basis operator."""
         from ..pf_spots import SpotPF
-        if getattr(self, "coefficient_layout", "dense") != "dense":
-            return False
+        if getattr(self, "coefficient_layout", "dense") != "dense" or getattr(self, "wp_options", None):
+            return False            # window_parallax: auto keeps the sparse modes (spots only when asked for)
         return SparsePFGenerator.usable(self) and SpotPF.usable(self)
 
     def _auto_spots(self, reason):

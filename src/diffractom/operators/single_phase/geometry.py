@@ -194,6 +194,8 @@ class GeometryMixin:
         self.wp_invD = np.float32(1.0 / float(distance))
         if getattr(self, "pf_gen", None) is not None:                         # the generator's program needs the option
             self.pf_gen = None
+        if getattr(self, "pf_spots", None) is not None:                       # spots: the factor is computed in the products
+            self.pf_spots._build_kernels()
 
     def wp_args(self):
         """Extra arguments of the PF generator's evaluate kernel (window_parallax)."""

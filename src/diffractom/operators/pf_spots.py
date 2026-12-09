@@ -60,7 +60,7 @@ class SpotPF:
     def usable(op):
         """Whether pf_mode "spots" can represent this operator (else the constructor raises)."""
         R, S = int(op.N_Omega), int(op.N_Omega_subdivisions)
-        if R > 65535 or op.N_axes > 32767 or getattr(op, "wp_options", None):
+        if R > 65535 or op.N_axes > 32767:
             return False
         nodes = np.asarray(op.angles_subdivided, np.float64).reshape(R, S)
         lo, hi = nodes.min(axis=1), nodes.max(axis=1)
@@ -82,8 +82,6 @@ class SpotPF:
             raise ValueError("pf_mode='spots' supports up to 65535 rotation bins")
         if op.N_axes > 32767:
             raise ValueError("pf_mode='spots' supports up to 32767 pole axes")
-        if getattr(op, "wp_options", None):
-            raise NotImplementedError("pf_mode='spots' does not support window_parallax")
         self.kd, self.d0, self.d90, self.p0 = (np.asarray(v, np.float64) for v in
                                                (op.rotation_axis, op.eta_0_direction, op.eta_90_direction,
                                                 op.beam_direction))
@@ -136,6 +134,26 @@ class SpotPF:
         self.scratch_bytes = 256 * 2**20    # transposed operands: rows in blocks of at most this size
         self.n_spots = self.n_chunks = 0
 
+    def frame_derivatives(self, groups):
+        """Derivatives of the node frames (R S, 9; the rows f0, f1, f2 of self.frames) with respect to the eta offset
+        (eta <- eta + offset) and the two tilts of the rotation axis (about ReferenceModel.e_tilt of the operator's
+        axis), as differentiable.reference defines them; for PFGradient."""
+        from ..differentiable.reference import perp_basis
+        op = self.op
+        nodes = np.asarray(op.angles_subdivided, np.float64).reshape(-1)
+        k0 = np.asarray(op.rotation_axis, np.float64)
+        Rm = Rotation.from_rotvec(nodes[:, None] * k0).as_matrix()          # the matrices of self.frames
+        T = lambda v: np.einsum("oij,i->oj", Rm, v)
+        dirs = (self.d0, self.d90, self.p0)                                 # d90: flipped with eta_flipped
+        out = {}
+        if "eta_offset" in groups:
+            s = -1.0 if self.eta_flipped else 1.0
+            out["eta_offset"] = np.concatenate([T(s * self.d90), T(-s * self.d0), np.zeros((len(nodes), 3))], axis=1)
+        if "axis_tilt" in groups:
+            for i, e in enumerate(perp_basis(k0)):
+                out[("axis_tilt", i)] = np.concatenate([np.cross(e, T(v)) - T(np.cross(e, v)) for v in dirs], axis=1)
+        return out
+
     def _build_kernels(self, source=None):
         """Compile the products (forward kernels with SPMM_TY = ty, adjoint kernels with ty_a); source: the
         program text instead of pf_spots.cl (tests)."""
@@ -147,7 +165,7 @@ class SpotPF:
             names = names + ("spots_scatter_strips",)
         kern = {}
         for ty in sorted({int(self.ty), int(self.ty_a)}):
-            options = [f"-DSPMM_TY={ty}", f"-DSMAX={self.S}", *op.pf_cut_options]
+            options = [f"-DSPMM_TY={ty}", f"-DSMAX={self.S}", *op.pf_cut_options, *getattr(op, "wp_options", [])]
             if self.local:
                 options.append("-DSPOTS_LOCAL")
             if self.nya != SPOTS_NYA:
@@ -381,7 +399,7 @@ class SpotPF:
         return [op.poles_gpu.data, np.int32(op.N_axes), self.ax_th.data, self.ax_ct.data, op.axis_count_gpu.data,
                 self.ax_ring.data, self.sigma_gpu.data, op.inv_sigma2_gpu.data, op.norm_factor_gpu.data,
                 op.intens_gpu.data, np.int32(bool(op.normalized)), op.kfac_gpu_or_dummy().data,
-                np.int32(op.ring_factors is not None), self.frames.data, self.ow.data]
+                np.int32(op.ring_factors is not None), self.frames.data, self.ow.data, *op.wp_args()]
 
     def forward(self, ib, sino, Kstride, data, omegas=None, n_rows=None, fill=None):
         """data[r] += PF_batch(ib) sino[r] for all angles, or for the angles omegas (a device int32 array; sino rows
