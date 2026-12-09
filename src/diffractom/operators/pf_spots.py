@@ -106,11 +106,14 @@ class SpotPF:
         self.trim = True           # adjoint: eta loops over the spot's support only (spot_bins)
         self.edge = True           # "vt" / "t": one erf per bin edge (SPOTS_EDGE)
         # eta profile: "gauss" (cut where the exact kernel is cut) or "poly" (experimental: compact smootherstep
-        # density on +-poly_w sd, same integral; kernels "vt", "vt2" and "t" only)
+        # density on +-poly_w sd, same integral; kernels "vt", "vt2", "t" and "g" only)
         self.profile, self.poly_w = "gauss", float(np.sqrt(7.0))
-        # forward: "simple", "tiled", "local" (entry lists), "v" (entries by candidate) or "vt" (v with the sinogram
-        # transposed: translations contiguous); adjoint: "simple", "local" (entry lists) or "t" (data transposed)
-        self.fwd_variant, self.adj_variant = "vt", "t"
+        # forward: "simple", "tiled", "local" (entry lists), "v" (entries by candidate), "vt" (v with the sinogram
+        # transposed: translations contiguous) or "vt2" (vt, several y tiles per work-group sharing the entries);
+        # adjoint: "simple", "local" (entry lists), "t" (data transposed) or "g" (t with one work-group per
+        # orientation and row: entries once, coalesced reads). Al1050 OB12 on an L40S: vt2 / g 0.25 / 0.16 s per
+        # product, vt / t 0.38 / 0.28 s (prototypes/pf_spots/ab_spots.py).
+        self.fwd_variant, self.adj_variant = "vt2", "g"
         self._build_kernels()
         self.batches = []
         self._scr, self._dT_key = {}, None
