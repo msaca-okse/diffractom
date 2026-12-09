@@ -4,6 +4,7 @@ The class combines the mixins of single_phase/: geometry.py (probed directions, 
 batches, dense / sparse / generated), subsets.py (omega subsets) and apply.py (forward and adjoint products).
 """
 import gc
+import logging
 from typing import Any, Mapping
 
 import numpy as np
@@ -27,6 +28,8 @@ from .single_phase.pf_matrix import PFMatrixMixin
 from .single_phase.subsets import SubsetMixin
 from ..utils.context import context_and_queue
 from ..utils.device_memory import free_device_bytes
+
+_log = logging.getLogger("diffractom")
 
 
 def default_batch_gb(device):
@@ -266,7 +269,7 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
             (4 sigma: 1.78 times as many as 3 sigma, 1.33 times as many as None), so smaller values
             are faster and more of the sparse matrix fits. Measured change of the forward
             projection and a FISTA result against None: 3 sigma 0.9 %, 2.5 sigma 4.2 %, 2 sigma 13 %.
-        quadrature : "auto", "midpoint" or QuadratureRule
+        quadrature : "auto", "midpoint", QuadratureRule or dict
             How a PF entry, the mean of the pole density over an (omega, eta) bin, is integrated.
             "auto" (default): tensor-product Gauss-Legendre (k panels of p points per direction; p = 1
             is the midpoint rule) with the fewest nodes per bin whose error bound is at most
@@ -274,8 +277,8 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
             derivation: operators/quadrature.py). Where one node per bin is enough, it is the midpoint
             rule of earlier versions (identical results). "midpoint": equal sub-bins,
             cfg["N_Omega_subdivisions"] x cfg["N_eta_subdivisions"] (default 1 x 1), the behaviour
-            before 2026-10-29. A QuadratureRule sets the rule explicitly. The chosen rule and its bound:
-            op.quadrature, op.quadrature_bound.
+            before 2026-10-29. A QuadratureRule (or a dict of its fields, as op.resolved()["replay"] gives
+            it) sets the rule explicitly. The chosen rule and its bound: op.quadrature, op.quadrature_bound.
         quadrature_tol : float
             Tolerance of "auto": bound on the error of a PF entry relative to the peak of a pole's
             density, including the cut of the Gaussian (exp(-pf_cutoff_sigma^2 / 2)). Default 0.05.
@@ -291,6 +294,10 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
             TypeError. A cfg with the keys of diffractom <= 0.3 takes overrides by those names.
         """
 
+        # the options as given (resolved() records what their "auto" values became)
+        self._requested = dict(normalized=normalized, pf_mode=pf_mode, projector=projector, quadrature=quadrature,
+                               reserve_coefficient_arrays=reserve_coefficient_arrays, max_gb=max_gb,
+                               sparse_max_gb=sparse_max_gb)
         self.reserve_coefficient_arrays = reserve_coefficient_arrays    # "auto" is resolved below (needs K)
         self.pf_cutoff_sigma = pf_cutoff_sigma
         self.sparse_batch_max = int(sparse_batch_max)
@@ -467,6 +474,22 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
             else:
                 how = f"re-evaluated in {len(self.batches)} batches per call"
             print(f"PF matrix: {self.pf_mode}, {how}")
+        # choices that depend on the machine: one log line each (logger "diffractom", level INFO)
+        if pf_mode == "auto" and self._pf_budget_auto:
+            _log.info("pf_mode='auto' chose %r with a sparse budget of %.2f GB from %s; pf_mode=%r makes this choice "
+                      "on any machine (op.resolved()['replay'])", self.pf_mode, sparse_max_gb,
+                      getattr(self, "_pf_budget_info", {}).get("source", "the device memory"), self.pf_mode)
+        if self._requested["projector"] == "auto" and self.Nx * self.Ny > AUTO_FFT_PIXELS:
+            _log.info("projector='auto' chose %r (pyvkfft %s); projector=%r makes this choice on any machine",
+                      self.projector, "installed" if self.projector == "fft" else "not installed", self.projector)
+
+    def resolved(self):
+        """What the "auto" (and memory-derived) options of this operator resolved to: {option: {"requested",
+        "used", "reason", "affects_results"}}, and "replay": the keyword arguments that make the same result-affecting
+        choices on any machine (memory-only choices are recorded, not replayed). Plain Python values (JSON).
+        diffractom.provenance(op, solver) adds the versions and the GPU. User guide: memory.md, "Reproducibility"."""
+        from ..utils.provenance import operator_resolved
+        return operator_resolved(self)
 
     def allocate_coefficient_buffer(self, dense=True):
         """Pre-allocate reusable GPU buffers for forward/adjoint computation (with dense, also

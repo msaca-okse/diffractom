@@ -22,6 +22,7 @@ from .optimization import FISTAHuber, FISTAPoisson, PDHGPoisson, SPDHGPoisson, O
 from .optimization.em_scales import em_scales
 from .optimization.orientation_tree import OrientationTree
 from .optimization.fista_sum import FISTASum
+from .utils.provenance import provenance
 
 __all__ = [
     "IntensityModel",
@@ -53,6 +54,7 @@ __all__ = [
     "em_scales",
     "OrientationTree",
     "FISTASum",
+    "provenance",
     "MatrixTomographicOperator",
     "SumOperator",
     "RayFactorOperator",

@@ -329,6 +329,10 @@ class WindowedOperator:
         self._set_info(info)
         self._pg = None
 
+    def resolved(self):
+        """The resolved options of the wrapped operator (SinglePhaseForwardOperator.resolved)."""
+        return self.op.resolved()
+
     def _info(self, lat, sig):
         """Shares (with the family channel's own amplitude taken out for normalized=False), window two-theta and the
         chain-rule pieces at (lat, sig)."""

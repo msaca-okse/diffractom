@@ -240,6 +240,10 @@ class AbsorptionOperator:
         self.set_mu(np.zeros((op.Ny, op.Nx), np.float32))
 
     # ------------------------------------------------------------------ line integrals
+    def resolved(self):
+        """The resolved options of the wrapped operator (SinglePhaseForwardOperator.resolved)."""
+        return self.op.resolved()
+
     def _integrate(self, mu, dirs, d_off, n, out):
         """out[0:n] (n, Npix) = line integrals of mu along dirs[d_off:d_off+n] (device arrays)."""
         op, q, M, k = self.op, self.q, self.M, self.k

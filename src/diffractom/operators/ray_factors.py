@@ -244,6 +244,10 @@ class RayFactorOperator:
         self._run("rf_adj", out, r, self._rows_all, p=int(power))
         return out
 
+    def resolved(self):
+        """The resolved options of the wrapped operator (SinglePhaseForwardOperator.resolved)."""
+        return self.op.resolved()
+
     def direct(self, coeffs):
         """NumPy in and out."""
         x = coeffs if isinstance(coeffs, clarray.Array) else \
