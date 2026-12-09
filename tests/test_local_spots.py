@@ -122,6 +122,23 @@ def test_local_default_is_not_spots():
 def test_local_spots_refuses():
     with pytest.raises(ValueError):
         _local("dense")
-    with pytest.raises(NotImplementedError):
-        _local("spots", window_parallax=dict(windows=np.deg2rad([[8.0, 9.0], [9.3, 10.3], [13.5, 14.5]]),
-                                             sigma=np.deg2rad(0.05), distance=1000.0))
+
+
+def test_local_spots_window_parallax_close_to_sparse():
+    """window_parallax (default positions: the support's centroids and spreads) with spots: close to the sparse local
+    operator, the fractions matter, the adjoint is the transpose."""
+    c = np.array([8.58, 9.93, 14.04])
+    wp = dict(windows=np.deg2rad(np.stack([c - 0.25, c + 0.25], 1)), sigma=np.deg2rad(0.2), distance=300.0)
+    a = _local("sparse", quadrature_tol=1e-3, window_parallax=wp)
+    b = _local("spots", quadrature_tol=1e-3, window_parallax=wp)
+    p = _local("spots", quadrature_tol=1e-3)
+    x = _x(a)
+    da, db, dp = a.direct(x), b.direct(x), p.direct(x)
+    assert np.linalg.norm(db - da) / np.linalg.norm(da) < 5e-3
+    assert np.linalg.norm(dp - db) / np.linalg.norm(db) > 0.05
+    y = np.random.default_rng(1).random(a.data_shape).astype(np.float32)
+    ga, gb = a.adjoint(y), b.adjoint(y)
+    assert np.linalg.norm(gb - ga) / np.linalg.norm(ga) < 5e-3
+    lhs = float(np.dot(db.ravel().astype(np.float64), y.ravel()))
+    rhs = float(np.dot(x.astype(np.float64), gb.astype(np.float64)))
+    assert abs(lhs / rhs - 1) < 1e-5

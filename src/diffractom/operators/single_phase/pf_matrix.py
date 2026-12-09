@@ -175,16 +175,17 @@ class PFMatrixMixin:
     def set_ring_factors(self, factors):
         """Per-orientation ring factors: the predicted intensity of orientation k in ring p is multiplied by
         factors[k, p] (an intensity correction per crystal and reflection family, e.g. extinction or the crystal's
-        shape). None switches them off. Only the sparse and generated PF modes (the PF generator) apply them; the
-        stored PF matrix is rebuilt as it was set up. Omega subsets are released (set them again). The gradients of
-        diffractom.differentiable do not include them. Experimental."""
+        shape). None switches them off. The PF modes "sparse", "generated" and "spots" apply them (not "dense"); the
+        stored PF matrix is rebuilt as it was set up. Omega subsets are released (set them again). PFGradient and
+        ProjGradient (diffractom.differentiable) include them; the factors themselves are not differentiated.
+        Experimental."""
         if factors is None:
             if self.ring_factors is None:
                 return
             self.ring_factors = None
         else:
             if self.pf_mode == "dense" or self._pf_build["mode"] == "dense":
-                raise NotImplementedError("set_ring_factors needs pf_mode 'sparse' or 'generated'")
+                raise NotImplementedError("set_ring_factors needs pf_mode 'sparse', 'generated' or 'spots'")
             f = np.ascontiguousarray(factors, np.float32).reshape(self.K, self.N_peaks)
             self.ring_factors = f
             if self._kfac_gpu is not None:
@@ -373,18 +374,24 @@ class PFMatrixMixin:
                   f"set up in {time.perf_counter() - t0:.1f} s")
 
     def _spots_ok(self):
-        """Whether pf_mode "auto" may use spots: they represent this operator (pf_spots.SpotPF.usable), and it is
-        not the local-basis operator."""
+        """Whether pf_mode "auto" may use spots: they represent this operator (pf_spots.SpotPF.usable; with
+        window_parallax too), and it is not the local-basis operator."""
         from ..pf_spots import SpotPF
         if getattr(self, "coefficient_layout", "dense") != "dense":
             return False
         return SparsePFGenerator.usable(self) and SpotPF.usable(self)
 
+    def _sparse_only_hint(self):
+        """For the errors of what needs a stored or generated sparse PF: how to get one when auto chose spots."""
+        if self.pf_mode == "spots" and self._pf_build.get("mode") == "auto":
+            return (" (pf_mode 'auto' computes the PF from spots for this operator: build it with "
+                    "pf_mode='generated', or 'sparse' if the matrix fits)")
+        return ""
+
     def _auto_spots(self, reason):
         """pf_mode "auto" without room for the stored sparse PF: pf_mode "spots" (see _spots_ok)."""
         if self.verbose:
-            print(f"Sparse PF matrix: {reason}; pf_mode 'auto' computes the PF from spots "
-                  f"(PF gradients need pf_mode='generated')")
+            print(f"Sparse PF matrix: {reason}; pf_mode 'auto' computes the PF from spots")
         self._build_spots()
 
     def _build_spots(self):

@@ -192,14 +192,19 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
               sizes and kernel widths; for wide kernels and fine bins, where the sparse matrix does not fit.
               Al1050 (250 x 151 x 360 x 14, L40S, SPDHG): as fast as the stored sparse PF with 18x less PF memory
               (29461 orientations, sigma 0.6 deg); 0.6-0.8x its time at sigma 3.5-5 deg. Needs monotonic rotation
-              angles (increasing or decreasing); no window_parallax, no PF gradients (diffractom.differentiable).
+              angles (increasing or decreasing). window_parallax: one factor per (orientation, rotation bin, axis)
+              on the spot amplitude, the same as in the sparse modes. PF gradients (diffractom.differentiable):
+              those of the spot model.
             * ``"auto"`` (default): sparse when the stored matrix fits ``sparse_max_gb``. When it does not
               (not every adjoint CSR fits, or the fill fraction of the first batch exceeds ``sparse_max_fill``, or
               exceeds ``sparse_max_fill_partial`` while both CSR copies would not fit): ``"spots"`` if it can
-              represent the operator (monotonic rotation angles, no window_parallax; never for the local-basis
-              operator), else as before: the sparse matrix stored in part and generated in part, or dense (the
-              fill cases). PF gradients (diffractom.differentiable) and adjoint_multi_cl need pf_mode "sparse" or
-              "generated": give it explicitly for those.
+              represent the operator (monotonic rotation angles, kernels below 20 deg; with window_parallax too;
+              never for the local-basis operator), else as before: the sparse matrix stored in part and generated
+              in part, or dense (the fill cases). Up to version 0.4.0 auto never chose spots: ``pf_mode="generated"``
+              (or the module flags pf_matrix.AUTO_SPOTS / AUTO_SPOTS_DENSE = False) reproduces those operators.
+              adjoint_multi_cl (orientation search) and AbsorptionOperator need pf_mode "sparse" or "generated":
+              give it explicitly for them. PF gradients (diffractom.differentiable) work with "sparse",
+              "generated" and "spots".
 
             Measured on an A100 (simulated Al data, 360 omega x 180 eta x 8
             rings): sparse was 1.4-2.6x faster per FISTA iteration than dense for

@@ -82,13 +82,46 @@ inline void spot_nodes(spot_t *sp, float nx, float ny, float nz, float th, float
 inline float spot_entry(const spot_t *sp, float eta_c, float de, int full) { SPOT_ENTRY_BODY }
 inline float spot_entry_l(__local const spot_t *sp, float eta_c, float de, int full) { SPOT_ENTRY_BODY }
 
+// WINDOW_PARALLAX (set_window_parallax; the block of pf_entry in pf_generate.cl): the fraction of the radial profile of
+// axis a inside the window of its ring at the mean depth of orientation kg along the beam at bin r (wp_b[r]), widened by
+// the depth variance. It depends on (kg, r, a) only: one factor on the scale of both signed spots of the axis, the same
+// arithmetic as pf_entry (forward and adjoint evaluate it with this one function).
+#ifdef WINDOW_PARALLAX
+#define WP_DECL , __global const float2 *wp_pos, __global const float4 *wp_cov, __global const float2 *wp_b, \
+                __global const float4 *wp_ax, __global const float2 *wp_ch, const float wp_invD, const float wp_eta
+#define WP_PASS , wp_pos, wp_cov, wp_b, wp_ax, wp_ch, wp_invD, wp_eta
+inline float wp_fraction(int kg, int r, int a, int p, __global const float2 *wp_pos, __global const float4 *wp_cov,
+                         __global const float2 *wp_b, __global const float4 *wp_ax, __global const float2 *wp_ch,
+                         const float wp_invD, const float wp_eta)
+{
+    const float2 wb = wp_b[r], wq = wp_pos[kg];
+    const float4 wc = wp_cov[kg];
+    const float wx = wq.x * wb.x + wq.y * wb.y;
+    const float wvar = wc.x * wb.x * wb.x + 2.0f * wc.y * wb.x * wb.y + wc.z * wb.y * wb.y;
+    const float2 wlh = wp_ch[p];
+    const float4 aw = wp_ax[a];
+    const float sh = aw.x - wx * wp_invD * aw.y;
+    const float g = aw.y * wp_invD;
+    const float is = rsqrt(2.0f * (aw.z + g * g * wvar));
+    const float zh = (wlh.y - sh) * is, zl = (wlh.x - sh) * is;
+    float fr = (zl > 0.0f) ? 0.5f * (erfc(zl) - erfc(zh)) : (zh < 0.0f) ? 0.5f * (erfc(-zh) - erfc(-zl))
+                                                    : 0.5f * (erf(zh) - erf(zl));
+    if (wp_eta > 0.0f)
+        fr = (1.0f - wp_eta) * fr + wp_eta * (atan((wlh.y - sh) / aw.w) - atan((wlh.x - sh) / aw.w)) * 0.31830988618f;
+    return fr;
+}
+#else
+#define WP_DECL
+#define WP_PASS
+#endif
+
 // spot (orientation kg, axis a, sign) at omega bin r: node parameters and the entry scale
 inline void spot_setup(spot_t *sp, int kg, int a, int sgn, int r, int P,
                        __global const float *poles, int A, __global const float *ax_th, __global const float *ax_ct,
                        __global const float *ax_count, __global const int *ax_ring, __global const float *sigma,
                        __global const float *inv_sigma2, __global const float *norm, __global const float *intens,
                        const int normalized, __global const float *kfac, const int use_kfac,
-                       __global const float *frames, __global const float *ow)
+                       __global const float *frames, __global const float *ow WP_DECL)
 {
     __global const float *n = poles + ((long)kg * A + a) * 3;
     const float s = sgn ? -1.0f : 1.0f;
@@ -97,15 +130,18 @@ inline void spot_setup(spot_t *sp, int kg, int a, int sgn, int r, int P,
     float scale = norm[kg] * ax_count[a];
     if (!normalized) scale *= intens[p];
     if (use_kfac) scale *= kfac[(long)kg * P + p];
+#ifdef WINDOW_PARALLAX
+    if (sp->active) scale *= wp_fraction(kg, r, a, p, wp_pos, wp_cov, wp_b, wp_ax, wp_ch, wp_invD, wp_eta);
+#endif
     sp->scale = scale;
 }
 
 #define SPOT_ARGS __global const float *poles, const int A, __global const float *ax_th, __global const float *ax_ct, \
     __global const float *ax_count, __global const int *ax_ring, __global const float *sigma, \
     __global const float *inv_sigma2, __global const float *norm, __global const float *intens, const int normalized, \
-    __global const float *kfac, const int use_kfac, __global const float *frames, __global const float *ow
+    __global const float *kfac, const int use_kfac, __global const float *frames, __global const float *ow WP_DECL
 #define SPOT_PASS poles, A, ax_th, ax_ct, ax_count, ax_ring, sigma, inv_sigma2, norm, intens, normalized, kfac, use_kfac, \
-    frames, ow
+    frames, ow WP_PASS
 
 // eta bins [b.x, b.y] of the spot's support (|eta_c - phi_s| < hw_s + de / 2 at some node), unwrapped about c0 and
 // cut to the chunk's window [c0 - LC, c0 + LC] (LC < 0: all C bins; not full: [0, C - 1]). Outside it every entry

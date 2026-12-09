@@ -175,10 +175,54 @@ def test_spots_decreasing_angles(angle_range, eta_sign):
     assert np.linalg.norm(db - da) / np.linalg.norm(da) < 5e-3
 
 
-def test_spots_refuses():
-    with pytest.raises(NotImplementedError):
-        _operator("spots", window_parallax=dict(windows=np.deg2rad([[8.0, 9.0], [9.3, 10.3], [13.5, 14.5]]),
-                                                sigma=np.deg2rad(0.05), distance=1000.0))
+def _wp(K=30, seed=8):
+    """window_parallax options that move the fractions: windows +-0.25 deg about the rings (8.58, 9.93, 14.04 deg),
+    profile sigma 0.2 deg, positions and covariances spread over the image."""
+    rng = np.random.default_rng(seed)
+    c = np.array([8.58, 9.93, 14.04])
+    cov = np.stack([rng.uniform(0, 4, K), rng.uniform(-1, 1, K), rng.uniform(0, 4, K)], 1)
+    return dict(windows=np.deg2rad(np.stack([c - 0.25, c + 0.25], 1)), sigma=np.deg2rad(0.2), distance=300.0,
+                positions=rng.uniform(0, 19, (K, 2)), covariances=cov)
+
+
+@pytest.mark.parametrize("lorentz", [0.0, 0.4])
+def test_spots_window_parallax_close_to_sparse(lorentz):
+    """window_parallax with spots: the same window fractions as the sparse PF (one factor per orientation, bin and
+    axis), so spots and sparse differ by the spot model only; the fractions change the result by far more."""
+    rng = np.random.default_rng(6)
+    wp = dict(_wp(), lorentz=lorentz, gamma=np.deg2rad(0.15) if lorentz else None)
+    a = _operator("sparse", quadrature_tol=1e-3, window_parallax=wp)
+    b = _operator("spots", quadrature_tol=1e-3, window_parallax=wp)
+    c = _operator("spots", quadrature_tol=1e-3)
+    assert b.pf_mode == "spots"
+    x = (rng.random(a.coeff_shape) * a.support_mask()[None]).astype(np.float32)
+    da, db, dc = a.direct(x), b.direct(x), c.direct(x)
+    assert np.linalg.norm(db - da) / np.linalg.norm(da) < 5e-3
+    assert np.linalg.norm(dc - db) / np.linalg.norm(db) > 0.05
+    y = rng.random(a.data_shape).astype(np.float32)
+    ga, gb = a.adjoint(y), b.adjoint(y)
+    assert np.linalg.norm(gb - ga) / np.linalg.norm(ga) < 5e-3
+
+
+@pytest.mark.parametrize("angle_range", [(0, 360), (10, 190)])
+def test_spots_window_parallax_adjoint_is_transpose(angle_range):
+    rng = np.random.default_rng(4)
+    op = _operator("spots", angle_range=angle_range, window_parallax=_wp())
+    x = (rng.random(op.coeff_shape) * op.support_mask()[None]).astype(np.float32)
+    y = rng.random(op.data_shape).astype(np.float32)
+    lhs = float(np.dot(op.direct(x).ravel().astype(np.float64), y.ravel()))
+    rhs = float(np.dot(x.ravel().astype(np.float64), op.adjoint(y).ravel()))
+    assert abs(lhs / rhs - 1) < 1e-5
+
+
+def test_spots_set_window_parallax_after_build():
+    """set_window_parallax on a built spots operator recompiles the products (no stale kernels)."""
+    rng = np.random.default_rng(2)
+    a = _operator("spots", window_parallax=_wp())
+    b = _operator("spots")
+    b.set_window_parallax(**_wp())
+    x = (rng.random(a.coeff_shape) * a.support_mask()[None]).astype(np.float32)
+    assert np.array_equal(a.direct(x), b.direct(x))
 
 
 @pytest.mark.parametrize("angle_range", [(0, 360), (10, 190)])
@@ -226,8 +270,8 @@ def test_spots_kernel_variants_agree(angle_range):
 
 def test_auto_uses_spots_when_sparse_does_not_fit():
     """pf_mode "auto": spots when not every adjoint CSR fits (before: partly generated) and when the fill fraction
-    sends it to the dense path (before: dense, without omega subsets); the old paths with the switches off and when
-    spots cannot represent the operator (window_parallax)."""
+    sends it to the dense path (before: dense, without omega subsets), with window_parallax too (before: partly
+    generated); the old paths with the switches off. What needs the sparse PF names pf_mode='generated'."""
     import diffractom.operators.single_phase.pf_matrix as pm
     rng = np.random.default_rng(3)
     ref = _operator("spots")
@@ -240,10 +284,19 @@ def test_auto_uses_spots_when_sparse_does_not_fit():
         np.testing.assert_allclose(op.direct(x), d_ref, rtol=1e-5, atol=1e-6 * np.abs(d_ref).max())
     assert _operator("auto").pf_mode == "sparse"
     wp = dict(windows=np.deg2rad([[8.0, 9.0], [9.3, 10.3], [13.5, 14.5]]), sigma=np.deg2rad(0.05), distance=1000.0)
-    assert _operator("auto", window_parallax=wp, **partial).pf_mode == "generated"
+    op = _operator("auto", window_parallax=wp, **partial)
+    assert op.pf_mode == "spots"
+    d_wp = _operator("spots", window_parallax=wp).direct(x)
+    np.testing.assert_allclose(op.direct(x), d_wp, rtol=1e-5, atol=1e-6 * np.abs(d_wp).max())
+    with pytest.raises(NotImplementedError, match="pf_mode='generated'"):
+        op.adjoint_multi_cl([None], lambda *a: None)          # raises before it reads the data
+    from diffractom.differentiable.absorption import AbsorptionOperator
+    with pytest.raises(NotImplementedError, match="pf_mode='generated'"):
+        AbsorptionOperator(op)
     pm.AUTO_SPOTS = pm.AUTO_SPOTS_DENSE = False
     try:
         assert _operator("auto", **partial).pf_mode == "generated"
+        assert _operator("auto", window_parallax=wp, **partial).pf_mode == "generated"
         assert _operator("auto", sparse_max_fill=1e-9).pf_mode == "dense"
     finally:
         pm.AUTO_SPOTS = pm.AUTO_SPOTS_DENSE = True

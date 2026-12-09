@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+### PF from spots: pf_mode="auto" uses it where the stored sparse PF does not fit
+- `pf_mode="spots"` stores only a list of spots (a signed pole and the rotation bins where it is within the kernel's
+  cut, ~16 bytes per spot) and computes the PF entries in the products: the azimuthal profile in closed form over
+  the eta bins (the exact kernel's Gaussian approximation), the rotation bins with the quadrature nodes. PF memory
+  11-99x smaller than the stored sparse PF. Al1050 (250 x 151 x 360 x 14, K 29461, sigma 0.6 deg, L40S, SPDHG 30
+  epochs): 23.8 s vs 24.0 s sparse, PF 289 MB vs 5.1 GB; setup 4.8 s vs 1.5 s. Every eighth Al1050 orientation
+  (K 3683) at sigma 1 / 2 / 3.5 / 5 deg: 1.07 / 0.92 / 0.77 / 0.62x the sparse time. Held-out deviance within
+  0.4 % of the sparse PF (the eta profile differs from the exact kernel for wide kernels).
+- Now also with `window_parallax` (one factor per orientation, rotation bin and pole axis, the arithmetic of the
+  sparse modes), for `LocalSinglePhaseForwardOperator` (opt-in), for decreasing rotation and eta angles, and in
+  the differentiable model: `PFGradient` (all groups and the Gauss-Newton blocks; dense and local layouts) and
+  `ProjGradient`. A Gauss-Newton refinement (K 300, sigma 2 deg) reached the same held-out deviance with spots as
+  with the sparse PF (0.1324 per point).
+- Changed default: `pf_mode="auto"` computes the PF from spots where it picked the partly generated sparse PF
+  (not every adjoint CSR fits `sparse_max_gb`; Al1050 with a 1.5 GB budget: SPDHG 23.7 s, before 30.4 s) or the
+  dense path by fill fraction (Al8 at sigma 5 deg: SPDHG 21.7 s; before dense, which has no omega subsets, so SPDHG
+  could not run); with `window_parallax` too (before: partly generated, or dense and an error). Where the sparse
+  PF fits, auto keeps it (results unchanged, bitwise). The local-basis operator's auto is unchanged. Spots need
+  monotonic rotation angles and kernels below 20 deg; otherwise auto does as before. To reproduce the old choice:
+  `pf_mode="generated"` (or `"sparse"` / `"dense"`), or set
+  `diffractom.operators.single_phase.pf_matrix.AUTO_SPOTS = AUTO_SPOTS_DENSE = False`.
+- Where the sparse PF fits it stays the choice: the speed of spots relative to it depends on the GPU (V100-SXM2,
+  SPDHG: README example sigma 1-5 deg 1.08-1.32x the sparse time, Al1050 1.22x, Al8 sigma 3.5 deg 0.83x; L40S:
+  as fast or faster from 2 eta bins of sigma). Al1050 bulk ODF (`reconstruct_odf`, levels 0 and 2 now spots,
+  before dense and generated; V100-SXM2): 547 s vs 560 s, residuals within 0.1 %.
+- `adjoint_multi_cl` (orientation search) and `AbsorptionOperator` need the stored or generated sparse PF: their
+  error names `pf_mode="generated"` when auto chose spots.
+- Fix: the sparse `PFGradient` left out the per-orientation ring factors (`set_ring_factors`): its entries now carry
+  them as the sparse forward does (checked against central differences and the spots gradient). Without ring
+  factors bitwise unchanged.
+
 ### Faster large host-device copies and a faster streamed power iteration
 - Large copies between NumPy arrays and the GPU (the solvers' end-of-run x and state, data and weights uploads,
   `op.direct` / `op.adjoint` with NumPy arrays) go in chunks through cached page-locked buffers, the DMA overlapping

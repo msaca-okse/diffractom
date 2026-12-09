@@ -233,15 +233,28 @@ def test_rebuild_of_a_sparse_operator_stays_sparse():
     """set_pf_parameters on an operator whose "auto" PF mode resolved to sparse: kernels widened until the fill
     exceeds the dense threshold keep the sparse path (stored or generated) and compute what a sparse operator built
     with those kernels computes (the dense path has no batch buffer there, and PFGradient needs the sparse one)."""
+    import diffractom.operators.single_phase.pf_matrix as pm
     from diffractom.differentiable import set_pf_parameters
     ctx, queue = _context()
     narrow = np.full(30, np.radians(1.0))
+    wide = np.full(30, np.radians(12.0))
+    # with spots on, auto resolves this operator to spots (its fill is above 10 %) and a rebuild keeps spots
     op = _operator(ctx, queue, "auto", sparse_max_fill=0.1, sparse_max_fill_partial=0.05)
-    set_pf_parameters(op, sigma=narrow)                   # the auto decision at a low fill: sparse
-    assert op.pf_mode != "dense"
-    wide = np.full(op.K, np.radians(12.0))
-    set_pf_parameters(op, sigma=wide)                     # a fill far above 10 %: still sparse
-    assert op.pf_mode != "dense"
+    assert op.pf_mode == "spots"
+    set_pf_parameters(op, sigma=narrow)
+    assert op.pf_mode == "spots"
+    set_pf_parameters(op, sigma=wide)
+    assert op.pf_mode == "spots"
+    flags = pm.AUTO_SPOTS, pm.AUTO_SPOTS_DENSE
+    pm.AUTO_SPOTS = pm.AUTO_SPOTS_DENSE = False               # the sparse path (spots off): as before
+    try:
+        op = _operator(ctx, queue, "auto", sparse_max_fill=0.1, sparse_max_fill_partial=0.05)
+        set_pf_parameters(op, sigma=narrow)                   # the auto decision at a low fill: sparse
+        assert op.pf_mode != "dense"
+        set_pf_parameters(op, sigma=wide)                     # a fill far above 10 %: still sparse
+        assert op.pf_mode not in ("dense", "spots")
+    finally:
+        pm.AUTO_SPOTS, pm.AUTO_SPOTS_DENSE = flags
     ref = _operator(ctx, queue, "generated")
     set_pf_parameters(ref, sigma=wide)
     rng = np.random.default_rng(8)
