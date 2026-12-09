@@ -9,6 +9,11 @@
   made.
 - No dependency needs a compiler any more (pyclblast is gone, see below).
 
+### Fix: large images in the local-basis operator
+- `LocalSinglePhaseForwardOperator` no longer applies the 2^31-element check of the (Nx, Ny, K_batch) image and
+  (N_Omega, My, K_batch) sinogram batches, which it does not have: large images with large orientation batches (1616 x
+  1616 steel images with 4-5 rings) failed at set-up unless max_gb was made very small. Results unchanged.
+
 ### Own matrix products in OpenCL: pyclblast and CLBlast are no longer needed
 - The batched matrix products of the dense PF path (`pf_mode="dense"`), `MatrixTomographicOperator` and the
   experimental `FISTAGram` use diffractom's own GEMM (`diffractom.operators.gemm`, plain OpenCL like the rest of the
