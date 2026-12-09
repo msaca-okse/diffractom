@@ -48,8 +48,8 @@ subsets as fit (store_sensitivities="auto"; the others are recomputed in every u
 subset adjoint; True: all subsets, False: none). When the coefficient arrays do not fit (or one is larger than the
 device's largest buffer), x stays in host memory and is streamed through the GPU batch by batch (resident="auto";
 "all" / "none" force one; dense layout without TV): per subset a forward pass (x up) and an update pass (x up and
-down, the subset's sensitivity recomputed per batch). Every choice gives the same iterates (the streamed run: up to
-the rounding of the flat start level). A problem that fits neither way raises MemoryError before the run starts.
+down, the subset's sensitivity recomputed per batch). Every choice gives the same iterates (bitwise, also the flat start
+of a streamed run). A problem that fits neither way raises MemoryError before the run starts.
 """
 import time
 
@@ -574,15 +574,25 @@ class OSEMPoisson:
             floor = floor if floor > 0 else 1.0
             del ones
         else:
-            # flat start c: c sum_j (A_fit^T(w/g))_j = sum_fitted (w/g)(b - bg), per batch
+            # flat start c: c sum_j (A_fit^T(w/g))_j = sum_fitted (w/g)(b - bg). The allowed sensitivities of a subset
+            # are gathered batch by batch into one host vector, in the order of the resident run, and summed as there:
+            # the same float64 rounding, so the streamed start equals the resident one bitwise (per-batch partial sums
+            # rounded differently). Host memory: one coefficient-sized float32 vector at most, during the start.
+            n_in = int(inside.sum())
+            vals = np.empty(sum(int(bt["K_batch"]) for bt in op.batches) * n_in, np.float32)
             tot_s = 0.0
             for m in range(self.M):
                 sub = None if self.subsets is None else m
                 wv = wg_of(m)
+                o = 0
                 for ib, bt in enumerate(op.batches):
                     op._adjoint_batch(wv, ib, sens_b, 0, kmax, sub)
                     nb = npix * bt["K_batch"]
-                    tot_s += float(sens_b[:nb].get().reshape(-1, npix)[:, inside].sum(dtype=np.float64))
+                    v = sens_b[:nb].get().reshape(-1, npix)[:, inside].ravel()
+                    vals[o:o + v.size] = v
+                    o += v.size
+                tot_s += float(vals.sum(dtype=np.float64))
+            del vals
             tot = total()
             floor = max(tot, 0.0) / tot_s if tot_s > 0 else 1.0
         X[:, inside] = np.maximum(X[:, inside], floor)

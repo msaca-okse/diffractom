@@ -16,6 +16,12 @@ AUTO_SPOTS = True
 AUTO_SPOTS_DENSE = True
 
 
+def budget_info(free_now, available):
+    """Where an automatic sparse budget came from (op.resolved()): the free or the total device memory."""
+    return {"source": "the free device memory" if free_now is not None else "the total device memory",
+            "available_gb": available / 1024**3}
+
+
 class PFMatrixMixin:
     """Methods of SinglePhaseForwardOperator (see there for the attributes they use)."""
 
@@ -165,6 +171,7 @@ class PFMatrixMixin:
         if free_now is not None:
             available = min(available, free_now)
         free = (available - self.reserve_coefficient_arrays * coeff_bytes - 2 * data_bytes - buffers - 1024**3)
+        self._pf_budget_info = budget_info(free_now, available)
         return 0.5 * max(free, 0) / 1024**3
 
     def kfac_gpu_or_dummy(self):
@@ -212,6 +219,8 @@ class PFMatrixMixin:
         generated matrix and instead of the dense path, where spots can represent the operator (_spots_ok).
         """
         if mode == "spots":
+            if self._pf_build.get("mode") != "auto":      # (a rebuild of an auto choice keeps its reason)
+                self._pf_reason = "pf_mode='spots' given"
             return self._build_spots()
         t0 = time.perf_counter()
         R = int(self.N_Omega)
@@ -224,13 +233,13 @@ class PFMatrixMixin:
             reason = f"K_batch_max = {self.K_batch_max} or N_eta * N_rings = {CP} exceeds the 16-bit index range"
             if not auto:
                 raise ValueError(f"Sparse PF matrix: {reason}; use pf_mode='dense' or a smaller max_gb.")
-            self.pf_mode = "dense"
-            if self.verbose:
-                print(f"Sparse PF matrix: {reason}, using the dense PF path")
-            return
+            return self._pf_dense(reason)
         if not SparsePFGenerator.usable(self):
             if mode == "generated":
                 raise ValueError("pf_mode='generated' needs sigma < 20 degrees for every orientation.")
+            self._pf_reason = ("kernels of 20 deg or wider: the sparse matrix from dense batches" if auto
+                               else f"pf_mode={mode!r} given (from dense batches: kernels of 20 deg or wider)")
+            self._pf_storage_reason = "both CSRs (built from dense batches)"
             return self._build_sparse_from_dense(auto=auto, max_fill=max_fill, max_gb=max_gb)
 
         # fill fraction of the first batch
@@ -256,10 +265,7 @@ class PFMatrixMixin:
             if spots and AUTO_SPOTS_DENSE and self._spots_ok():
                 self._auto_spots(reason)
                 return
-            self.pf_mode = "dense"
-            if self.verbose:
-                print(f"Sparse PF matrix: {reason}, using the dense PF path")
-            return
+            return self._pf_dense(reason)
 
         # larger batches than a dense PF batch allows; no dense batch buffer
         self._rebatch(self.sparse_batch_size(fill))
@@ -276,16 +282,22 @@ class PFMatrixMixin:
         both = sum(12 * n for n in nnz_est) + nb * ptr_f + sum(ptr_a)
         adj = sum(6 * n for n in nnz_est) + sum(ptr_a)
         budget = np.inf if max_gb is None else max_gb * 1024**3
+        gib = 1024**3
+        self._pf_sizes = {"both_gb": both / gib, "adjoint_gb": adj / gib, "budget_gb": None if max_gb is None else max_gb}
+        fits = (f"the adjoint CSRs ({adj / gib:.3g} GB) fit in {budget / gib:.3g} GB, both CSRs ({both / gib:.3g} GB) "
+                "do not: the forward CSR is transposed from them in every call")
         if mode == "generated":
             store, n_store = None, 0
         elif both <= budget and self._pf_forward_csr:
             store, n_store = "both", nb
+            fits = f"both CSRs ({both / gib:.3g} GB) fit in {budget / gib:.3g} GB"
         elif adj <= budget:
             store, n_store = "adjoint", nb
         elif not auto:
             gen.release()
             raise MemoryError(f"Sparse PF matrix: estimated size {adj / 1024**3:.1f} GB (adjoint CSR only) > "
-                              f"{max_gb:.1f} GB; use pf_mode='generated' or 'auto', or raise sparse_max_gb.")
+                              f"{max_gb:.1f} GB; use pf_mode='generated' (bitwise the same products, nothing stored), "
+                              "or 'auto', or raise sparse_max_gb.")
         else:
             if spots and AUTO_SPOTS and self._spots_ok():
                 gen.release()
@@ -298,6 +310,7 @@ class PFMatrixMixin:
         sparse_batches = [None] * nb
         nnz_stored = []
         used = 0
+        ran_out = None
         budget_store = budget - (gen.cache_bytes(self.batches) if n_store is None else 0)
         if store is not None:
             gen.allocate(max(n_cand))
@@ -323,6 +336,7 @@ class PFMatrixMixin:
                     if not auto:
                         raise
                     keep = None
+                    ran_out = ib
                     fitted = used
                     stored = [i for i in range(ib) if sparse_batches[i] is not None]
                     while stored and used > fitted / 2:
@@ -362,6 +376,22 @@ class PFMatrixMixin:
         self.pf_mode = "generated" if generated else "sparse"
         n_st = nb - len(generated)
         self.pf_storage = "none" if n_st == 0 else store + (f", {n_st} of {nb} batches" if generated else "")
+        if mode == "generated":
+            self._pf_storage_reason = "pf_mode='generated': every batch generated in every call"
+        elif generated:
+            self._pf_storage_reason = (f"{n_st} of {nb} batches stored (all adjoint CSRs: {adj / gib:.3g} GB, budget "
+                                       f"{budget / gib:.3g} GB" + (f"; the device memory ran out at batch {ran_out}"
+                                                                  if ran_out is not None else "")
+                                       + "), the others generated in every call")
+        else:
+            self._pf_storage_reason = fits
+        if not auto:
+            self._pf_reason = f"pf_mode={mode!r} given"
+        elif generated:
+            self._pf_reason = (f"fill fraction {100 * fill:.2f} %; the stored sparse PF does not fit the budget and "
+                               "spots cannot represent this operator: partly generated")
+        else:
+            self._pf_reason = f"fill fraction {100 * fill:.2f} %; the stored sparse PF fits the budget"
         self.sparse_nnz = sum(nnz_stored) + sum(nnz_est[ib] for ib in generated)
         self.sparse_fill = self.sparse_nnz / (R * self.K * CP)
         if self.verbose:
@@ -388,8 +418,16 @@ class PFMatrixMixin:
                     "pf_mode='generated', or 'sparse' if the matrix fits)")
         return ""
 
+    def _pf_dense(self, reason):
+        """pf_mode "auto": the dense PF path (reason: why, kept for op.resolved())."""
+        self.pf_mode = "dense"
+        self._pf_reason = f"{reason}: the dense PF path"
+        if self.verbose:
+            print(f"Sparse PF matrix: {reason}, using the dense PF path")
+
     def _auto_spots(self, reason):
         """pf_mode "auto" without room for the stored sparse PF: pf_mode "spots" (see _spots_ok)."""
+        self._pf_reason = f"{reason}: the PF from spots"
         if self.verbose:
             print(f"Sparse PF matrix: {reason}; pf_mode 'auto' computes the PF from spots")
         self._build_spots()
@@ -496,10 +534,7 @@ class PFMatrixMixin:
             reason = f"K_batch_max = {Kmax} or N_eta * N_rings = {CP} exceeds the 16-bit index range"
             if not auto:
                 raise ValueError(f"Sparse PF matrix: {reason}; use pf_mode='dense' or a smaller max_gb.")
-            self.pf_mode = "dense"
-            if self.verbose:
-                print(f"Sparse PF matrix: {reason}, using the dense PF path")
-            return
+            return self._pf_dense(reason)
 
         if getattr(self, "_basis_batch_kmax", None) is None or self._basis_batch_kmax.shape[1] != Kmax:
             # freed at the end of the previous build: a rebuild (set_pf_parameters, e.g. in a refinement step) needs it
@@ -541,10 +576,7 @@ class PFMatrixMixin:
                 if reason is not None:
                     for arr in (row_ptr_f, col_k, val_f):
                         arr.base_data.release()
-                    self.pf_mode = "dense"
-                    if self.verbose:
-                        print(f"Sparse PF matrix: {reason}, using the dense PF path")
-                    return
+                    return self._pf_dense(reason)
             row_ptr_a, col_j, val_a, nnz_a = csr(self.k.pf_count_rows_adj, self.k.pf_fill_rows_adj, R * Kb, Kb)
             assert nnz_a == nnz
             sparse_batches.append(dict(row_ptr_f=row_ptr_f, col_k=col_k, val_f=val_f,

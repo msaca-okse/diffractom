@@ -181,6 +181,11 @@ class SumOperator:
             o.adjoint_cl(data, self.gs[i], subset=subset)
         return self.join(self.gs, x)
 
+    def resolved(self):
+        """{"operators": [the resolved() of each operator]} (SinglePhaseForwardOperator.resolved; each has its own
+        "replay")."""
+        return {"operators": [o.resolved() for o in self.ops]}
+
     def direct(self, x):
         """NumPy in and out: sum_i A_i x_i."""
         xg = clarray.to_device(self.queue, as_host(x, self.coeff_shape, "coeffs"))

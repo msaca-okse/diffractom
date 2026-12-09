@@ -92,6 +92,45 @@ interleaved subsets (or takes a list of index arrays); `op.direct_cl(x, data, su
 `op.adjoint_cl(data, x, subset=m)` then compute only the data rows of subset `m`. With the native projector a
 subset costs its share of the angles; the FFT projector repeats its 2D FFTs for every subset.
 
+## Reproducibility: what the "auto" options chose
+
+Several defaults are resolved when the operator or solver is built or run, and some depend on the machine:
+`pf_mode="auto"` sizes its sparse-matrix budget from the free GPU memory, so the same script can store the sparse
+PF on one GPU and compute it from spots on another (the two differ by 0.05-0.25 %). `op.resolved()` and
+`solver.resolved()` list every such option with what it became and why:
+
+```python
+op.resolved()["pf_mode"]
+# {'requested': 'auto', 'used': 'sparse', 'affects_results': True,
+#  'reason': 'fill fraction 2.31 %; the stored sparse PF fits the budget'}
+op.resolved()["replay"]
+# {'pf_mode': 'sparse', 'projector': 'native', 'normalized': True, 'max_gb': 2.0,
+#  'quadrature': {'p_omega': 2, 'k_omega': 1, 'p_eta': 1, 'k_eta': 1}}
+```
+
+`"replay"` holds the keyword arguments that make the same result-affecting choices on any machine:
+`SinglePhaseForwardOperator(cfg, material, grid, **replay)` (and `SPDHG(op, loss, **solver.resolved()["replay"])`
+for the step-size ratio `rho`; FISTA: `L`). Choices that only decide where arrays live or which kernel is faster
+(`pf_storage`, `sparse_max_gb`, `reserve_coefficient_arrays`, the Radon kernel timing, the solvers' `resident`
+and `store_sensitivities`) are recorded with `affects_results: False` and not replayed: they give bitwise the
+same results. When `pf_mode="auto"` took its budget from the GPU memory, the operator logs one line (logger
+`"diffractom"`, level INFO; printed too with `verbose=True`) with the replay argument. The local-basis operator
+records its adjoint PF kernel, which the environment variable `DIFFRACTOM_PF_ADJOINT` sets (cooperative by default),
+but cannot replay it: set the variable to reproduce a run made with another kernel.
+
+Save the record next to a result:
+
+```python
+import json
+import diffractom
+
+json.dump(diffractom.provenance(op, solver, data="slice36.h5"), open("result.json", "w"), indent=1)
+```
+
+`provenance(*objects, **extra)` holds the diffractom version (and the git commit when diffractom runs from a git
+checkout), the Python, NumPy, PyOpenCL and pyvkfft versions, the GPU, the time, the `resolved()` of each object and
+the extra values.
+
 ## Speed and memory by version
 
 Seconds per iteration and peak GPU memory of the benchmark cases, for every version of diffractom since 28 September 2026. In the base case

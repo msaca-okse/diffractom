@@ -236,7 +236,25 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
             available = min(available, free_now)
         strips = 4 * self.N_Omega * 64 * self.K_batch_max          # a guess (the strips are not known yet)
         free = available - 4 * coeff_bytes - 2 * data_bytes - strips - 1024**3
+        from .single_phase.pf_matrix import budget_info
+        self._pf_budget_info = budget_info(free_now, available)
         return 0.5 * max(free, 0) / 1024**3
+
+    def resolved(self):
+        """SinglePhaseForwardOperator.resolved(), with the adjoint PF kernel and the chunks of the PF products."""
+        from ..utils.provenance import entry
+        out = super().resolved()
+        replay = out.pop("replay")
+        out["pf_adjoint_kernel"] = entry(
+            self._pfa_mode, "coop" if self._pfa_coop else "chunked",
+            "the environment variable DIFFRACTOM_PF_ADJOINT (default auto: the cooperative kernel); the kernels add in "
+            "different orders (~3e-7 relative)", True)
+        out["pf_chunk"] = entry(
+            self._pf_chunk, {"forward": self._jc, "adjoint": self._jc_coop if self._pfa_coop else self._jc},
+            f"segments staged in local memory per chunk ({self.queue.device.local_mem_size // 1024} KB on this "
+            "device) when pf_chunk is None; staging only, the sums run in the same order", False)
+        out["replay"] = replay
+        return out
 
     def sparse_batch_size(self, fill):
         """Orientations per batch: as many as max_gb holds of the strips (estimated at 64 bins per angle) and the

@@ -24,6 +24,28 @@
   FISTAGram Gram matrices 6e-7 and 20 iterations 7e-6. Every other path is bitwise unchanged (sparse, generated,
   spots and auto products, SPDHG, OSEM).
 
+### Provenance: what the "auto" options chose, and how to replay it
+- `op.resolved()` (`SinglePhaseForwardOperator`, `LocalSinglePhaseForwardOperator`; `SumOperator`,
+  `RayFactorOperator`, `AbsorptionOperator` and `WindowedOperator` pass on their operators') and `solver.resolved()`
+  (`FISTA`, `PDHG`, `SPDHG`, `OSEM`): one entry per option with an "auto" or memory-derived default, `{"requested",
+  "used", "reason", "affects_results"}`: normalized, quadrature, projector, the Radon kernel timing, max_gb (the
+  orientation batches), reserve_coefficient_arrays, sparse_max_gb (and where it came from), pf_mode, pf_storage;
+  L, rho, subsets, seed, tv_prob, resident, store_sensitivities, compact, data_storage, diagnostics_interval.
+- `resolved()["replay"]`: the keyword arguments that make the same result-affecting choices on any machine
+  (`pf_mode`, `projector`, `quadrature`, `normalized`, `max_gb`; the solvers' `rho` or `L`). `quadrature=` now also
+  takes a dict of `QuadratureRule` fields (as the record gives it, also after JSON).
+- `diffractom.provenance(*objects, **extra)`: versions (and the git commit of a checkout), GPU, time and the
+  `resolved()` of each object, JSON-serializable. User guide: memory.md, "Reproducibility".
+- `pf_mode="auto"` with a budget from the GPU memory, and `projector="auto"` above 400 x 400 pixels (pyvkfft
+  installed or not), log one line each (logger `"diffractom"`, INFO; also printed with `verbose=True`) naming the
+  replay argument. `pf_mode="sparse"` that does not fit `sparse_max_gb` still raises MemoryError; its message names
+  `pf_mode="generated"` (bitwise the same products, nothing stored).
+- Fix: an `OSEM` run with x streamed from host memory (`resident="none"`, or "auto" when x does not fit) from
+  `x0=None` now starts from bitwise the same flat level as the resident run (the sum of the sensitivities was taken
+  in per-batch partial sums, which rounded differently), so the iterates of the two are bitwise equal. The resident
+  run is unchanged.
+- Results unchanged (bitwise, checked against 81e8275 on every PF-mode branch and short runs of the four solvers).
+
 ### PF from spots: pf_mode="auto" uses it where the stored sparse PF does not fit
 - `pf_mode="spots"` stores only a list of spots (a signed pole and the rotation bins where it is within the kernel's
   cut, ~16 bytes per spot) and computes the PF entries in the products: the azimuthal profile in closed form over

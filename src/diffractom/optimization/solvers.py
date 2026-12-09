@@ -84,6 +84,7 @@ def _on_gpu(op, x0, run):
 
 class _Solver:
     algorithm = ""
+    _diag_default = "at the end"      # diagnostics_interval=None without verbose
 
     def __init__(self, operator, loss, regularizer=None, *, support="fov"):
         self.op = operator
@@ -91,6 +92,8 @@ class _Solver:
         self.regularizers = as_list(regularizer)
         self.support = support
         self.engine = None
+        self._options = {}          # the engine options as given (resolved())
+        self._run = {}              # the options of the last run (resolved())
 
     def __getattr__(self, name):
         """Results of the last run come from the engine: iter_stats (per iteration: objective "f", time, ...),
@@ -108,6 +111,46 @@ class _Solver:
 
     def _steps(self):
         return ""
+
+    def resolved(self):
+        """What the solver's "auto" (and memory-derived) options resolved to: {option: {"requested", "used",
+        "reason", "affects_results"}}, and "replay": the keyword arguments that give the same result-affecting values
+        on any machine. Values computed in run() (rho, the memory plan) appear after the first run. The operator's
+        choices: op.resolved(); both with the versions: diffractom.provenance(op, solver)."""
+        from ..utils.provenance import entry
+        out = self._resolved(entry)
+        out["replay"] = self._replay()
+        return out
+
+    def _resolved(self, entry):
+        return {}
+
+    def _replay(self):
+        return {}
+
+    def _rho_entry(self, entry):
+        req = self._rho_requested
+        used = getattr(self.engine, "rho_used", None)
+        if isinstance(req, str):
+            why = ("auto: 3e4 / mean(b)^2 over the counted data" if isinstance(self.loss, Poisson) else
+                   "auto: 1e-4 x (the mean over the counted data of w (A 1))^2")
+        else:
+            why = "given"
+        return entry(req, used, why + ("" if used is not None else "; computed at the first run"), True)
+
+    def _subset_entries(self, entry, mlem=False):
+        req = self._subsets_requested
+        req = req if req is None or isinstance(req, (int, np.integer)) else f"{len(req)} lists of angles"
+        out = {"subsets": entry(req, None if mlem else self.engine.M, "MLEM over the fitted angles" if mlem else
+                                "interleaved angle subsets of the loss's fitted rows", True),
+               "seed": entry(self._options.get("seed"), self._options.get("seed", 0),
+                             "default 0: the order of the subsets in each epoch", True)}
+        di = self._run.get("diagnostics_interval")
+        if self._run:
+            used = di if di is not None else ("every epoch" if self._run.get("verbose") else self._diag_default)
+            out["diagnostics_interval"] = entry(di, used, "the objective (a full forward) at these epochs; the "
+                                                "iterates do not depend on it", False)
+        return out
 
     def __repr__(self):
         return self.describe()
@@ -135,6 +178,8 @@ class FISTA(_Solver):
         _check_loss(loss, "FISTA")
         if isinstance(L, str) and L not in ("auto", "bound"):
             raise ValueError(f"L must be 'auto', 'bound' or a number, not {L!r}")
+        self._L_requested = L
+        self._options = dict(options)
         self.power_iterations = power_iterations
         l1, tv, _ = _weights(self.regularizers, "FISTA")
         self._tv = tv
@@ -179,6 +224,22 @@ class FISTA(_Solver):
             return "diagonal majorizer metric, backtracking"
         return f"step 1/L, L = {self.L:.4g}" if self.L is not None else f"step tau = {self.engine.tau:.4g}"
 
+    def _resolved(self, entry):
+        req = self._L_requested
+        if isinstance(self.loss, Poisson):
+            return {"L": entry(req, None, "Poisson loss: a diagonal majorizer with backtracking, no L", False)}
+        if self.L is None:
+            return {"L": entry(req, None, f"step tau = {self.engine.tau:.6g} given", True)}
+        n = self.power_iterations
+        how = {"auto": f"auto: 1.1 x ||A||^2 x max(w), {6 if n is None else n} power iterations from a random start "
+                       "(seed 0)",
+               "bound": f"bound: an upper bound of ||A||^2 x max(w), {2 if n is None else n} power steps from the "
+                        "all-ones vector"}.get(req, "given") if isinstance(req, str) else "given"
+        return {"L": entry(req, self.L, how, True)}
+
+    def _replay(self):
+        return {} if self.L is None else {"L": float(self.L)}
+
     def run(self, n_iter, x0=None, **run_options):
         """n_iter iterations from x0 (default zeros); returns x. run_options: verbose, diagnostics_interval (and for
         the Poisson loss state, callback)."""
@@ -212,6 +273,7 @@ class PDHG(_Solver):
     def __init__(self, operator, loss, regularizer=None, *, support="fov", rho="auto"):
         super().__init__(operator, loss, regularizer, support=support)
         _check_loss(loss, "PDHG")
+        self._rho_requested = rho
         l1, tv, _ = _weights(self.regularizers, "PDHG")
         self._tv = tv
         prox_kind = "nonneg_l1" if l1 else "nonneg"
@@ -229,6 +291,13 @@ class PDHG(_Solver):
 
     def _steps(self):
         return f"rho = {self.rho}" if isinstance(self.rho, str) else f"rho = {self.rho:.4g}"
+
+    def _resolved(self, entry):
+        return {"rho": self._rho_entry(entry)}
+
+    def _replay(self):
+        rho = getattr(self.engine, "rho_used", None)
+        return {} if rho is None else {"rho": float(rho)}
 
     def run(self, n_iter, x0=None, **run_options):
         """n_iter iterations from x0 (default zeros); returns x. run_options: verbose, diagnostics_interval, callback,
@@ -267,6 +336,7 @@ class SPDHG(_Solver):
     def __init__(self, operator, loss, regularizer=None, *, subsets=8, support="fov", rho="auto", **options):
         super().__init__(operator, loss, regularizer, support=support)
         _check_loss(loss, "SPDHG")
+        self._rho_requested, self._subsets_requested, self._options = rho, subsets, dict(options)
         l1, tv, tree = _weights(self.regularizers, "SPDHG", tree=True)
         if tree is not None:
             tv = tree.weight
@@ -286,10 +356,29 @@ class SPDHG(_Solver):
         return f"{self.engine.M} angle subsets, rho = {r}" if isinstance(r, str) else \
             f"{self.engine.M} angle subsets, rho = {r:.4g}"
 
+    def _resolved(self, entry):
+        e = self.engine
+        out = {"rho": self._rho_entry(entry), **self._subset_entries(entry)}
+        if e.tv > 0:
+            out["tv_prob"] = entry(self._options.get("tv_prob"), e.tv_prob, "default 1 / (subsets + 1): the share "
+                                   "of the TV block's steps", True)
+        res = self._options.get("resident", "auto")
+        out["resident"] = entry(res if isinstance(res, str) else list(res), getattr(e, "resident_used", None),
+                                "auto: as many of the coefficient arrays (x, z, T) on the GPU as fit in the free device "
+                                "memory, the others streamed through host memory (None: before the first run); "
+                                "memory only, the same iterates", False)
+        return out
+
+    def _replay(self):
+        rho = getattr(self.engine, "rho_used", None)
+        return {} if rho is None else {"rho": float(rho)}
+
     def run(self, n_epochs, x0=None, **run_options):
         """n_epochs passes over all subsets from x0 (default zeros); returns x. run_options: verbose,
         diagnostics_interval, callback, state."""
         x0 = _zeros(self.op) if x0 is None else x0
+        self._run = {"n_epochs": n_epochs, "verbose": run_options.get("verbose", 0),
+                     "diagnostics_interval": run_options.get("diagnostics_interval")}
         return self.engine.run(x0, self.loss.b, n_epochs, weights=self.loss.weights,
                                gain=getattr(self.loss, "gain", None),
                                background=getattr(self.loss, "background", None), **run_options)
@@ -311,10 +400,12 @@ class OSEM(_Solver):
     run(n_epochs, x0=None, start_floor=0.01) -> x
     """
     algorithm = "OSEM"
+    _diag_default = "none (final_f computed on access)"
 
     def __init__(self, operator, loss, regularizer=None, *, subsets=8, support="fov", **options):
         super().__init__(operator, loss, regularizer, support=support)
         _check_loss(loss, "OSEM")
+        self._subsets_requested, self._options = subsets, dict(options)
         l1, tv, _ = _weights(self.regularizers, "OSEM")
         from .osem_poisson import OSEMPoisson
         self._mlem = subsets is None
@@ -326,6 +417,25 @@ class OSEM(_Solver):
     def _steps(self):
         return "MLEM (all fitted angles)" if self._mlem else f"{self.engine.M} angle subsets"
 
+    def _resolved(self, entry):
+        e, plan = self.engine, self.engine.memory_plan or {}
+        out = self._subset_entries(entry, mlem=self._mlem)
+        out["compact"] = entry(self._options.get("compact"), e.compact, "default True: the prediction and the EM ratio "
+                               "of the current subset's rows only (Poisson loss with subsets); the same iterates", False)
+        out["data_storage"] = entry(self._options.get("data_storage"), e.data_storage, "default float32; bfloat16 "
+                                    "stores the data (and a data-shaped background) rounded to 16 bits",
+                                    e.data_storage != "float32")
+        out["store_sensitivities"] = entry(
+            self._options.get("store_sensitivities", "auto"), plan.get("sensitivities_stored"),
+            "auto: the subset sensitivities that fit in the free device memory, the others recomputed (None: before "
+            "the first run); memory only, the same iterates", False)
+        streamed = plan.get("streamed")
+        out["resident"] = entry(
+            self._options.get("resident", "auto"), None if streamed is None else ("none" if streamed else "all"),
+            "auto: x on the GPU if it fits, else streamed from host memory (None: before the first run); memory only, "
+            "the same iterates (bitwise)", False)
+        return out
+
     def run(self, n_epochs, x0=None, **run_options):
         """n_epochs passes over all subsets from x0 (default zeros: every allowed coefficient starts at start_floor
         (default 0.01) x the uniform level, EM cannot move a zero); returns x. run_options: start_floor, verbose,
@@ -334,6 +444,8 @@ class OSEM(_Solver):
         final_f: the deviance of the returned x, computed on first access (a full forward) unless diagnostics gave it."""
         x0 = _zeros(self.op) if x0 is None else x0
         w = self.loss.solver_weights() if self._mlem else self.loss.weights
+        self._run = {"n_epochs": n_epochs, "verbose": run_options.get("verbose", 0),
+                     "diagnostics_interval": run_options.get("diagnostics_interval")}
         if run_options.get("diagnostics_interval") is None:          # as SPDHG: per epoch only when verbose
             run_options["diagnostics_interval"] = 1 if run_options.get("verbose") else 0
         self._x_last = self.engine.run(x0, self.loss.b, n_epochs, weights=w, gain=getattr(self.loss, "gain", None),

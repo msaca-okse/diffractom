@@ -187,6 +187,8 @@ def setup_quadrature(op, quadrature, tol, sigma_min):
     eta_delta = (e1 - e0) / op.N_eta
     share = cut_share(getattr(op, "pf_cutoff_sigma", None))
     given = [k for k in ("N_Omega_subdivisions", "N_eta_subdivisions") if k in cfg]
+    if isinstance(quadrature, dict):        # a rule as op.resolved()["replay"] (and JSON) gives it
+        quadrature = QuadratureRule(**quadrature)
     if isinstance(quadrature, QuadratureRule):
         rule = quadrature
     elif quadrature == "midpoint":
@@ -197,7 +199,8 @@ def setup_quadrature(op, quadrature, tol, sigma_min):
             warnings.warn(f"{' and '.join(given)} are used only with quadrature='midpoint'; quadrature='auto' chose "
                           f"{rule.describe()}", stacklevel=3)
     else:
-        raise ValueError(f"quadrature must be 'auto', 'midpoint' or a QuadratureRule, not {quadrature!r}")
+        raise ValueError(f"quadrature must be 'auto', 'midpoint', a QuadratureRule or a dict of its fields, not "
+                         f"{quadrature!r}")
     op.quadrature = rule
     op.quadrature_tol = float(tol)
     op.quadrature_bound = rule.bound(delta, eta_delta, sigma_min) + share
