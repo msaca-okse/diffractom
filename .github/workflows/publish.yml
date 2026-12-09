@@ -42,11 +42,19 @@ jobs:
           v=$(python -c "import re; print(re.search(r'__version__ = \"([^\"]+)\"', open('src/diffractom/__init__.py').read()).group(1))")
           echo "tag ${GITHUB_REF_NAME}, package ${v}"
           test "${GITHUB_REF_NAME#v}" = "$v"
-      - name: The wheel installs and runs in a fresh environment (PoCL from pip, no conda)
+      - name: The wheel installs and imports in a fresh environment (no conda) and holds its OpenCL sources
         run: |
           python -m venv /tmp/venv
           . /tmp/venv/bin/activate
-          pip install "$(ls dist/*.whl)" "pyopencl[pocl]"
+          pip install "$(ls dist/*.whl)"
+          cd /tmp && python -c "import pathlib, diffractom; n = len(list(pathlib.Path(diffractom.__file__).parent.rglob('*.cl'))); print(diffractom.__version__, n, 'OpenCL sources'); assert n > 0"
+      # informational: the PoCL wheel's LLVM does not know every CPU (2026-12-09 on an AMD EPYC 9V45: "unknown target
+      # CPU 'generic'"); the GPU and conda (tests-cpu) runs are the real tests
+      - name: The installation check on PoCL from pip (informational)
+        continue-on-error: true
+        run: |
+          . /tmp/venv/bin/activate
+          pip install "pyopencl[pocl]"
           cd /tmp && python "$GITHUB_WORKSPACE/.github/check_install.py"
       - uses: actions/upload-artifact@v4
         with:

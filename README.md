@@ -122,7 +122,8 @@ updates to the latest release. diffractom has no compiled parts of its own: its 
 time, so the wheel works on every platform pyopencl supports.
 
 pyopencl finds the GPU through the system's OpenCL driver (NVIDIA, AMD or Intel). Without a GPU,
-`pip install "pyopencl[pocl]"` adds PoCL, which runs diffractom on the CPU. To choose a device yourself, set
+`pip install "pyopencl[pocl]"` adds PoCL, which runs diffractom on the CPU (if its kernels fail to build with
+"unknown target CPU", the CPU is newer than that PoCL build knows: use the conda environment below). To choose a device yourself, set
 `PYOPENCL_CTX` (for example `PYOPENCL_CTX=0:1`); if pyopencl finds no GPU, check the system's OpenCL drivers first.
 
 The environment diffractom is tested in (conda, Linux; on macOS and Windows delete the line `ocl-icd-system`

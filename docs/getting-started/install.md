@@ -23,7 +23,8 @@ release with `pip install -U diffractom`. diffractom has no compiled parts of it
 at run time), so the same wheel works on every platform pyopencl supports.
 
 pyopencl finds the GPU through the system's OpenCL driver (NVIDIA, AMD or Intel). Without a GPU,
-`pip install "pyopencl[pocl]"` adds PoCL, which runs diffractom on the CPU (see {doc}`cpu`). To choose a device
+`pip install "pyopencl[pocl]"` adds PoCL, which runs diffractom on the CPU (see {doc}`cpu`; if its kernels fail to
+build with "unknown target CPU", the CPU is newer than that PoCL build knows: use the conda environment below). To choose a device
 yourself, set `PYOPENCL_CTX` (for example `PYOPENCL_CTX=0:1`); if pyopencl finds no GPU, check the system's OpenCL
 drivers first.
 
