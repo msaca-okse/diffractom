@@ -169,14 +169,27 @@ def test_spots_refuses():
                                                 sigma=np.deg2rad(0.05), distance=1000.0))
 
 
-def test_spots_tiled_forward_equals_simple():
-    """The tiled forward (spot parameters shared in local memory) visits the same entries as the per-bin one."""
+@pytest.mark.parametrize("angle_range", [(0, 360), (10, 190)])
+def test_spots_kernel_variants_agree(angle_range):
+    """Every forward kernel (per bin, tiled, entry lists, entries by candidate) and adjoint kernel (per orientation,
+    entry lists; window or trimmed eta loops) gives the same products, and each pair is a transpose."""
     rng = np.random.default_rng(9)
-    op = _operator("spots", sigma_deg=2.0)
-    if not op.pf_spots.tiled:
-        pytest.skip("tiled forward not usable on this device")
+    op = _operator("spots", sigma_deg=2.0, angle_range=angle_range)
+    sp = op.pf_spots
     x = (rng.random(op.coeff_shape) * op.support_mask()[None]).astype(np.float32)
-    d_t = op.direct(x)
-    op.pf_spots.tiled = False
-    d_s = op.direct(x)
-    np.testing.assert_allclose(d_t, d_s, rtol=1e-5, atol=1e-6 * np.abs(d_s).max())
+    y = rng.random(op.data_shape).astype(np.float32)
+    ref_f = ref_a = None
+    for trim in (False, True):
+        sp.trim = trim
+        sp._build_kernels()
+        for fv, av, scr in (("simple", "simple", 0), ("tiled", "local", 0), ("local", "simple", 0),
+                            ("v", "local", 0), ("vt", "t", 2**28), ("vt", "t", 50000)):
+            sp.fwd_variant, sp.adj_variant = fv, av
+            sp.scratch_bytes = scr or 2**28          # 50000 bytes: transposed rows in several blocks
+            f, a = op.direct(x), op.adjoint(y)
+            if ref_f is None:
+                ref_f, ref_a = f, a
+            np.testing.assert_allclose(f, ref_f, rtol=1e-5, atol=1e-6 * np.abs(ref_f).max())
+            np.testing.assert_allclose(a, ref_a, rtol=1e-5, atol=1e-6 * np.abs(ref_a).max())
+            lhs, rhs = float(np.vdot(f.astype(np.float64), y)), float(np.vdot(x.astype(np.float64), a))
+            assert abs(lhs / rhs - 1) < 1e-5, (trim, fv, av)

@@ -89,24 +89,49 @@ class SpotPF:
         self.ax_th, self.ax_ct = dev(theta), dev(np.cos(theta))
         self.ax_ring = dev(self._axis_ring(), np.int32)
         self.sigma_gpu = dev(op.sigma_cpu)
-        options = [f"-DSPMM_TY={SPMM_TY}", f"-DSMAX={S}", *op.pf_cut_options]
+        self.S = S
+        self.ty = SPMM_TY          # translations per work-item (y tile)
+        self.trim = True           # adjoint: eta loops over the spot's support only (spot_bins)
+        self.fwd_variant = "v"     # forward: "simple", "tiled", "local" (entry lists) or "v" (entries by candidate)
+        self.adj_variant = "simple"
+        self._build_kernels()
+        self.batches = []
+        self._scr, self._dT_key = {}, None
+        self.scratch_bytes = 256 * 2**20    # transposed operands: rows in blocks of at most this size
+        self.n_spots = self.n_chunks = 0
+
+    def _build_kernels(self):
+        op, dv = self.op, self.q.device
+        options = [f"-DSPMM_TY={int(self.ty)}", f"-DSMAX={self.S}", *op.pf_cut_options]
+        if self.trim:
+            options.append("-DSPOTS_TRIM")
         key = (op.ctx.int_ptr, tuple(options))
+        names = ("spots_forward", "spots_adjoint", "spots_forward_tiled", "spots_adjoint_l", "spots_forward_l",
+                 "spots_forward_v", "spots_forward_vt", "spots_adjoint_t", "spots_transpose")
         if key not in _PROGRAMS:
             prg = cl.Program(op.ctx, Path(__file__).with_name("pf_spots.cl").read_text()).build(options=options)
-            _PROGRAMS[key] = (cl.Kernel(prg, "spots_forward"), cl.Kernel(prg, "spots_adjoint"),
-                              cl.Kernel(prg, "spots_forward_tiled"))
-        self.k_fwd, self.k_adj, self.k_fwd_t = _PROGRAMS[key]
-        dv = q.device
+            _PROGRAMS[key] = tuple(cl.Kernel(prg, n) for n in names)
+        (self.k_fwd, self.k_adj, self.k_fwd_t, self.k_adj_l, self.k_fwd_l, self.k_fwd_v, self.k_fwd_vt, self.k_adj_t,
+         self.k_tr) = _PROGRAMS[key]
+        self.MyP = -(-int(op.My) // int(self.ty)) * int(self.ty)     # transposed rows: translations padded
         info = cl.kernel_work_group_info.WORK_GROUP_SIZE
-        ls = min(128, self.k_fwd.get_work_group_info(info, dv), self.k_adj.get_work_group_info(info, dv))
+        wg = lambda k: k.get_work_group_info(info, dv)
+        ls = min(128, wg(self.k_fwd), wg(self.k_adj))
         self.ls = max(32, 1 << (int(ls).bit_length() - 1))
-        # tiled forward: spot parameters of TILE = ls_t candidates at a time in local memory (16 S + 8 bytes each)
-        self.spot_bytes = 16 * S + 8
+        # tiled forward: spot parameters of TILE = ls_t candidates at a time in local memory (20 S + 8 bytes each)
+        self.spot_bytes = 20 * self.S + 8
         self.ls_t = 64
-        wg_t = self.k_fwd_t.get_work_group_info(info, dv)
-        self.tiled = (wg_t >= self.ls_t and self.ls_t * (self.spot_bytes + 8) <= dv.local_mem_size - 1024)
-        self.batches = []
-        self.n_spots = self.n_chunks = 0
+        lm = dv.local_mem_size - 1024
+        self.tiled = wg(self.k_fwd_t) >= self.ls_t and self.ls_t * (self.spot_bytes + 8) <= lm
+        self.fwd_v_ok = wg(self.k_fwd_v) >= self.ls_t and 4 * self.ls_t * (self.ls_t + 2) <= lm
+        self.t_ok = int(self.ty) % 4 == 0 and self.fwd_v_ok and wg(self.k_fwd_vt) >= self.ls_t
+        # entry lists in local memory (E per work-item, 8 bytes each)
+        self.ls_l = 64
+        self.E = int(min(48, (dv.local_mem_size - 2048) // (8 * self.ls_l)))
+        self.adj_l_ok = self.E >= 8 and wg(self.k_adj_l) >= self.ls_l
+        self.n_cu = int(dv.max_compute_units)
+        self.Ef = int(min(32, (dv.local_mem_size - 2048 - self.ls_t * (self.spot_bytes + 8)) // (8 * self.ls_t)))
+        self.fwd_l_ok = self.tiled and self.Ef >= 8 and wg(self.k_fwd_l) >= self.ls_t
 
     def _axis_ring(self):
         st = np.asarray(self.op.axis_start_cpu)
@@ -153,7 +178,7 @@ class SpotPF:
             keep = f <= l
             out_id.append(sid[keep]); out_f.append(f[keep]); out_l.append(l[keep])
         sid, f, l = (np.concatenate(v) for v in (out_id, out_f, out_l))
-        o = np.lexsort((f, sid))
+        o = np.argsort(sid * 65536 + f)             # ties (same spot and first bin): any order
         sid, f, l = sid[o], f[o], l[o]
         # merge overlapping or touching runs of the same spot (no bin may be listed twice)
         new = np.ones(len(sid), bool)
@@ -169,76 +194,89 @@ class SpotPF:
         first = np.flatnonzero(new)
         return sid[first], np.minimum.reduceat(f, first), np.maximum.reduceat(l, first)
 
-    def build(self, batches, poles_all, sigma_all, verbose=False):
-        """Spot lists of every batch (poles (K, A, 3) as the kernels read them, sigma (K,))."""
-        t0 = time.perf_counter()
-        self.release()
+    def _batch_lists(self, k0, Kb, poles_all, sigma_all):
+        """Host arrays of the spot lists of orientations k0 .. k0 + Kb - 1 (both layouts)."""
         op = self.op
         R, C, P, A, NR = int(op.N_Omega), self.C, self.P, int(op.N_axes), self.nr
         ring = self._axis_ring()
         s0, s1 = self.span[:, 0], self.span[:, 1]
         # bound of the eta drift of a chunk: |dphi/domega| <= 1 / rho, rho = sqrt(1 - z^2) >= cos(theta + psi_c)
         span_chunk = max(float(np.max(s1[min(NR, R) - 1:] - s0[:R - min(NR, R) + 1])), 0.0)
+        poles = np.asarray(poles_all[k0:k0 + Kb], np.float64)
+        sigma = np.asarray(sigma_all[k0:k0 + Kb], np.float64)
+        sid, lo, hi = self._intervals(poles, sigma)
+        sid, f, l = self._runs(sid, lo, hi)
+        if R * P * 65536 * Kb >= 2 ** 62:
+            raise ValueError("pf_mode='spots': batch too large for the sort key")
+        nch = (l - f) // NR + 1
+        cid = np.repeat(sid, nch)
+        off = np.arange(nch.sum()) - np.repeat(np.cumsum(nch) - nch, nch)
+        r_lo = np.repeat(f, nch) + NR * off
+        nr = np.minimum(np.repeat(l, nch) - r_lo + 1, NR)
+        k = cid // (2 * A)
+        a = (cid // 2) % A
+        sgn = cid % 2
+        # c0: the eta bin of phi at the chunk's center angle
+        wc = 0.5 * (s0[r_lo] + s1[r_lo + nr - 1])
+        n = poles[k, a] * (1.0 - 2.0 * sgn)[:, None]
+        m = _rot(n, wc, self.kd)
+        phi = np.arctan2(m @ self.d90, m @ self.d0)
+        c0 = np.floor((phi - self.e_lo) / self.de).astype(np.int64)
+        if self.full:
+            c0 = np.mod(c0, C)
+        c0 = np.clip(c0, -32768, 32767)
+        # window LC: drift of phi over half a chunk plus the eta half support, in bins, plus 1 (rounding of c0)
+        th = float(self.theta.max())
+        psic = float(np.arccos(np.clip(1.0 - self.cut * sigma.max() ** 2, -1, 1)))
+        rho = max(np.cos(min(th + psic, np.pi / 2 - 1e-3)), 1e-3)
+        half = sigma.max() / np.sqrt(np.cos(th) * rho) * np.sqrt(2.0 * self.cut)
+        LC = int(np.ceil((0.5 * span_chunk / rho + half) / self.de)) + 1
+        if self.full and 2 * LC + 1 >= C:
+            LC = -1
+        p = ring[a]
+        asg = (a | (sgn << 15)).astype(np.uint16)
+        # forward layout: buckets (r_lo, p), c0 ascending, then the generation order (k, a, sign, run, chunk)
+        key = ((r_lo * P + p) * 65536 + (c0 + 32768)) * Kb + k
+        o = np.argsort(key, kind="stable")
+        bptr = np.zeros(R * P + 1, np.int64)
+        np.cumsum(np.bincount(r_lo * P + p, minlength=R * P), out=bptr[1:])
+        # adjoint layout: by orientation (the generation order is by orientation already), r_lo ascending
+        o2 = np.argsort(k * R + r_lo, kind="stable")
+        aptr = np.zeros(Kb + 1, np.int64)
+        np.cumsum(np.bincount(k, minlength=Kb), out=aptr[1:])
+        h = dict(bptr=(bptr, np.int32), fk=(k[o], np.int32), fa=(asg[o], np.uint16), fc0=(c0[o], np.int16),
+                 fnr=(nr[o], np.uint8), aptr=(aptr, np.int32), aa=(asg[o2], np.uint16), ar=(r_lo[o2], np.uint16),
+                 ac0=(c0[o2], np.int16), anr=(nr[o2], np.uint8))
+        return {kk: np.ascontiguousarray(v, dtype=t) for kk, (v, t) in h.items()}, LC, len(sid), len(k)
+
+    def build(self, batches, poles_all, sigma_all, verbose=False):
+        """Spot lists of every batch (poles (K, A, 3) as the kernels read them, sigma (K,)); the batches' host arrays
+        in threads (NumPy releases the GIL in its sorts and array arithmetic)."""
+        from concurrent.futures import ThreadPoolExecutor
+        import os
+        t0 = time.perf_counter()
+        self.release()
+        op = self.op
         self.batches = []
         n_spots = n_chunks = 0
-        for b in batches:
-            k0, Kb = int(b["k_start"]), int(b["K_batch"])
-            poles = np.asarray(poles_all[k0:k0 + Kb], np.float64)
-            sigma = np.asarray(sigma_all[k0:k0 + Kb], np.float64)
-            sid, lo, hi = self._intervals(poles, sigma)
-            sid, f, l = self._runs(sid, lo, hi)
-            n_spots += len(sid)                     # a spot: a run of consecutive rotation bins of a signed pole
-            if R * P * 65536 * Kb >= 2 ** 62:
-                raise ValueError("pf_mode='spots': batch too large for the sort key")
-            nch = (l - f) // NR + 1
-            cid = np.repeat(sid, nch)
-            off = np.arange(nch.sum()) - np.repeat(np.cumsum(nch) - nch, nch)
-            r_lo = np.repeat(f, nch) + NR * off
-            nr = np.minimum(np.repeat(l, nch) - r_lo + 1, NR)
-            k = cid // (2 * A)
-            a = (cid // 2) % A
-            sgn = cid % 2
-            # c0: the eta bin of phi at the chunk's center angle
-            wc = 0.5 * (s0[r_lo] + s1[r_lo + nr - 1])
-            n = poles[k, a] * (1.0 - 2.0 * sgn)[:, None]
-            m = _rot(n, wc, self.kd)
-            phi = np.arctan2(m @ self.d90, m @ self.d0)
-            c0 = np.floor((phi - self.e_lo) / self.de).astype(np.int64)
-            if self.full:
-                c0 = np.mod(c0, C)
-            c0 = np.clip(c0, -32768, 32767)
-            # window LC: drift of phi over half a chunk plus the eta half support, in bins, plus 1 (rounding of c0)
-            th = float(self.theta.max())
-            psic = float(np.arccos(np.clip(1.0 - self.cut * sigma.max() ** 2, -1, 1)))
-            rho = max(np.cos(min(th + psic, np.pi / 2 - 1e-3)), 1e-3)
-            half = sigma.max() / np.sqrt(np.cos(th) * rho) * np.sqrt(2.0 * self.cut)
-            LC = int(np.ceil((0.5 * span_chunk / rho + half) / self.de)) + 1
-            if self.full and 2 * LC + 1 >= C:
-                LC = -1
-            p = ring[a]
-            asg = (a | (sgn << 15)).astype(np.uint16)
-            # forward layout: buckets (r_lo, p), c0 ascending, then the generation order (k, a, sign, run, chunk)
-            key = ((r_lo * P + p) * 65536 + (c0 + 32768)) * Kb + k
-            o = np.argsort(key, kind="stable")
-            bptr = np.zeros(R * P + 1, np.int64)
-            np.cumsum(np.bincount(r_lo * P + p, minlength=R * P), out=bptr[1:])
-            # adjoint layout: by orientation, r_lo ascending
-            o2 = np.argsort(k * R + r_lo, kind="stable")
-            aptr = np.zeros(Kb + 1, np.int64)
-            np.cumsum(np.bincount(k, minlength=Kb), out=aptr[1:])
-            dev = lambda x, t: clarray.to_device(self.q, np.ascontiguousarray(x, dtype=t) if len(x) else np.zeros(1, t))
-            self.batches.append(dict(
-                k0=k0, Kb=Kb, LC=LC, n=len(k),
-                bptr=dev(bptr, np.int32), fk=dev(k[o], np.int32), fa=dev(asg[o], np.uint16),
-                fc0=dev(c0[o], np.int16), fnr=dev(nr[o], np.uint8),
-                aptr=dev(aptr, np.int32), aa=dev(asg[o2], np.uint16), ar=dev(r_lo[o2], np.uint16),
-                ac0=dev(c0[o2], np.int16), anr=dev(nr[o2], np.uint8)))
-            n_chunks += len(k)
+        try:
+            ncpu = len(os.sched_getaffinity(0))
+        except AttributeError:
+            ncpu = os.cpu_count() or 1
+        jobs = [(int(b["k_start"]), int(b["K_batch"])) for b in batches]
+        dev = lambda x: clarray.to_device(self.q, x if len(x) else np.zeros(1, x.dtype))
+        with ThreadPoolExecutor(max(1, min(8, ncpu, len(jobs)))) as ex:
+            futs = [ex.submit(self._batch_lists, k0, Kb, poles_all, sigma_all) for k0, Kb in jobs]
+            for (k0, Kb), fu in zip(jobs, futs):
+                h, LC, ns, nc = fu.result()
+                self.batches.append(dict(k0=k0, Kb=Kb, LC=LC, n=nc, **{kk: dev(v) for kk, v in h.items()}))
+                n_spots += ns                   # a spot: a run of consecutive rotation bins of a signed pole
+                n_chunks += nc
         self.q.finish()
         self.n_spots, self.n_chunks = n_spots, n_chunks
         self.build_seconds = time.perf_counter() - t0
         if verbose:
-            print(f"PF spots: {n_spots} spots in {n_chunks} chunks of up to {NR} rotation bins "
+            print(f"PF spots: {n_spots} spots in {n_chunks} chunks of up to {self.nr} rotation bins "
                   f"({n_spots / max(op.K, 1):.0f} spots per orientation), window LC "
                   f"{[b['LC'] for b in self.batches][:4]}, {self.nbytes() / 1024**2:.1f} MB, "
                   f"built in {self.build_seconds:.1f} s")
@@ -249,7 +287,26 @@ class SpotPF:
             n += sum(v.nbytes for v in b.values() if isinstance(v, clarray.Array))
         return n
 
+    def _scratch(self, name, n):
+        """A float32 device scratch array of at least n elements (kept, grown when needed)."""
+        a = self._scr.get(name)
+        if a is None or a.size < n:
+            if a is not None:
+                a.base_data.release()
+            a = self._scr[name] = clarray.empty(self.q, (int(n),), np.float32)
+        return a
+
+    def _transpose(self, src, dst, omegas, use_map, rs0, nrows, W, Wn):
+        """dst[rl, x, y] = src[row(rs0 + rl), y, x] for nrows rows (x < Wn, translations padded to MyP with 0)."""
+        My, MyP = int(self.op.My), self.MyP
+        self.k_tr(self.q, (-(-Wn // 32) * 32, 8 * -(-MyP // 32), nrows), (32, 8, 1), src.data, dst.data, omegas.data,
+                  np.int32(use_map), np.int32(rs0), np.int32(My), np.int32(MyP), np.int32(W), np.int32(Wn))
+
     def release(self):
+        for a in getattr(self, "_scr", {}).values():
+            a.base_data.release()
+        self._scr = {}
+        self._dT_key = None
         for b in self.batches:
             for v in b.values():
                 if isinstance(v, clarray.Array) and v.base_data is not None:
@@ -272,16 +329,60 @@ class SpotPF:
         CP = self.C * self.P
         Rs = int(op.N_Omega) if omegas is None else int(n_rows)
         om = omegas if omegas is not None else self.ax_ring       # dummy
-        if self.tiled:
+        fv = self.fwd_variant
+        if fv == "local" and self.fwd_l_ok:
+            lt, My = self.ls_t, int(op.My)
+            groups = -(-self.C // lt) * Rs * self.P
+            nyg = max(1, min(-(-My // self.ty), -(-4 * self.n_cu // groups)))
+            ypg = -(-My // nyg)
+            ypg = -(-ypg // self.ty) * self.ty
+            nyg = -(-My // ypg)
+            self.k_fwd_l(self.q, (-(-self.C // lt) * lt, nyg, Rs * self.P), (lt, 1, 1),
+                         sino.data, data.data, b["bptr"].data, b["fk"].data, b["fa"].data, b["fc0"].data,
+                         b["fnr"].data, om.data, np.int32(omegas is not None),
+                         np.int32(omegas is not None and int(data.shape[0]) < int(op.N_Omega)), np.int32(My),
+                         np.int32(self.C), np.int32(self.P), np.int32(Kstride), np.int32(b["k0"]), np.int32(self.nr),
+                         np.int32(b["LC"]), np.float32(self.e_lo), np.float32(self.de), np.int32(self.full),
+                         *self._spot_args(), np.int32(self.Ef), np.int32(ypg),
+                         cl.LocalMemory(lt * self.spot_bytes), cl.LocalMemory(4 * lt), cl.LocalMemory(4 * lt),
+                         cl.LocalMemory(4 * self.Ef * lt), cl.LocalMemory(4 * self.Ef * lt))
+            return
+        if fv == "vt" and self.t_ok:
+            lt, My, MyP, Kb = self.ls_t, int(op.My), self.MyP, int(b["Kb"])
+            rb = max(1, min(Rs, self.scratch_bytes // (4 * Kb * MyP)))
+            sT = self._scratch("sT", rb * Kb * MyP)
+            for rs0 in range(0, Rs, rb):
+                nrows = min(rb, Rs - rs0)
+                self._transpose(sino, sT, om, 0, rs0, nrows, Kstride, Kb)
+                self.k_fwd_vt(self.q, (-(-self.C // lt) * lt, -(-My // self.ty), nrows * self.P), (lt, 1, 1),
+                              sT.data, data.data, b["bptr"].data, b["fk"].data, b["fa"].data, b["fc0"].data,
+                              b["fnr"].data, om.data, np.int32(omegas is not None),
+                              np.int32(omegas is not None and int(data.shape[0]) < int(op.N_Omega)), np.int32(My),
+                              np.int32(self.C), np.int32(self.P), np.int32(Kb), np.int32(MyP), np.int32(rs0),
+                              np.int32(b["k0"]), np.int32(self.nr), np.int32(b["LC"]), np.float32(self.e_lo),
+                              np.float32(self.de), np.int32(self.full), *self._spot_args(),
+                              cl.LocalMemory(4 * lt * (lt + 1)), cl.LocalMemory(4 * lt))
+            return
+        if fv == "v" and self.fwd_v_ok:
             lt = self.ls_t
-            self.k_fwd_t(self.q, (-(-self.C // lt) * lt, -(-int(op.My) // SPMM_TY), Rs * self.P), (lt, 1, 1),
+            self.k_fwd_v(self.q, (-(-self.C // lt) * lt, -(-int(op.My) // self.ty), Rs * self.P), (lt, 1, 1),
+                         sino.data, data.data, b["bptr"].data, b["fk"].data, b["fa"].data, b["fc0"].data,
+                         b["fnr"].data, om.data, np.int32(omegas is not None),
+                         np.int32(omegas is not None and int(data.shape[0]) < int(op.N_Omega)), np.int32(op.My),
+                         np.int32(self.C), np.int32(self.P), np.int32(Kstride), np.int32(b["k0"]), np.int32(self.nr),
+                         np.int32(b["LC"]), np.float32(self.e_lo), np.float32(self.de), np.int32(self.full),
+                         *self._spot_args(), cl.LocalMemory(4 * lt * (lt + 1)), cl.LocalMemory(4 * lt))
+            return
+        if fv in ("tiled", "v", "local") and self.tiled:
+            lt = self.ls_t
+            self.k_fwd_t(self.q, (-(-self.C // lt) * lt, -(-int(op.My) // self.ty), Rs * self.P), (lt, 1, 1),
                          sino.data, data.data, b["bptr"].data, b["fk"].data, b["fa"].data, b["fc0"].data,
                          b["fnr"].data, om.data, np.int32(omegas is not None), np.int32(omegas is not None and int(data.shape[0]) < int(op.N_Omega)), np.int32(op.My), np.int32(self.C),
                          np.int32(self.P), np.int32(Kstride), np.int32(b["k0"]), np.int32(self.nr), np.int32(b["LC"]),
                          np.float32(self.e_lo), np.float32(self.de), np.int32(self.full), *self._spot_args(),
                          cl.LocalMemory(lt * self.spot_bytes), cl.LocalMemory(4 * lt), cl.LocalMemory(4 * lt))
             return
-        self.k_fwd(self.q, (-(-CP // self.ls) * self.ls, -(-int(op.My) // SPMM_TY), Rs), (self.ls, 1, 1),
+        self.k_fwd(self.q, (-(-CP // self.ls) * self.ls, -(-int(op.My) // self.ty), Rs), (self.ls, 1, 1),
                    sino.data, data.data, b["bptr"].data, b["fk"].data, b["fa"].data, b["fc0"].data, b["fnr"].data,
                    om.data, np.int32(omegas is not None), np.int32(omegas is not None and int(data.shape[0]) < int(op.N_Omega)), np.int32(op.My), np.int32(self.C), np.int32(self.P),
                    np.int32(Kstride), np.int32(b["k0"]), np.int32(self.nr), np.int32(b["LC"]),
@@ -293,7 +394,43 @@ class SpotPF:
         b = self.batches[ib]
         Rs = int(op.N_Omega) if omegas is None else int(n_rows)
         om = omegas if omegas is not None else self.ax_ring
-        self.k_adj(self.q, (-(-b["Kb"] // self.ls) * self.ls, -(-int(op.My) // SPMM_TY), Rs), (self.ls, 1, 1),
+        if self.adj_variant == "t" and self.t_ok:
+            My, MyP, Kb, CP = int(op.My), self.MyP, int(b["Kb"]), self.C * self.P
+            compact = omegas is not None and int(data.shape[0]) < int(op.N_Omega)
+            use_map = int(omegas is not None and not compact)
+            rb = max(1, min(Rs, self.scratch_bytes // (4 * CP * MyP)))
+            dT = self._scratch("dT", rb * CP * MyP)
+            # one block holds every row: transposed once per product (at batch 0) and kept for the other batches
+            key = (data.data.int_ptr, om.data.int_ptr, Rs, use_map)
+            for rs0 in range(0, Rs, rb):
+                nrows = min(rb, Rs - rs0)
+                if rb < Rs or ib == 0 or key != self._dT_key:
+                    self._transpose(data, dT, om, use_map, rs0, nrows, CP, CP)
+                self._dT_key = key if rb >= Rs else None
+                self.k_adj_t(self.q, (-(-Kb // self.ls) * self.ls, -(-My // self.ty), nrows), (self.ls, 1, 1),
+                             dT.data, sino.data, np.float32(alpha), b["aptr"].data, b["aa"].data, b["ar"].data,
+                             b["ac0"].data, b["anr"].data, om.data, np.int32(omegas is not None), np.int32(My),
+                             np.int32(self.C), np.int32(self.P), np.int32(Kstride), np.int32(Kb), np.int32(MyP),
+                             np.int32(rs0), np.int32(b["k0"]), np.int32(self.nr), np.int32(b["LC"]),
+                             np.float32(self.e_lo), np.float32(self.de), np.int32(self.full), *self._spot_args())
+            return
+        if self.adj_variant == "local" and self.adj_l_ok:
+            My, ls = int(op.My), self.ls_l
+            groups = -(-b["Kb"] // ls) * Rs
+            nyg = max(1, min(-(-My // self.ty), -(-8 * self.n_cu // groups)))   # split y when there are few groups
+            ypg = -(-My // nyg)
+            ypg = -(-ypg // self.ty) * self.ty
+            nyg = -(-My // ypg)
+            self.k_adj_l(self.q, (-(-b["Kb"] // ls) * ls, nyg, Rs), (ls, 1, 1),
+                         data.data, sino.data, np.float32(alpha), b["aptr"].data, b["aa"].data, b["ar"].data,
+                         b["ac0"].data, b["anr"].data, om.data, np.int32(omegas is not None),
+                         np.int32(omegas is not None and int(data.shape[0]) < int(op.N_Omega)), np.int32(My),
+                         np.int32(self.C), np.int32(self.P), np.int32(Kstride), np.int32(b["Kb"]), np.int32(b["k0"]),
+                         np.int32(self.nr), np.int32(b["LC"]), np.float32(self.e_lo), np.float32(self.de),
+                         np.int32(self.full), *self._spot_args(), np.int32(self.E), np.int32(ypg),
+                         cl.LocalMemory(4 * self.E * ls), cl.LocalMemory(4 * self.E * ls))
+            return
+        self.k_adj(self.q, (-(-b["Kb"] // self.ls) * self.ls, -(-int(op.My) // self.ty), Rs), (self.ls, 1, 1),
                    data.data, sino.data, np.float32(alpha), b["aptr"].data, b["aa"].data, b["ar"].data,
                    b["ac0"].data, b["anr"].data, om.data, np.int32(omegas is not None), np.int32(omegas is not None and int(data.shape[0]) < int(op.N_Omega)), np.int32(op.My),
                    np.int32(self.C), np.int32(self.P), np.int32(Kstride), np.int32(b["Kb"]), np.int32(b["k0"]),
