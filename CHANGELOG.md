@@ -8,6 +8,10 @@
   releases. Releases are published by the GitHub workflow `publish` (trusted publishing) when a GitHub release is
   made.
 - No dependency needs a compiler any more (pyclblast is gone, see below).
+- gemmi is a dependency (it was only in the conda environment): `Material.from_cif` needs it for CIFs that give
+  only the space group, and the structure-factor ring intensities use it.
+- psutil is a dependency (it was only in the conda environment): the memory plans read the available host memory
+  with it (without it only on Linux).
 
 ### Fix: large images in the local-basis operator
 - `LocalSinglePhaseForwardOperator` no longer applies the 2^31-element check of the (Nx, Ny, K_batch) image and
