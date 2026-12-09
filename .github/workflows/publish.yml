@@ -42,6 +42,12 @@ jobs:
           v=$(python -c "import re; print(re.search(r'__version__ = \"([^\"]+)\"', open('src/diffractom/__init__.py').read()).group(1))")
           echo "tag ${GITHUB_REF_NAME}, package ${v}"
           test "${GITHUB_REF_NAME#v}" = "$v"
+      - name: The wheel installs and runs in a fresh environment (PoCL from pip, no conda)
+        run: |
+          python -m venv /tmp/venv
+          . /tmp/venv/bin/activate
+          pip install "$(ls dist/*.whl)" "pyopencl[pocl]"
+          cd /tmp && python "$GITHUB_WORKSPACE/.github/check_install.py"
       - uses: actions/upload-artifact@v4
         with:
           name: dist
