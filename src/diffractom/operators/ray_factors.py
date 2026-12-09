@@ -125,6 +125,7 @@ class RayFactorOperator:
             return
         if int(np.prod(X.shape)) != self.N_Omega * self.My * self.N_seg or X.shape[:2] != (self.N_Omega, self.My):
             raise ValueError(f"factors shape {tuple(X.shape)} != the data shape {self.data_shape}")
+        self._own_X = not isinstance(X, clarray.Array)   # a pyopencl array given may be shared by several operators
         self._X = X if isinstance(X, clarray.Array) else \
             clarray.to_device(self.queue, np.ascontiguousarray(X, np.float32))
         self._hx = 1
@@ -258,7 +259,9 @@ class RayFactorOperator:
         return self.adjoint_cl(d, x).get()
 
     def device_bytes(self):
-        own = self._T.nbytes + self._S.nbytes + (self._X.nbytes if self._hx else 0)
+        # factors given as a pyopencl array are the caller's (often one array shared by all phases): not counted, or
+        # a SumOperator of n phases would count them n times (OSEM's memory plan then saw too little free memory)
+        own = self._T.nbytes + self._S.nbytes + (self._X.nbytes if self._hx and self._own_X else 0)
         return own + (int(self.op.device_bytes()) if hasattr(self.op, "device_bytes") else 0)
 
     def __getattr__(self, name):

@@ -128,3 +128,17 @@ def test_ray_factors_osem_sum():
     assert np.array_equal(res[0], res[1])
     l0 = Poisson(b, background=bg, rows=fit)
     assert l0(A.direct(res[0])) < l0(A.direct(np.full(A.coeff_shape, 0.5, np.float32) * A.coefficient_mask()))
+
+
+def test_device_bytes_shared_factors():
+    """Factors given as a pyopencl array are the caller's (often one array shared by every phase of a SumOperator):
+    device_bytes counts them only when the operator uploaded them itself."""
+    import pyopencl.array as clarray
+    from diffractom import RayFactorOperator
+    ctx, queue = _context()
+    inner = _local_operator(ctx, queue, "sparse")
+    T, X, S = _factors(inner)
+    own = RayFactorOperator(inner, transmission=T, factors=X.reshape(inner.data_shape), segment_scale=S)
+    Xd = clarray.to_device(queue, X.reshape(inner.data_shape))
+    shared = RayFactorOperator(inner, transmission=T, factors=Xd, segment_scale=S)
+    assert own.device_bytes() - shared.device_bytes() == X.nbytes
