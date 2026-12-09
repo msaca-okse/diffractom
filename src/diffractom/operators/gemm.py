@@ -35,20 +35,24 @@ def _kernel(ctx, config, a_transp, b_transp):
         tsm, tsn, tsk, wptm, wptn = _CONFIGS[config]
         opts = [f"-DTSM={tsm}", f"-DTSN={tsn}", f"-DTSK={tsk}", f"-DWPTM={wptm}", f"-DWPTN={wptn}",
                 f"-DA_T={int(bool(a_transp))}", f"-DB_T={int(bool(b_transp))}"]
-        kern = _KERNELS[key] = cl.Kernel(cl.Program(ctx, _SRC).build(options=opts), "gemm_batched")
+        kern = cl.Kernel(cl.Program(ctx, _SRC).build(options=opts), "gemm_batched")
+        # typed scalars: pyopencl's generated invoker sets them in microseconds (Kernel.set_args with NumPy
+        # scalars took ~0.2 ms per call)
+        i32, i64, f32 = np.int32, np.int64, np.float32
+        kern.set_scalar_arg_dtypes([i32, i32, i32, f32, f32, None, i64, i32, i64, None, i64, i32, i64,
+                                    None, i64, i32, i64, i32])
+        _KERNELS[key] = kern
     return kern
 
 
-def _choose_config(m, n, batch, device):
-    """The largest tile whose padding wastes at most 30 % and that still gives every compute unit work."""
-    cus = max(1, int(device.max_compute_units))
-    for name in ("large", "medium"):
-        tsm, tsn = _CONFIGS[name][:2]
-        tiles_m, tiles_n = -(-m // tsm), -(-n // tsn)
-        waste = tiles_m * tsm * tiles_n * tsn / float(m * n)
-        if waste <= 1.3 and batch * tiles_m * tiles_n >= 2 * cus:
-            return name
-    return "small"
+def _choose_config(m, n, batch, compute_units):
+    """64 x 128 tiles (fastest on V100, A40 and L40S also where they pad M = 103 to 128 rows), 64 x 64 when
+    those leave compute units idle or n is small, 32 x 32 for small matrices."""
+    if m <= 32 or n <= 32:
+        return "small"
+    if n > 64 and batch * -(-m // 64) * -(-n // 128) >= 2 * compute_units:
+        return "large"
+    return "medium"
 
 
 def _buffer(x, name):
@@ -83,7 +87,7 @@ def gemm_strided_batched(queue, m, n, k, batch_count, a, b, c, a_ld, b_ld, c_ld,
     b_buf, b_off = _buffer(b, "b")
     c_buf, c_off = _buffer(c, "c")
     if config is None:
-        config = _choose_config(m, n, batch_count, queue.device)
+        config = _choose_config(m, n, batch_count, queue.device.max_compute_units)
     tsm, tsn, tsk, wptm, wptn = _CONFIGS[config]
     kern = _kernel(queue.context, config, a_transp, b_transp)
     local = (tsn // wptn, tsm // wptm, 1)
@@ -91,11 +95,7 @@ def gemm_strided_batched(queue, m, n, k, batch_count, a, b, c, a_ld, b_ld, c_ld,
     event = None
     for b0 in range(0, batch_count, _MAX_GROUPS_Z):
         nb = min(_MAX_GROUPS_Z, batch_count - b0)
-        kern.set_args(np.int32(m), np.int32(n), np.int32(k), np.float32(alpha), np.float32(beta),
-                      a_buf, np.int64(a_off + a_offset), np.int32(a_ld), np.int64(a_stride),
-                      b_buf, np.int64(b_off + b_offset), np.int32(b_ld), np.int64(b_stride),
-                      c_buf, np.int64(c_off + c_offset), np.int32(c_ld), np.int64(c_stride),
-                      np.int32(b0))
-        event = cl.enqueue_nd_range_kernel(queue, kern, (gx, gy, nb), local,
-                                           wait_for=wait_for if b0 == 0 else None)
+        event = kern(queue, (gx, gy, nb), local, m, n, k, alpha, beta,
+                     a_buf, a_off + a_offset, a_ld, a_stride, b_buf, b_off + b_offset, b_ld, b_stride,
+                     c_buf, c_off + c_offset, c_ld, c_stride, b0, wait_for=wait_for if b0 == 0 else None)
     return event
