@@ -17,7 +17,7 @@ deg; Al1050 (basis from the bulk ODF, the refiner's defaults, run() until it sto
 deviance 97.0 -> 72.5 photons per data point, 23.5 % below an equally long fit with the kernels fixed. The rock fits (DanMAX 2026) used max_rot 0.2 deg, max_dsigma 0.3, width floors 0.05-0.3 deg, 4-12 steps
 between SPDHG or OSEM epochs.
 
-The operator needs pf_mode "sparse" or "generated" (PFGradient), dense or local coefficient layout.
+The operator needs pf_mode "sparse", "generated" or "spots" (PFGradient), dense or local coefficient layout.
 """
 import time
 

@@ -21,14 +21,16 @@ class PFGradient:
     current parameters (the orientations of its grid, its sigmas, its geometry).
 
     op: a SinglePhaseForwardOperator with pf_mode "sparse" or "generated" (the derivative is evaluated on the
-    non-zeros of its PF matrix). hessian: also return "hess" (K, 4, 4) = J_k^T diag(curv) J_k for the rotation and
+    non-zeros of its PF matrix) or "spots" (the derivative of the spot model on the entries the spot products visit,
+    pf_grad_spots.cl). hessian: also return "hess" (K, 4, 4) = J_k^T diag(curv) J_k for the rotation and
     sigma of orientation k (the exact diagonal blocks of the Gauss-Newton matrix).
     """
 
     def __init__(self, op, hessian=False, local_size=64):
-        if op.pf_mode not in ("sparse", "generated"):
-            raise NotImplementedError(f"PFGradient needs pf_mode 'sparse' or 'generated' (this operator: {op.pf_mode!r}; "
-                                      "pf_mode 'auto' uses 'spots' when the sparse PF does not fit)")
+        if op.pf_mode not in ("sparse", "generated", "spots"):
+            raise NotImplementedError(f"PFGradient needs pf_mode 'sparse', 'generated' or 'spots' (this operator: "
+                                      f"{op.pf_mode!r})")
+        self.spots = op.pf_mode == "spots"
         self.local = getattr(op, "coefficient_layout", "dense") == "local"
         if getattr(op, "coefficient_layout", "dense") not in ("dense", "local"):
             raise NotImplementedError("PFGradient needs the (K, Ny, Nx) or the local coefficient layout")
@@ -44,6 +46,14 @@ class PFGradient:
         prg = cl.Program(op.ctx, src).build(options=opts)
         self.k_vjp = cl.Kernel(prg, "pf_param_vjp")
         self.k_sum = cl.Kernel(prg, "rows_to_orientations")
+        if self.spots:
+            sp = op.pf_spots
+            src_s = (Path(__file__).parents[1] / "operators" / "pf_spots.cl").read_text() + "\n" + \
+                Path(__file__).with_name("pf_grad_spots.cl").read_text()
+            opts_s = [f"-DSMAX={sp.S}", *op.pf_cut_options, *getattr(op, "wp_options", []), f"-DPMAX={self.P}",
+                      f"-DHESS={int(self.hessian)}", f"-DLS={self.ls}"]
+            self.k_vjp_s = cl.Kernel(cl.Program(op.ctx, src_s).build(options=opts_s), "spots_param_vjp")
+            self.S_spots = sp.S
         if self.local:
             self.k_scatter = cl.Kernel(cl.Program(op.ctx, _STRIP_SCATTER).build(), "strips_to_sino")
         self.dummy = clarray.zeros(self.q, (1,), np.float32)
@@ -61,9 +71,24 @@ class PFGradient:
     def refresh(self):
         """Forget the derivatives of the probed directions (after the geometry of the operator changed)."""
         for a in self.dv.values():
-            if isinstance(a, clarray.Array):
-                a.base_data.release()
+            for b in (a if isinstance(a, tuple) else (a,)):
+                if isinstance(b, clarray.Array):
+                    b.base_data.release()
         self.dv = {}
+
+    def _dv_spots(self, groups):
+        """pf_mode "spots": the derivatives of the spots' node frames (R S, 9) for the eta offset and the axis tilt."""
+        need = [g for g in ("eta_offset", "axis_tilt") if g in groups and ("spots", g) not in self.dv]
+        if need:
+            d = self.op.pf_spots.frame_derivatives(need)
+            dev = lambda a: clarray.to_device(self.q, np.ascontiguousarray(a, dtype=np.float32))
+            if "eta_offset" in need:
+                self.dv[("spots", "eta_offset")] = dev(d["eta_offset"])
+            if "axis_tilt" in need:
+                self.dv[("spots", "axis_tilt")] = (dev(d[("axis_tilt", 0)]), dev(d[("axis_tilt", 1)]))
+        e = self.dv.get(("spots", "eta_offset")) if "eta_offset" in groups else None
+        t = self.dv.get(("spots", "axis_tilt")) if "axis_tilt" in groups else None
+        return tuple(a.data for a in ((self.dummy if e is None else e),) + ((self.dummy,) * 2 if t is None else t))
 
     def _dv(self, groups):
         axis_mode = getattr(self.op, "reflection_two_theta", False)
@@ -107,6 +132,25 @@ class PFGradient:
         op.radon.forward(op._img_k, op.coeffs_sino_C, Kmax)
         return op.coeffs_sino_C
 
+    def _spots_rows(self, ib, r, curv, sino, flags, dfe, dft1, dft2):
+        """pf_mode "spots": the rows (r, k) of batch ib into self.rows (spots_param_vjp)."""
+        op, sp = self.op, self.op.pf_spots
+        if sp.S != self.S_spots:
+            raise RuntimeError("PFGradient: the operator's quadrature changed; build a new PFGradient")
+        b = sp.batches[ib]
+        R, My, Kb = int(op.N_Omega), int(op.My), int(b["Kb"])
+        nch = 2 * int(op.N_axes)                  # active chunks of a row: at most one per signed pole
+        lm = 4 * My + 20 * nch + 8 * self.ls
+        if lm > self.q.device.local_mem_size:
+            raise NotImplementedError(f"PFGradient with spots: {lm} bytes of local memory per row needed")
+        self.k_vjp_s(self.q, (R * Kb * self.ls,), (self.ls,), b["aptr"].data, b["aa"].data, b["ar"].data,
+                     b["ac0"].data, b["anr"].data, r.data, (curv if self.hessian else self.dummy).data, sino.data,
+                     dfe, dft1, dft2, self.rows.data,
+                     np.int32(My), np.int32(Kb), np.int32(op.K_batch_max), np.int32(b["k0"]), np.int32(sp.C),
+                     np.int32(sp.P), np.int32(sp.nr), np.int32(b["LC"]), np.float32(sp.e_lo), np.float32(sp.de),
+                     np.int32(sp.full), np.int32(flags), *sp._spot_args(),
+                     cl.LocalMemory(4 * My), *(cl.LocalMemory(4 * nch) for _ in range(5)))
+
     def __call__(self, c, r, groups=PF_GROUPS, curv=None):
         """c: coefficients (K, Ny, Nx), r: dL/d data (N_Omega, My, N_eta, N_rings) (NumPy arrays are uploaded); curv: the
         loss's curvature per data point (data shape) for the Gauss-Newton blocks (hessian=True; default 1).
@@ -135,14 +179,23 @@ class PFGradient:
             elif not isinstance(curv, clarray.Array):
                 curv = clarray.to_device(q, as_host(curv, op.data_shape, "curv"))
                 up.append(curv)
-        dv_eta, dv_t1, dv_t2, dv_tth = self._dv(groups)
         flags = (1 if "eta_offset" in groups else 0) | (2 if "axis_tilt" in groups else 0) | \
             (4 if "two_theta" in groups else 0)
+        if self.spots:
+            dfe, dft1, dft2 = self._dv_spots(groups)
+        else:
+            dv_eta, dv_t1, dv_t2, dv_tth = self._dv(groups)
         R, My, Kmax = int(op.N_Omega), int(op.My), op.K_batch_max
         per_k = np.zeros((op.K, self.NQ), np.float64)
         for ib, b in enumerate(op.batches):
             k0, Kb = b["k_start"], b["K_batch"]
             sino = self._project(c, ib)
+            if self.spots:
+                self._spots_rows(ib, r, curv, sino, flags, dfe, dft1, dft2)
+                n = Kb * self.NQ
+                self.k_sum(q, (-(-n // 64) * 64,), (64,), self.rows.data, self.per_k.data, np.int32(R), np.int32(Kb))
+                per_k[k0:k0 + Kb] = self.per_k[:n].get().reshape(Kb, self.NQ)
+                continue
             sb = op._pf_batch(ib, forward=False)
             self.k_vjp(q, (R * Kb * self.ls,), (self.ls,), sb["row_ptr_a"].data, sb["col_j"].data, r.data,
                        (curv if self.hessian else self.dummy).data, sino.data, op.coords_gpu.data,
@@ -205,13 +258,13 @@ __kernel void strips_to_sino(__global const float *strips, __global float *sino,
 class ProjGradient:
     """grad = ProjGradient(op)(c, r): the gradients of <r, A(c)> with respect to a detector shift of every projection
     ("shift", (N_Omega,), in detector bins: t_a(x) <- t_a(x) + shift_a) and the centre of rotation ("cor", in the
-    operator's cor_offset units). Native projector, pf_mode "sparse" or "generated"."""
+    operator's cor_offset units). Native projector, pf_mode "sparse", "generated" or "spots"."""
 
     def __init__(self, op, local_size=256):
         if op.projector != "native":
             raise NotImplementedError("ProjGradient needs the native projector")
-        if op.pf_mode not in ("sparse", "generated"):
-            raise NotImplementedError("ProjGradient needs pf_mode 'sparse' or 'generated'")
+        if op.pf_mode not in ("sparse", "generated", "spots"):
+            raise NotImplementedError("ProjGradient needs pf_mode 'sparse', 'generated' or 'spots'")
         self.op, self.q, self.ls = op, op.queue, int(local_size)
         opts = ["-DNB=3"] + (["-DTRAPEZOID"] if op.radon.kernel == "trapezoid" else [])
         prg = cl.Program(op.ctx, Path(__file__).with_name("proj_grad.cl").read_text()).build(options=opts)
@@ -239,11 +292,14 @@ class ProjGradient:
         out = np.zeros(R)
         for ib, b in enumerate(op.batches):
             k0, Kb = b["k_start"], b["K_batch"]
-            sb = op._pf_batch(ib, forward=False)
-            op.k.spmm_pf_adjoint_c(q, (-(-Kb // ls) * ls, -(-My // SPMM_TY), R), (ls, 1, 1), r.data,
-                                   sb["row_ptr_a"].data, sb["col_j"].data, sb["val_a"].data, op.coeffs_sino_C.data,
-                                   np.int32(R), np.int32(My), np.int32(Kb), np.int32(CP), np.int32(Kmax),
-                                   np.float32(1.0), np.int32(jc), cl.LocalMemory(4 * SPMM_TY * jc))   # Z = PF^T r
+            if op.pf_mode == "spots":
+                op.pf_spots.adjoint(ib, r, op.coeffs_sino_C, Kmax, 1.0)                           # Z = PF^T r
+            else:
+                sb = op._pf_batch(ib, forward=False)
+                op.k.spmm_pf_adjoint_c(q, (-(-Kb // ls) * ls, -(-My // SPMM_TY), R), (ls, 1, 1), r.data,
+                                       sb["row_ptr_a"].data, sb["col_j"].data, sb["val_a"].data, op.coeffs_sino_C.data,
+                                       np.int32(R), np.int32(My), np.int32(Kb), np.int32(CP), np.int32(Kmax),
+                                       np.float32(1.0), np.int32(jc), cl.LocalMemory(4 * SPMM_TY * jc))   # Z = PF^T r
             op.radon.gather(c, op._img_k, k0, Kb, Kmax)
             k4 = Kmax // 4
             self.k_dfwd(q, (-(-k4 // 32) * 32, -(-n_strips // 4) * 4, R), (32, 4, 1), op._img_k.data, self.dS.data,

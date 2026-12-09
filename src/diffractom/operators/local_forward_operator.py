@@ -121,7 +121,7 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
 
     Only the native projector (radon_kernel "trapezoid" or "hat"), the sparse PF modes ("auto", "sparse",
     "generated"; auto never switches to the dense path or to spots here) and, opt-in, pf_mode "spots" are supported.
-    With "spots" (SinglePhaseForwardOperator's spot lists; no window_parallax, no PF gradients) the batch's strips
+    With "spots" (SinglePhaseForwardOperator's spot lists; window_parallax and PF gradients too) the batch's strips
     are summed per orientation into a transposed sinogram for the spot forward product and the spot adjoint writes
     into the strips directly; the batches are then limited by the strips and that sinogram (max_gb), not by PF memory.
     """

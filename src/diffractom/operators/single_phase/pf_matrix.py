@@ -383,8 +383,7 @@ class PFMatrixMixin:
     def _auto_spots(self, reason):
         """pf_mode "auto" without room for the stored sparse PF: pf_mode "spots" (see _spots_ok)."""
         if self.verbose:
-            print(f"Sparse PF matrix: {reason}; pf_mode 'auto' computes the PF from spots "
-                  f"(PF gradients need pf_mode='generated')")
+            print(f"Sparse PF matrix: {reason}; pf_mode 'auto' computes the PF from spots")
         self._build_spots()
 
     def _build_spots(self):

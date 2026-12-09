@@ -133,7 +133,7 @@ def _rebuild(op, pf_changed, geo_changed):
         build = dict(op._pf_build)
         if build["mode"] == "auto" and op.pf_mode not in ("dense", "spots"):
             # set up sparse: stays sparse (stored as far as the budget allows, the rest generated). The dense path
-            # has no batch buffer in such an operator, and PFGradient needs the sparse one (no spots either)
+            # has no batch buffer in such an operator; spots would change the model (Gaussian eta profile) mid-fit
             build.update(max_fill=np.inf, max_fill_partial=np.inf, spots=False)
         op.build_sparse_pf(**build)
     if getattr(op, "coefficient_layout", "dense") == "local":
