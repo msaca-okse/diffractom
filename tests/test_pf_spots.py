@@ -237,24 +237,18 @@ def test_auto_uses_spots_when_sparse_does_not_fit():
         pm.AUTO_SPOTS = pm.AUTO_SPOTS_DENSE = True
 
 
-def test_spots_poly_profile():
-    """The experimental compact eta profile ("poly"): a transpose pair, the same total intensity as the Gaussian."""
-    rng = np.random.default_rng(4)
-    op = _operator("spots", sigma_deg=2.0)
-    sp = op.pf_spots
-    x = (rng.random(op.coeff_shape) * op.support_mask()[None]).astype(np.float32)
-    y = rng.random(op.data_shape).astype(np.float32)
-    g = op.direct(x)
-    sp.profile = "poly"
-    sp._build_kernels()
-    for fv in ("vt", "vt2"):
-        sp.fwd_variant = fv
-        f, a = op.direct(x), op.adjoint(y)
-        assert np.all(np.isfinite(f)) and f.min() >= -1e-6 * f.max()          # rounding of F(e1) - F(e0)
-        assert abs(f.sum() / g.sum() - 1) < 2e-3
-        assert np.linalg.norm(f - g) / np.linalg.norm(g) > 1e-3          # a different profile
-        lhs, rhs = float(np.vdot(f.astype(np.float64), y)), float(np.vdot(x.astype(np.float64), a))
-        assert abs(lhs / rhs - 1) < 1e-6
-    sp.fwd_variant = "simple"
-    with pytest.raises(NotImplementedError):
-        op.direct(x)
+def test_auto_spots_and_pf_rebuild():
+    """set_pf_parameters on an operator that pf_mode "auto" made sparse stays sparse with a budget that would give
+    spots (PFGradient needs it); one that auto made spots rebuilds spots for the new widths."""
+    from diffractom.differentiable.update import set_pf_parameters
+    op = _operator("auto")
+    assert op.pf_mode == "sparse"
+    op._pf_build.update(max_gb=1e-6, max_fill_partial=1.0)
+    op._pf_budget_auto = False
+    set_pf_parameters(op, sigma=op.sigma_cpu * 1.5)
+    assert op.pf_mode in ("sparse", "generated")
+    op = _operator("auto", sparse_max_gb=1e-6, sparse_max_fill_partial=1.0)
+    assert op.pf_mode == "spots"
+    s0 = op.pf_spots.n_chunks
+    set_pf_parameters(op, sigma=op.sigma_cpu * 1.5)
+    assert op.pf_mode == "spots" and op.pf_spots.n_chunks >= s0

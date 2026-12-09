@@ -105,9 +105,6 @@ class SpotPF:
         self.ty_a = SPMM_TY        # in the adjoint kernels
         self.trim = True           # adjoint: eta loops over the spot's support only (spot_bins)
         self.edge = True           # "vt" / "t": one erf per bin edge (SPOTS_EDGE)
-        # eta profile: "gauss" (cut where the exact kernel is cut) or "poly" (experimental: compact smootherstep
-        # density on +-poly_w sd, same integral; kernels "vt", "vt2", "t" and "g" only)
-        self.profile, self.poly_w = "gauss", float(np.sqrt(7.0))
         # forward: "simple", "tiled", "local" (entry lists), "v" (entries by candidate), "vt" (v with the sinogram
         # transposed: translations contiguous) or "vt2" (vt, several y tiles per work-group sharing the entries);
         # adjoint: "simple", "local" (entry lists), "t" (data transposed) or "g" (t with one work-group per
@@ -134,8 +131,6 @@ class SpotPF:
                 options.append("-DSPOTS_TRIM")
             if self.edge:
                 options.append("-DSPOTS_EDGE")
-            if self.profile == "poly":
-                options += ["-DSPOTS_POLY", f"-DPOLY_W={float(self.poly_w)!r}f"]
             key = (op.ctx.int_ptr, tuple(options), None if source is None else hash(source))
             if key not in _PROGRAMS:
                 prg = cl.Program(op.ctx, src).build(options=options)
@@ -368,8 +363,6 @@ class SpotPF:
         op = self.op
         b = self.batches[ib]
         CP = self.C * self.P
-        if self.profile != "gauss" and not (self.edge and self.t_ok and self.fwd_variant in ("vt", "vt2")):
-            raise NotImplementedError("the spots profile 'poly' needs the edge kernels (fwd_variant 'vt' / 'vt2')")
         Rs = int(op.N_Omega) if omegas is None else int(n_rows)
         om = omegas if omegas is not None else self.ax_ring       # dummy
         fv = self.fwd_variant
@@ -455,8 +448,6 @@ class SpotPF:
         b = self.batches[ib]
         Rs = int(op.N_Omega) if omegas is None else int(n_rows)
         om = omegas if omegas is not None else self.ax_ring
-        if self.profile != "gauss" and not (self.edge and self.t_ok and self.adj_variant in ("t", "g")):
-            raise NotImplementedError("the spots profile 'poly' needs the edge kernels (adj_variant 't' / 'g')")
         if self.adj_variant in ("t", "g") and self.t_ok:
             My, MyP, Kb, CP = int(op.My), self.MyP_a, int(b["Kb"]), self.C * self.P
             compact = omegas is not None and int(data.shape[0]) < int(op.N_Omega)

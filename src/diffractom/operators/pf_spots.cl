@@ -56,13 +56,8 @@ inline void spot_nodes(spot_t *sp, float nx, float ny, float nz, float th, float
             sp->amp[s] = ow[s] * exp(-e);
             sp->phi[s] = atan2(y, x);
             sp->sd[s] = sig * rsqrt(A);
-#ifdef SPOTS_POLY
-            sp->hw[s] = POLY_W * sp->sd[s];                // compact profile: support +-POLY_W sd
-            sp->q[s] = 1.0f / sp->hw[s];
-#else
             sp->hw[s] = sp->sd[s] * sqrt(2.0f * (PF_CUT - e));
             sp->q[s] = 0.70710678118654752f / sp->sd[s];
-#endif
             sp->active = 1;
         }
     }
@@ -158,14 +153,7 @@ inline void spot_edge(const spot_t *sp, int e, int C, float e_lo, float de, int 
         float d = eta - sp->phi[s];
         if (full) d -= TWO_PI * rint(d / TWO_PI);
         d = clamp(d, -sp->hw[s], sp->hw[s]);
-#ifdef SPOTS_POLY
-        // the integral of the smootherstep density 30 u^2 (1 - u)^2, u = (1 + d / hw) / 2, scaled to [-1, 1] like erf
-        // (variance hw^2 / 7: POLY_W = sqrt(7) matches the Gaussian's sd)
-        const float u = 0.5f + 0.5f * d * sp->q[s];
-        F[s] = 2.0f * (u * u * u * (10.0f + u * (-15.0f + 6.0f * u))) - 1.0f;
-#else
         F[s] = erf(d * sp->q[s]);
-#endif
     }
 }
 

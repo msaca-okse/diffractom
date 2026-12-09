@@ -47,10 +47,8 @@ for sd in sigmas:
             pm = "spots" if mode.startswith("spots_poly") else mode     # spots_polyW: compact eta profile, +-W sd
             op = SinglePhaseForwardOperator(cfg=P["cfg"], material=P["mat"], grid=grid, normalized=True,
                                             pf_mode=pm, **kw)
-            if mode.startswith("spots_poly"):
-                op.pf_spots.profile = "poly"
-                op.pf_spots.poly_w = float(mode[10:]) if len(mode) > 10 else float(np.sqrt(7.0))
-                op.pf_spots._build_kernels()
+            if mode.startswith("spots_poly"):     # the compact profile was removed after this test (e27b799 has it)
+                raise NotImplementedError("spots_poly: use the tree of commit e27b799")
             op.queue.finish()
         except Exception as e:   # e.g. out of memory
             res[f"{sd:g}/{mode}{tag}"] = dict(error=repr(e)[:300])

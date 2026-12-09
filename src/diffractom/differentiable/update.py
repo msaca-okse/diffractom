@@ -122,16 +122,19 @@ def _rebuild(op, pf_changed, geo_changed):
     if op.pf_gen is not None:
         op.pf_gen.release()
         op.pf_gen = None
+    if getattr(op, "pf_spots", None) is not None:
+        op.pf_spots.release()
+        op.pf_spots = None
     op._pf_cached = False
     if op._pf_build["mode"] != "dense":
         if getattr(op, "_pf_budget_auto", False):    # the free memory now (the old matrix released above)
             op.queue.finish()
             op._pf_build["max_gb"] = op.default_sparse_budget_gb()
         build = dict(op._pf_build)
-        if build["mode"] == "auto" and op.pf_mode != "dense":
+        if build["mode"] == "auto" and op.pf_mode not in ("dense", "spots"):
             # set up sparse: stays sparse (stored as far as the budget allows, the rest generated). The dense path
-            # has no batch buffer in such an operator, and PFGradient needs the sparse one
-            build.update(max_fill=np.inf, max_fill_partial=np.inf)
+            # has no batch buffer in such an operator, and PFGradient needs the sparse one (no spots either)
+            build.update(max_fill=np.inf, max_fill_partial=np.inf, spots=False)
         op.build_sparse_pf(**build)
     if getattr(op, "coefficient_layout", "dense") == "local":
         op._setup_local()                       # the batches may have changed with the fill: strips, tiles

@@ -27,7 +27,8 @@ class PFGradient:
 
     def __init__(self, op, hessian=False, local_size=64):
         if op.pf_mode not in ("sparse", "generated"):
-            raise NotImplementedError(f"PFGradient needs pf_mode 'sparse' or 'generated' (this operator: {op.pf_mode!r})")
+            raise NotImplementedError(f"PFGradient needs pf_mode 'sparse' or 'generated' (this operator: {op.pf_mode!r}; "
+                                      "pf_mode 'auto' uses 'spots' when the sparse PF does not fit)")
         self.local = getattr(op, "coefficient_layout", "dense") == "local"
         if getattr(op, "coefficient_layout", "dense") not in ("dense", "local"):
             raise NotImplementedError("PFGradient needs the (K, Ny, Nx) or the local coefficient layout")
