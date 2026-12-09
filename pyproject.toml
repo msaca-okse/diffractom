@@ -19,6 +19,7 @@ dependencies = [
   "numpy",
   "scipy",
   "pyopencl",
+  "mako",       # pyopencl's scan kernels need it; pip's pyopencl does not install it (conda's does)
   "orix"
 ]
 

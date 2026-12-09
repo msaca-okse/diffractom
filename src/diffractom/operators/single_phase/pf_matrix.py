@@ -25,6 +25,10 @@ def budget_info(free_now, available):
 class PFMatrixMixin:
     """Methods of SinglePhaseForwardOperator (see there for the attributes they use)."""
 
+    # The batched (N_Omega, My, K_batch) sinogram and (Nx, Ny, K_batch) image buffers exist (their size is checked against
+    # 32-bit indexing when the batches are set up); LocalSinglePhaseForwardOperator has neither.
+    _has_batch_image_buffers = True
+
     def _pf_eval_local_size(self):
         """Work-group size of the dense PF evaluation: 256, or the kernel's maximum on this device if smaller."""
         ls = getattr(self, "_pf_eval_ls", None)
@@ -94,8 +98,8 @@ class PFMatrixMixin:
         # The per-batch buffers are indexed with 32-bit integers by some kernels (the full coefficient
         # and data arrays are not); a smaller max_gb gives smaller batches.
         Kmax = self.K_batch_max
-        checks = [("sinogram batch (N_Omega, My, K_batch)", R * self.My * Kmax),
-                  ("image batch (Nx, Ny, K_batch)", self.Nx * self.Ny * Kmax)]
+        checks = ([("sinogram batch (N_Omega, My, K_batch)", R * self.My * Kmax),
+                   ("image batch (Nx, Ny, K_batch)", self.Nx * self.Ny * Kmax)] if self._has_batch_image_buffers else [])
         if K_batch is None:  # the dense PF batch (the sparse modes have none)
             checks.append(("PF batch (N_Omega, K_batch, N_eta, N_rings)", R * Kmax * C * T))
         for name, n in checks:
