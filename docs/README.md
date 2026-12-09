@@ -13,8 +13,7 @@ bash docs/preview.sh            # http://127.0.0.1:8901, rebuilds on every saved
 In VS Code (Remote-SSH) the port is forwarded to your browser (the pop-up, or the "Ports" panel). A one-off build:
 `make -C docs html SPHINXBUILD=<docs env>/bin/sphinx-build`, output in `docs/_build/html`.
 
-The build needs no GPU: `conf.py` imports the package from `src/` with pyopencl, gratopy, pyclblast and pyvkfft
-mocked. The environment: `python -m venv <dir> && <dir>/bin/pip install -r docs/requirements.txt`.
+The build needs no GPU: `conf.py` imports the package from `src/` with pyopencl, gratopy and pyvkfft mocked. The environment: `python -m venv <dir> && <dir>/bin/pip install -r docs/requirements.txt`.
 
 ## Large media
 

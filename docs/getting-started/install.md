@@ -21,7 +21,7 @@ cd diffractom
 ```
 
 Create and activate the conda environment. It installs numpy, scipy, pyopencl, PoCL (OpenCL on the CPU),
-pyvkfft, CLBlast, pyclblast, orix and gemmi, at the versions diffractom was tested with. It is written for Linux:
+pyvkfft, orix and gemmi, at the versions diffractom was tested with. It is written for Linux:
 on macOS and Windows delete the line `ocl-icd-system` first (see {doc}`cpu` for what works there).
 
 ```bash
@@ -39,14 +39,13 @@ pip install -e ".[examples]"
 Without the extras (`pip install -e .`) only the core dependencies are installed; `.[fft]` adds pyvkfft for the
 Fourier-slice projector if it is not in the environment already.
 
-pyopencl comes from conda-forge and finds both the system's GPU drivers (through `ocl-icd-system`) and PoCL;
-pyclblast is built by pip against the environment's CLBlast (it needs a C++ compiler). diffractom uses a GPU when
+pyopencl comes from conda-forge and finds both the system's GPU drivers (through `ocl-icd-system`) and PoCL.
+diffractom has no compiled parts of its own (all its GPU code is OpenCL, built at run time). It uses a GPU when
 there is one and warns when it falls back to the CPU. To choose a device yourself, set `PYOPENCL_CTX` (for example
 `PYOPENCL_CTX=0:1`); if pyopencl finds no GPU, check the system's OpenCL drivers first.
 
-Tested with Python 3.11, numpy 2.3.5, scipy 1.17.1, pyopencl 2026.1.5, PoCL 7.2, pyclblast 1.4.0 with
-CLBlast 1.5.2, pyvkfft 2025.1.1 and orix 0.14.1, on Linux with NVIDIA GPUs (V100, A40, L40S, A100) and on CPUs
-(PoCL).
+Tested with Python 3.11, numpy 2.3.5, scipy 1.17.1, pyopencl 2026.1.5, PoCL 7.2, pyvkfft 2025.1.1 and orix
+0.14.1, on Linux with NVIDIA GPUs (V100, A40, L40S, A100) and on CPUs (PoCL).
 
 ## Checking the installation
 
