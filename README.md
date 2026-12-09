@@ -112,40 +112,32 @@ kernel with the differentiable forward model; about 17 minutes on a V100.
 
 ## Installation
 
-Clone the repository:
+```bash
+pip install diffractom
+```
+
+`pip install "diffractom[fft,examples]"` adds pyvkfft (the Fourier-slice projector, the default above 400 x 400
+pixels) and the packages the example notebooks need (h5py, matplotlib, notebook). `pip install -U diffractom`
+updates to the latest release. diffractom has no compiled parts of its own: its GPU code is OpenCL, built at run
+time, so the wheel works on every platform pyopencl supports.
+
+pyopencl finds the GPU through the system's OpenCL driver (NVIDIA, AMD or Intel). Without a GPU,
+`pip install "pyopencl[pocl]"` adds PoCL, which runs diffractom on the CPU. To choose a device yourself, set
+`PYOPENCL_CTX` (for example `PYOPENCL_CTX=0:1`); if pyopencl finds no GPU, check the system's OpenCL drivers first.
+
+The environment diffractom is tested in (conda, Linux; on macOS and Windows delete the line `ocl-icd-system`
+first) and the example notebooks come with the repository:
 
 ```bash
 git clone https://github.com/msaca-okse/diffractom.git
 cd diffractom
-```
-
-Create and activate the conda environment. It installs numpy, scipy, pyopencl,
-PoCL (OpenCL on the CPU), pyvkfft, orix and gemmi, at the versions diffractom
-was tested with (Linux; on macOS and Windows delete the line `ocl-icd-system`
-first):
-
-```bash
 conda env create -f environment.yml
 conda activate diffractom
-```
-
-Install the package in editable mode, with the packages the example notebooks
-need (h5py, matplotlib, notebook):
-
-```bash
 pip install -e ".[examples]"
 ```
 
-Without the extras (`pip install -e .`) only the core dependencies are
-installed; `.[fft]` adds pyvkfft for the Fourier-slice projector if it is not
-in the environment already.
-
-pyopencl comes from conda-forge and finds both the system's GPU drivers and
-PoCL. diffractom has no compiled parts of its own (all its GPU code is OpenCL,
-built at run time). It uses a GPU when there is one, and warns when it falls
-back to the CPU. To choose a device yourself, set `PYOPENCL_CTX` (for example
-`PYOPENCL_CTX=0:1`); if pyopencl finds no GPU, check the system's OpenCL
-drivers first.
+The newest code from the main branch, between releases:
+`pip install "git+https://github.com/msaca-okse/diffractom.git"`.
 
 Tested with Python 3.11, numpy 2.3.5, scipy 1.17.1, pyopencl 2026.1.5, PoCL
 7.2, pyvkfft 2025.1.1 and orix 0.14.1, on Linux with NVIDIA GPUs (V100, A40,

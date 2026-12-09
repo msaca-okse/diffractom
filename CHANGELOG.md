@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.5.0: pip install diffractom
+
+### Install from PyPI
+- `pip install diffractom` (wheel and sdist on PyPI; `pip install -U diffractom` updates). The conda environment
+  stays the tested setup; `pip install "git+https://github.com/msaca-okse/diffractom.git"` gives main between
+  releases. Releases are published by the GitHub workflow `publish` (trusted publishing) when a GitHub release is
+  made.
+- No dependency needs a compiler any more (pyclblast is gone, see below).
 
 ### Own matrix products in OpenCL: pyclblast and CLBlast are no longer needed
 - The batched matrix products of the dense PF path (`pf_mode="dense"`), `MatrixTomographicOperator` and the
