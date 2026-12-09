@@ -25,6 +25,8 @@ from scipy.spatial.transform import Rotation
 
 from .crystallography import point_groups
 from .operators._cfg import resolve_cfg, single_pixel_cfg, upgrade_cfg, uses_old_keys, with_material_wavelength
+from .operators.eta_binning import EtaBinnedOperator, eta_binned_cfg
+from .operators.power import lipschitz_bound
 from .operators.single_phase_forward_operator import SinglePhaseForwardOperator
 from .optimization.fista_huber import FISTAHuber
 from .optimization.streaming import estimate_L_power_streamed
@@ -249,19 +251,24 @@ def bin_rotations(cfg, data, k, material=None):
 
 
 @renamed_degree_keywords(sigma_deg="sigma")
-def bulk_operator(cfg, material, orientations, sigma, max_gb=4.0, sparse_batch_max=65536, **kwargs):
+def bulk_operator(cfg, material, orientations, sigma, max_gb=4.0, sparse_batch_max=65536, eta_binning=1, **kwargs):
     """The texture operator on one pixel and one translation (bulk data = PF @ w) for the given
     orientations (rotation matrices (K, 3, 3) or quaternions (K, 4)) with kernels of width sigma (radians, the
     standard deviation; scalar or (K,)); kwargs go to
     SinglePhaseForwardOperator (normalized=..., ctx=..., queue=...). With one pixel a batch of
-    orientations is tiny, so the sparse batches are made much larger than for TT (sparse_batch_max)."""
+    orientations is tiny, so the sparse batches are made much larger than for TT (sparse_batch_max).
+    eta_binning f > 1: the operator on f-times wider eta bins, spread back to the data's bins (EtaBinnedOperator)."""
     o = np.asarray(orientations)
     mats = Rotation.from_quat(o).as_matrix() if o.shape[-1] == 4 else o
     grid = OrientationSet(mats, check_radians(sigma, "sigma"))
     # one pixel on one detector bin: no centre-of-rotation offset (the sum over translations removes it)
-    return SinglePhaseForwardOperator(cfg=single_pixel_cfg(with_material_wavelength(cfg, material)), material=material,
-                                      grid=grid,
-                                      max_gb=max_gb, sparse_batch_max=sparse_batch_max, **kwargs)
+    f = int(eta_binning)
+    c = single_pixel_cfg(with_material_wavelength(cfg, material))
+    if f > 1:
+        c = eta_binned_cfg(c, f)
+    op = SinglePhaseForwardOperator(cfg=c, material=material, grid=grid, max_gb=max_gb,
+                                    sparse_batch_max=sparse_batch_max, **kwargs)
+    return EtaBinnedOperator(op, f) if f > 1 else op
 
 
 @dataclass
@@ -276,6 +283,7 @@ class ODFLevel:
     seconds: float = float("nan")
     objective: list = field(default_factory=list)
     rotation_binning: int = 1  # the data's rotation bins averaged into one bin of this level's fit (reconstruct_odf)
+    eta_binning: int = 1  # the data's eta bins per bin of this level's model (reconstruct_odf)
 
     @property
     def matrices(self):
@@ -335,7 +343,7 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing=np.deg2rad(4.0), 
                     niter=200, niter_first=50, keep_rel=1e-3, n_sub=4, grid_method="cubochoric",
                     huber_delta=1e30, max_gb=4.0, normalized=True, ctx=None, queue=None, verbose=1,
                     niter_between=None, keep_mass=None, exact_thinning_max=1_000_000, callback=None, fit=None,
-                    rotation_binning=None, pf_mode="auto"):
+                    rotation_binning=None, pf_mode="auto", eta_binning=None, eta_finish=0):
     """
     Coarse-to-fine ODF from the data summed over translations.
 
@@ -357,6 +365,13 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing=np.deg2rad(4.0), 
     the ODF only selects a basis, which is then fitted on the full data (Al1050, 500 bins: k 2-3 gave the same
     held-out fit at large K, k 5-10 worse). Each ODFLevel records its k (rotation_binning); residuals are relative
     to the binned data.
+
+    eta_binning: None (default) or an int f (dividing N_eta), or a list with one f per level: the model of the level is
+    computed on f-times wider eta bins and spread back to the data's bins (bulk_operator(eta_binning=f),
+    EtaBinnedOperator); the fit, its weights and the residual stay on the data's bins. The PF matrix shrinks where the
+    kernels are wider than the eta bins (coarse levels); each ODFLevel records its f (eta_binning). eta_finish n > 0:
+    a level fitted on coarse eta bins ends with n more iterations on the data's bins, started from the coarse fit
+    (with the default fit only).
 
     fit: another fit of a level instead of the nonnegative least squares: fit(op, b, weights, niter) -> the
     weights w (NumPy, op.coeff_shape or flat), with op the level's bulk operator (bulk_operator), b the bulk data
@@ -395,21 +410,37 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing=np.deg2rad(4.0), 
         t0 = time.perf_counter()
         k = 1 if rotation_binning is None else int(rotation_binning)
         cfg_l, b, bnorm, counts = problem(k)
+        fe = 1 if eta_binning is None else int(eta_binning[lev] if np.ndim(eta_binning) else eta_binning)
         op = bulk_operator(cfg_l, material, q, sigma, max_gb=max_gb, normalized=normalized, ctx=ctx, queue=queue,
-                           pf_mode=pf_mode)
+                           pf_mode=pf_mode, eta_binning=fe)
         if rotation_binning is not None:
             op.rotation_bin_counts = counts
         ctx, queue = op.ctx, op.queue
         n_it = niter_first if lev == 0 else niter if lev == levels - 1 or niter_between is None else niter_between
         if fit is None:
-            L = 1.1 * estimate_L_power_streamed(op, niter=6, seed=0, verbose=0)
+            # eta-binned: the bound from power steps started at ones (a random start was 3x low after 6 steps)
+            L = (1.1 * estimate_L_power_streamed(op, niter=6, seed=0, verbose=0) if fe == 1 else
+                 lipschitz_bound(op, iterations=2))
             solver = FISTAHuber(op, prox_kind="nonneg", L=L, huber_delta=huber_delta)
             # the coefficients (K floats) and the bulk data are small: both stay on the GPU
             x = clarray.zeros(queue, op.coeff_shape, np.float32)
             solver.run(x, clarray.to_device(queue, b), niter=n_it,
                        weights=None if wseg is None else clarray.to_device(queue, wseg))
-            x = x.get()
             objective = [s["f"] for s in solver.iter_stats]
+            if fe > 1 and eta_finish:
+                # the last iterations on the data's eta bins, from the coarse fit (the model of the level is then
+                # the full-resolution one: its residual, and the operator of `level`)
+                op.free_memory()
+                op = bulk_operator(cfg_l, material, q, sigma, max_gb=max_gb, normalized=normalized, ctx=ctx,
+                                   queue=queue)
+                if rotation_binning is not None:
+                    op.rotation_bin_counts = counts
+                L = lipschitz_bound(op, iterations=2)
+                solver = FISTAHuber(op, prox_kind="nonneg", L=L, huber_delta=huber_delta)
+                solver.run(x, clarray.to_device(queue, b), niter=int(eta_finish),
+                           weights=None if wseg is None else clarray.to_device(queue, wseg))
+                objective += [s["f"] for s in solver.iter_stats]
+            x = x.get()
         else:
             x = np.asarray(fit(op, b, wseg, n_it), dtype=np.float32).reshape(op.coeff_shape)
             objective = []
@@ -418,7 +449,7 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing=np.deg2rad(4.0), 
             r *= wseg
         level = ODFLevel(q=q, w=x.ravel().copy(), spacing=h, sigma=sigma,
                          residual=float(np.linalg.norm(r)) / bnorm, seconds=time.perf_counter() - t0,
-                         objective=objective, rotation_binning=k)
+                         objective=objective, rotation_binning=k, eta_binning=fe)
         op.free_memory()
         out.append(level)
         if callback is not None:
@@ -426,6 +457,7 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing=np.deg2rad(4.0), 
         if verbose:
             print(f"ODF level {lev}: spacing {np.degrees(h):.3f} deg, sigma {np.degrees(sigma):.3f} deg, K {len(q)}, "
                   f"PF {op.pf_mode}, " + (f"{op.N_Omega} rotation bins (mean of {k}), " if rotation_binning else "") +
+                  (f"eta bins x {fe}, " if fe > 1 else "") +
                   f"{level.seconds:.0f} s, relative residual {level.residual:.4f}", flush=True)
         if lev == levels - 1:
             break

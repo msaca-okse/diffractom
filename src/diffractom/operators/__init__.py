@@ -9,6 +9,7 @@ from .quadrature import QuadratureRule
 from .matrix_tomographic_operator import MatrixTomographicOperator
 from .sum_operator import SumOperator
 from .ray_factors import RayFactorOperator
+from .eta_binning import EtaBinnedOperator, eta_binned_cfg
 from .bragg_edge_tomographic_operator import (
     BraggEdgeTomographicOperator,
     bragg_edge_matrix,
@@ -28,6 +29,8 @@ __all__ = [
     "MatrixTomographicOperator",
     "SumOperator",
     "RayFactorOperator",
+    "EtaBinnedOperator",
+    "eta_binned_cfg",
     "BraggEdgeTomographicOperator",
     "bragg_edge_matrix",
     "build_bragg_matrix_gpu",

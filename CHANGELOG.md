@@ -77,6 +77,20 @@
   them as the sparse forward does (checked against central differences and the spots gradient). Without ring
   factors bitwise unchanged.
 
+### Coarser eta bins for wide kernels (option, off by default)
+- `EtaBinnedOperator(inner, f)` with `eta_binned_cfg(cfg, f)`: the model on f-times wider eta bins (any operator:
+  dense, local, with windows, in a `SumOperator` or under a `RayFactorOperator`), spread back to the data's bins
+  (each fine bin gets the coarse bin's mean; the adjoint sums the f bins, the exact transpose). Data, weights, losses
+  and held-out scores stay on the data's bins. Worth it for kernels much wider than the eta bins: NWA 7034 slice 36,
+  the 8 broad aggregates (8 deg kernels, 2.5 deg bins), 6 OSEM epochs (A100): f 1 / 2 / 3 / 4 / 6 / 8: 213 / 94 /
+  64 / 53 / 38 / 33 s, held-out deviance +0 / 0.02 / 0.10 / 0.18 / 0.41 / 0.61 %. Not for sharp spots: Al1050
+  (0.6 deg kernels, 1 deg bins) f 2: held-out 65.9 -> 77.8.
+- `reconstruct_odf(..., eta_binning=None | f | [f per level])`, `bulk_operator(..., eta_binning=f)`.
+- Eta-binned ODF levels take L from `lipschitz_bound(op, iterations=2)` (power steps from ones): the 6 steps from
+  a random start were 3x low on an Al1050 level and FISTA diverged.
+- Fix: `RayFactorOperator.device_bytes()` no longer counts factors given as a pyopencl array (one array shared by
+  all phases was counted once per phase: OSEM's memory plan refused NWA slice 36 on 32 and 48 GB GPUs).
+
 ### Faster large host-device copies and a faster streamed power iteration
 - Large copies between NumPy arrays and the GPU (the solvers' end-of-run x and state, data and weights uploads,
   `op.direct` / `op.adjoint` with NumPy arrays) go in chunks through cached page-locked buffers, the DMA overlapping
