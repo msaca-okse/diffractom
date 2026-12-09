@@ -183,7 +183,7 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
               If all orientations fit in one batch (``max_gb``), it is evaluated
               once and reused; otherwise it is re-evaluated batch by batch in
               every call.
-            * ``"spots"`` (experimental): only a list of spots is stored (a signed pole and the rotation bins
+            * ``"spots"``: only a list of spots is stored (a signed pole and the rotation bins
               where it is within the kernel's cut of the diffraction cone, ~16 bytes per spot and up to 8 bins);
               the entries are computed in the PF products (pf_spots.py). The azimuthal profile of a spot is
               integrated over the eta bins in closed form (the exact kernel's Gaussian approximation), the rotation
