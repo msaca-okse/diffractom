@@ -14,11 +14,8 @@ Orientations between the kernels, a Gram-form solver, the L-curve (ideas from te
     fell from 0.216 to 0.194 deg (1 deg sample, indexed basis) and from 1.057 to 0.544 deg (uniform, 100 260
     orientations) compared with the weighted medoid of the 24 strongest kernels.
 
-    FISTAGram(op, L): weighted least squares with FISTA in Gram form. Per rotation, G = P W P^T (K x K) and
-    B = b W P^T are formed once; an iteration projects the orientation images, multiplies by G and backprojects,
-    without the data array. Same iterates as FISTA with least squares (one weight per segment); G takes
-    N_Omega K^2 floats, so it suits bases of up to a few thousand orientations (V100: 0.010 against 0.027 s per
-    iteration at K = 345, 0.098 against 0.608 s at K = 1 975).
+    FISTAGram(op, L): weighted least squares with FISTA in Gram form (G = P W P^T per rotation, formed once). A
+    prototype kept for developers, not part of the recommended workflow: use FISTA / SPDHG / OSEM (diffractom).
 
     lcurve_scan(make_solver, x0, b, lams, niter), lcurve_corner(residual, penalty): a regularization weight from
     the corner of the L-curve (largest Menger curvature of the normalized log-log curve; Hansen 1992). On the
