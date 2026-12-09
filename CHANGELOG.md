@@ -15,8 +15,8 @@
   V100-PCIe): dense PF of the README example (R 180, M 103, K 543, N 900): forward 1.29 / 2.10 and 2.88 / 4.17,
   adjoint 1.34 / 1.97 and 2.96 / 3.64. A larger dense case (R 250, M 200, K 1000, N 3000): forward 18.3 / 28.3 and
   41.9 / 53.7, adjoint 18.3 / 28.4 and 41.7 / 56.0. FISTAGram Gram build (R 180, 544 x 900 x 544): 5.6 / 7.9 and
-  12.8 / 15.0. Over 14 benchmark shapes: 0.49-0.73x CLBlast's time on the L40S, 0.49-0.85x on the V100 except one
-  (R 90, 64 x 600 x 128: 1.05x).
+  12.8 / 15.0. Over 14 benchmark shapes: 0.54-0.74x CLBlast's time on the L40S, 0.48-0.87x on V100s (PCIe and SXM2)
+  except one (R 90, 64 x 600 x 128: 1.04x).
 - Results change at float32 rounding level (not bitwise; the summation order differs): ours is closer to a float64
   reference than CLBlast (max relative error 2e-7 to 1.1e-6 vs 5e-7 to 4e-6, median 3e-8 to 1.4e-7 vs 8e-8 to
   6e-7). Against the CLBlast results (V100): dense forward / adjoint of the README example 4.7e-7 / 1.7e-7 (max

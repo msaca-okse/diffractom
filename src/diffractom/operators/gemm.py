@@ -46,13 +46,12 @@ def _kernel(ctx, config, a_transp, b_transp):
 
 
 def _choose_config(m, n, batch, compute_units):
-    """64 x 128 tiles (fastest on V100, A40 and L40S also where they pad M = 103 to 128 rows), 64 x 64 when
-    those leave compute units idle or n is small, 32 x 32 for small matrices."""
+    """64 x 128 tiles, also where they pad M = 103 to 128 rows or leave compute units idle (the fastest in a sweep on
+    V100 and L40S over the shapes diffractom uses); 64 x 64 for n <= 64, 32 x 32 for small matrices.
+    batch and compute_units are kept for devices where that may differ."""
     if m <= 32 or n <= 32:
         return "small"
-    if n > 64 and batch * -(-m // 64) * -(-n // 128) >= 2 * compute_units:
-        return "large"
-    return "medium"
+    return "large" if n > 64 else "medium"
 
 
 def _buffer(x, name):
