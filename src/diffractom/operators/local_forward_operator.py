@@ -119,8 +119,11 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
     kernels take the subset's angle list, so a subset costs its share of the angles; the subset rows and subset
     adjoints equal those of the full operator bitwise. SPDHG runs on it (all arrays on the GPU).
 
-    Only the native projector (radon_kernel "trapezoid" or "hat") and the sparse PF modes ("auto", "sparse",
-    "generated"; auto never switches to the dense path here) are supported.
+    Only the native projector (radon_kernel "trapezoid" or "hat"), the sparse PF modes ("auto", "sparse",
+    "generated"; auto never switches to the dense path or to spots here) and, opt-in, pf_mode "spots" are supported.
+    With "spots" (SinglePhaseForwardOperator's spot lists; no window_parallax, no PF gradients) the batch's strips
+    are summed per orientation into a transposed sinogram for the spot forward product and the spot adjoint writes
+    into the strips directly; the batches are then limited by the strips and that sinogram (max_gb), not by PF memory.
     """
 
     # the local kernels project the patches themselves (only the radon geometry is used): no timing of radon modes
@@ -137,8 +140,10 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
         if projector not in ("native", "auto"):
             raise ValueError("LocalSinglePhaseForwardOperator has its own projector (the native discretisation); "
                              f"projector={projector!r} is not supported")
-        if kwargs.get("pf_mode", "auto") in ("dense", "spots"):
-            raise ValueError("LocalSinglePhaseForwardOperator needs a sparse PF mode ('auto', 'sparse', 'generated')")
+        if kwargs.get("pf_mode", "auto") == "dense":
+            raise ValueError("LocalSinglePhaseForwardOperator needs a sparse PF mode ('auto', 'sparse', 'generated') "
+                             "or 'spots'")
+        self._spots_requested = kwargs.get("pf_mode", "auto") == "spots"
         kwargs.setdefault("sparse_max_fill", 1.0)            # never the dense path
         kwargs.setdefault("sparse_max_fill_partial", 1.0)
         scan = resolve_cfg(with_material_wavelength(merge_cfg(cfg, cfg_overrides(kwargs), type(self).__name__), material),
@@ -239,6 +244,14 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
         local memory (TY x batch floats); no image buffers (unlike SinglePhaseForwardOperator) and no minimum
         number of batches (nothing is streamed). Fewer batches = fewer passes over the data array."""
         R, CP = self.N_Omega, self.N_seg
+        if getattr(self, "_spots_requested", False):
+            # pf_mode "spots": per orientation its strips (at most ~My bins per angle for one patch; a bound) and its
+            # rows of the transposed sinogram of the forward product (My lines, padded); the spot lists are small
+            My = int(self.My)
+            bytes_per_k = 4 * R * (2 * My + 64)
+            kb = int(self.pf_batch_max_gb * 1024**3 // bytes_per_k)
+            limit = min(self.sparse_batch_max, (2**31 - 1) // (R * (My + 64)))
+            return max(1, min(kb, limit, self.K))
         nnz_per_k = 1.1 * fill * R * CP
         bytes_per_k = 4 * R * 64 + 8 * R + (CAND_BYTES + NNZ_BYTES) * nnz_per_k
         kb = int(self.pf_batch_max_gb * 1024**3 // bytes_per_k)
@@ -284,7 +297,8 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
         self._pfa_mode = _os.environ.get("DIFFRACTOM_PF_ADJOINT", "auto")
         self._pfa_coop = self._pfa_mode != "chunked"
         CP = int(self.N_seg)
-        if 4 * TY * self.K_batch_max > self.queue.device.local_mem_size - 1024:
+        spots = self.pf_mode == "spots"
+        if not spots and 4 * TY * self.K_batch_max > self.queue.device.local_mem_size - 1024:
             raise ValueError(f"orientation batches of {self.K_batch_max} need {4 * TY * self.K_batch_max} bytes of local "
                              f"memory (the device has {self.queue.device.local_mem_size}); lower sparse_batch_max")
         if self._pf_chunk is None:
@@ -346,7 +360,9 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
                             np.concatenate([np.arange(n) * LS_BACK for n in nblk])], axis=1).astype(np.int32)
             box = np.stack([y0, x0, h, w], axis=1).astype(np.int32)
             dev = lambda a: clarray.to_device(q, np.ascontiguousarray(a))
-            self.local_batches.append(dict(
+            # pf_mode "spots": the batch's patches of each orientation (patches are sorted by orientation)
+            kptr = np.searchsorted(P["pk"][p0:p1] - b["k_start"], np.arange(b["K_batch"] + 1)).astype(np.int32)
+            self.local_batches.append(dict(kptr=dev(kptr) if spots else None,
                 n=nb, n_strip=n_strip, box=dev(box), coff=dev(P["coff"][p0:p1].astype(np.int64)),
                 W=dev(Wp.astype(np.int32)), soff=dev(soff.astype(np.int32)), off=dev(off.astype(np.int32)),
                 pk=dev((P["pk"][p0:p1] - b["k_start"]).astype(np.int32)), tile_ptr=dev(tile_ptr),
@@ -358,6 +374,12 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
         self._mask = clarray.to_device(q, P["mask"])
         self._alpha = np.float32(R / np.pi)       # as SinglePhaseForwardOperator._adjoint_batch
         self._all_omegas = clarray.to_device(q, np.arange(R, dtype=np.int32))   # the angle list of the full operator
+        if spots:
+            sp = self.pf_spots
+            if not (sp.t_ok and sp.edge and sp.fwd_variant in ("vt", "vt2") and sp.adj_variant == "g"):
+                raise NotImplementedError("pf_mode='spots' with the local basis needs the transposed spot kernels "
+                                          "('vt' / 'vt2' forward, 'g' adjoint), which this device cannot run")
+            self._k_scatter = sp.k_scatter
 
     # ------------------------------------------------------------------ kernels
 
@@ -412,6 +434,34 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
                     np.int32(self.My), np.int32(self.N_seg), np.int32(Kb), np.int32(self._n_tiles), np.int32(self._jc),
                     self._alpha, cl.LocalMemory(4 * TY * self._jc), om.data, np.int32(compact), np.int32(int(data.shape[0]) < R))
 
+    def _spots_rows(self, subset):
+        """(omegas, n_rows) for SpotPF's products: (None, None) for the full operator."""
+        if subset is None:
+            return None, None
+        m = self._subset(subset)
+        return self._sub_omegas[m], len(self.omega_subsets[m])
+
+    def _spots_forward(self, ib, lb, data, subset):
+        """data += PF(ib) S(strips): S sums the batch's strips per orientation into the transposed sinogram."""
+        sp = self.pf_spots
+        om, Rs = self._spots_rows(subset)
+        Kb, R, My, MyP = int(self.batches[ib]["K_batch"]), int(self.N_Omega), int(self.My), int(sp.MyP)
+        omd = self._all_omegas if om is None else om
+
+        def fill(sT, rs0, nrows):
+            self._k_scatter(self.queue, (-(-MyP // 64) * 64, Kb, nrows), (64, 1, 1), self._strips.data, sT.data,
+                            lb["kptr"].data, lb["W"].data, lb["soff"].data, lb["off"].data, omd.data,
+                            np.int32(om is not None), np.int32(rs0), np.int32(R), np.int32(My), np.int32(MyP),
+                            np.int32(Kb))
+        sp.forward(ib, None, Kb, data, omegas=om, n_rows=Rs, fill=fill)
+
+    def _spots_adjoint(self, ib, lb, data, subset):
+        """strips = S^T PF(ib)^T data (S^T: each strip gets its orientation's lines)."""
+        om, Rs = self._spots_rows(subset)
+        self.pf_spots.adjoint(ib, data, self._strips, 0, self._alpha, omegas=om, n_rows=Rs,
+                              local=(lb["kptr"].data, lb["W"].data, lb["soff"].data, lb["off"].data,
+                                     np.int32(self.N_Omega)))
+
     def _pf_batch_for(self, ib, forward, subset):
         """(CSR, compact) of batch ib for the full operator or subset m."""
         if subset is None:
@@ -440,6 +490,9 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
             if lb is None:
                 continue
             self._radon_forward(coeffs, lb, subset)
+            if self.pf_mode == "spots":
+                self._spots_forward(ib, lb, data, subset)
+                continue
             sb, compact = self._pf_batch_for(ib, True, subset)
             self._pf_forward(lb, sb, self.batches[ib]["K_batch"], data, subset, compact)
 
@@ -453,8 +506,11 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
                 continue
             # bins the PF product does not write are read with weight 0 by the backprojection: keep them finite
             cl.enqueue_fill_buffer(self.queue, self._strips.data, np.float32(0), 0, 4 * lb["n_strip"])
-            sb, compact = self._pf_batch_for(ib, False, subset)
-            self._pf_adjoint(lb, sb, self.batches[ib]["K_batch"], data, subset, compact)
+            if self.pf_mode == "spots":
+                self._spots_adjoint(ib, lb, data, subset)
+            else:
+                sb, compact = self._pf_batch_for(ib, False, subset)
+                self._pf_adjoint(lb, sb, self.batches[ib]["K_batch"], data, subset, compact)
             self._radon_backward(coeffs, lb, subset)
 
     def direct(self, coeffs):

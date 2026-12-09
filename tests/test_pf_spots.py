@@ -161,9 +161,18 @@ def test_spots_subsets():
     np.testing.assert_allclose(adj_sum, adj, rtol=1e-4, atol=1e-5 * np.abs(adj).max())
 
 
+def test_spots_decreasing_angles():
+    """A scan in the negative sense: the same rotations as increasing angles about the reversed axis."""
+    rng = np.random.default_rng(3)
+    a = _operator("sparse", angle_range=(360, 0), quadrature_tol=1e-3)
+    b = _operator("spots", angle_range=(360, 0), quadrature_tol=1e-3)
+    assert b.pf_mode == "spots" and b.pf_spots.flipped
+    x = (rng.random(a.coeff_shape) * a.support_mask()[None]).astype(np.float32)
+    da, db = a.direct(x), b.direct(x)
+    assert np.linalg.norm(db - da) / np.linalg.norm(da) < 5e-3
+
+
 def test_spots_refuses():
-    with pytest.raises(NotImplementedError):
-        _operator("spots", angle_range=(360, 0))                 # decreasing rotation angles
     with pytest.raises(NotImplementedError):
         _operator("spots", window_parallax=dict(windows=np.deg2rad([[8.0, 9.0], [9.3, 10.3], [13.5, 14.5]]),
                                                 sigma=np.deg2rad(0.05), distance=1000.0))

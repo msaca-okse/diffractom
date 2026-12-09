@@ -396,7 +396,7 @@ class PFMatrixMixin:
         if not SparsePFGenerator.usable(self):
             raise ValueError("pf_mode='spots' needs sigma < 20 degrees for every orientation.")
         self._rebatch(self.sparse_batch_size(0.0))
-        self.pf_spots = SpotPF(self)
+        self.pf_spots = SpotPF(self, local=getattr(self, "coefficient_layout", "dense") == "local")
         self.pf_spots.build(self.batches, self.poles_gpu.get(), self.sigma_cpu, verbose=self.verbose)
         self.pf_mode = "spots"
         self.pf_storage = "spots"
