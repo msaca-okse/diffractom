@@ -9,6 +9,12 @@ from ...utils.device_memory import free_device_bytes
 from ..pf_generate import CAND_BYTES, NNZ_BYTES, SparsePFGenerator
 from .constants import SPARSE_MIN_BATCHES, SPMM_TY
 
+# pf_mode "auto" computes the PF from spots (pf_mode "spots") when the stored sparse PF does not fit (AUTO_SPOTS: not
+# every adjoint CSR fits the budget; before: the others generated in every call) or when its fill fraction sends
+# it to the dense path (AUTO_SPOTS_DENSE; before: dense, which has no omega subsets).
+AUTO_SPOTS = True
+AUTO_SPOTS_DENSE = True
+
 
 class PFMatrixMixin:
     """Methods of SinglePhaseForwardOperator (see there for the attributes they use)."""
@@ -244,6 +250,8 @@ class PFMatrixMixin:
                 reason = (f"fill fraction {100 * fill:.2f} % > {100 * max_fill_partial:.2f} % and the whole "
                           f"sparse matrix ({both_est / 1024**3:.1f} GB) does not fit in {max_gb:.1f} GB")
         if reason is not None:
+            if AUTO_SPOTS_DENSE and self._auto_spots(reason):
+                return
             self.pf_mode = "dense"
             if self.verbose:
                 print(f"Sparse PF matrix: {reason}, using the dense PF path")
@@ -275,6 +283,10 @@ class PFMatrixMixin:
             raise MemoryError(f"Sparse PF matrix: estimated size {adj / 1024**3:.1f} GB (adjoint CSR only) > "
                               f"{max_gb:.1f} GB; use pf_mode='generated' or 'auto', or raise sparse_max_gb.")
         else:
+            if AUTO_SPOTS and self._auto_spots(f"the adjoint CSRs ({adj / 1024**3:.1f} GB) do not fit in "
+                                               f"{budget / 1024**3:.1f} GB"):
+                gen.release()
+                return
             store, n_store = "adjoint", None  # as many batches as fit
 
         # the stored batches; when only some fit, room is kept for the candidate offsets of the others
@@ -356,6 +368,19 @@ class PFMatrixMixin:
                   f"call; scratch {scratch / 1024**2:.1f} MB (counts cached: "
                   f"{(self.pf_gen.cache_bytes() if self.pf_gen is not None else 0) / 1024**2:.1f} MB); "
                   f"set up in {time.perf_counter() - t0:.1f} s")
+
+    def _auto_spots(self, reason):
+        """pf_mode "auto" without room for the stored sparse PF: switch to pf_mode "spots" when it can represent
+        this operator (pf_spots.SpotPF.usable); False: keep the old path."""
+        from ..pf_spots import SpotPF
+        if getattr(self, "coefficient_layout", "dense") != "dense":     # the local-basis operator: no spots
+            return False
+        if not (SparsePFGenerator.usable(self) and SpotPF.usable(self)):
+            return False
+        if self.verbose:
+            print(f"Sparse PF matrix: {reason}; pf_mode 'auto' computes the PF from spots")
+        self._build_spots()
+        return True
 
     def _build_spots(self):
         """pf_mode "spots": the spot lists of every batch (pf_spots.SpotPF); batches as in the sparse modes."""

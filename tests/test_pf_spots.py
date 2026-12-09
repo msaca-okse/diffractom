@@ -179,6 +179,7 @@ def test_spots_kernel_variants_agree(angle_range):
     x = (rng.random(op.coeff_shape) * op.support_mask()[None]).astype(np.float32)
     y = rng.random(op.data_shape).astype(np.float32)
     ref_f = ref_a = None
+    sp.edge = False
     for trim in (False, True):
         sp.trim = trim
         sp._build_kernels()
@@ -193,3 +194,65 @@ def test_spots_kernel_variants_agree(angle_range):
             np.testing.assert_allclose(a, ref_a, rtol=1e-5, atol=1e-6 * np.abs(ref_a).max())
             lhs, rhs = float(np.vdot(f.astype(np.float64), y)), float(np.vdot(x.astype(np.float64), a))
             assert abs(lhs / rhs - 1) < 1e-5, (trim, fv, av)
+    # one erf per bin edge (SPOTS_EDGE): the same model up to rounding, still a transpose pair
+    sp.edge = True
+    sp._build_kernels()
+    for fv, scr, ty in (("vt", 2**28, 40), ("vt", 50000, 40), ("vt2", 2**28, 8), ("vt2", 50000, 8)):
+        if ty != sp.ty:
+            sp.ty = ty                               # vt2 with 3 y tiles per work-group (My 21)
+            sp._build_kernels()
+            assert fv != "vt2" or sp.nyt == 3
+        sp.fwd_variant, sp.adj_variant, sp.scratch_bytes = fv, "t", scr
+        f, a = op.direct(x), op.adjoint(y)
+        np.testing.assert_allclose(f, ref_f, rtol=1e-4, atol=1e-5 * np.abs(ref_f).max())
+        np.testing.assert_allclose(a, ref_a, rtol=1e-4, atol=1e-5 * np.abs(ref_a).max())
+        lhs, rhs = float(np.vdot(f.astype(np.float64), y)), float(np.vdot(x.astype(np.float64), a))
+        assert abs(lhs / rhs - 1) < 1e-6
+
+
+def test_auto_uses_spots_when_sparse_does_not_fit():
+    """pf_mode "auto": spots when not every adjoint CSR fits (before: partly generated) and when the fill fraction
+    sends it to the dense path (before: dense, without omega subsets); the old paths with the switches off and when
+    spots cannot represent the operator (window_parallax)."""
+    import diffractom.operators.single_phase.pf_matrix as pm
+    rng = np.random.default_rng(3)
+    ref = _operator("spots")
+    x = (rng.random(ref.coeff_shape) * ref.support_mask()[None]).astype(np.float32)
+    d_ref = ref.direct(x)
+    partial = {"sparse_max_gb": 1e-6, "sparse_max_fill_partial": 1.0}       # the partial store, not the dense path
+    for kw in (partial, {"sparse_max_fill": 1e-9}):
+        op = _operator("auto", **kw)
+        assert op.pf_mode == "spots", kw
+        np.testing.assert_allclose(op.direct(x), d_ref, rtol=1e-5, atol=1e-6 * np.abs(d_ref).max())
+    assert _operator("auto").pf_mode == "sparse"
+    wp = dict(windows=np.deg2rad([[8.0, 9.0], [9.3, 10.3], [13.5, 14.5]]), sigma=np.deg2rad(0.05), distance=1000.0)
+    assert _operator("auto", window_parallax=wp, **partial).pf_mode == "generated"
+    pm.AUTO_SPOTS = pm.AUTO_SPOTS_DENSE = False
+    try:
+        assert _operator("auto", **partial).pf_mode == "generated"
+        assert _operator("auto", sparse_max_fill=1e-9).pf_mode == "dense"
+    finally:
+        pm.AUTO_SPOTS = pm.AUTO_SPOTS_DENSE = True
+
+
+def test_spots_poly_profile():
+    """The experimental compact eta profile ("poly"): a transpose pair, the same total intensity as the Gaussian."""
+    rng = np.random.default_rng(4)
+    op = _operator("spots", sigma_deg=2.0)
+    sp = op.pf_spots
+    x = (rng.random(op.coeff_shape) * op.support_mask()[None]).astype(np.float32)
+    y = rng.random(op.data_shape).astype(np.float32)
+    g = op.direct(x)
+    sp.profile = "poly"
+    sp._build_kernels()
+    for fv in ("vt", "vt2"):
+        sp.fwd_variant = fv
+        f, a = op.direct(x), op.adjoint(y)
+        assert np.all(np.isfinite(f)) and f.min() >= -1e-6 * f.max()          # rounding of F(e1) - F(e0)
+        assert abs(f.sum() / g.sum() - 1) < 2e-3
+        assert np.linalg.norm(f - g) / np.linalg.norm(g) > 1e-3          # a different profile
+        lhs, rhs = float(np.vdot(f.astype(np.float64), y)), float(np.vdot(x.astype(np.float64), a))
+        assert abs(lhs / rhs - 1) < 1e-6
+    sp.fwd_variant = "simple"
+    with pytest.raises(NotImplementedError):
+        op.direct(x)

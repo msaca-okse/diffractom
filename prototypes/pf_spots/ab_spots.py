@@ -65,14 +65,24 @@ def adj(ib=0):
 
 
 ref = None
-default = {k: getattr(sp, k) for k in {k for v in variants for k in v if k != "name"}}
+default = {k: getattr(sp, k) for k in {k for v in variants for k in v if k not in ("name", "patch")}}
 for v in variants:
     for k, val in default.items():
         setattr(sp, k, val)
     for k, val in v.items():
-        if k != "name":
+        if k not in ("name", "patch"):
             setattr(sp, k, val)
-    sp._build_kernels()
+    src = None
+    if v.get("patch"):     # "nomath": entries without asin / exp / atan2 / erf; "noaccum": no products with the operand
+        import diffractom.operators.pf_spots as pfs
+        src = open(pfs.__file__.replace(".py", ".cl")).read()
+        if "nomath" in v["patch"]:
+            src = src.replace("asin(clamp(z, -1.0f, 1.0f))", "z").replace("exp(-e)", "(1.0f - e)")
+            src = src.replace("atan2(y, x)", "(y)").replace("erfc(", "(1.0f - ").replace("erf(", "(")
+        if "noaccum" in v["patch"]:
+            src = src.replace("acc[t] += v * vload4(t, s4);", "acc[t] += v;").replace(
+                "acc[t] += v * vload4(t, d4);", "acc[t] += v;")
+    sp._build_kernels(src)
     for k, val in v.items():     # _build_kernels resets derived sizes (E, Ef): set them again
         if k in ("E", "Ef"):
             setattr(sp, k, val)

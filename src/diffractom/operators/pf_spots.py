@@ -55,6 +55,16 @@ def _rot(n, w, kd):
 class SpotPF:
     """Spot lists of the orientation batches of an operator and the PF products computed from them."""
 
+    @staticmethod
+    def usable(op):
+        """Whether pf_mode "spots" can represent this operator (else the constructor raises)."""
+        R, S = int(op.N_Omega), int(op.N_Omega_subdivisions)
+        if R > 65535 or op.N_axes > 32767 or getattr(op, "wp_options", None):
+            return False
+        nodes = np.asarray(op.angles_subdivided, np.float64).reshape(R, S)
+        lo, hi = nodes.min(axis=1), nodes.max(axis=1)
+        return R <= 1 or bool(np.all(np.diff(lo) > 0) and np.all(np.diff(hi) > 0))
+
     def __init__(self, op, nr=NR_DEFAULT):
         self.op = weakref.proxy(op)
         q = self.q = op.queue
@@ -90,30 +100,52 @@ class SpotPF:
         self.ax_ring = dev(self._axis_ring(), np.int32)
         self.sigma_gpu = dev(op.sigma_cpu)
         self.S = S
-        self.ty = SPMM_TY          # translations per work-item (y tile)
+        self.ty = 40               # translations per work-item (y tile) in the forward kernels
+        self.ty_a = SPMM_TY        # in the adjoint kernels
         self.trim = True           # adjoint: eta loops over the spot's support only (spot_bins)
-        self.fwd_variant = "v"     # forward: "simple", "tiled", "local" (entry lists) or "v" (entries by candidate)
-        self.adj_variant = "simple"
+        self.edge = True           # "vt" / "t": one erf per bin edge (SPOTS_EDGE)
+        # eta profile: "gauss" (cut where the exact kernel is cut) or "poly" (experimental: compact smootherstep
+        # density on +-poly_w sd, same integral; kernels "vt", "vt2" and "t" only)
+        self.profile, self.poly_w = "gauss", float(np.sqrt(7.0))
+        # forward: "simple", "tiled", "local" (entry lists), "v" (entries by candidate) or "vt" (v with the sinogram
+        # transposed: translations contiguous); adjoint: "simple", "local" (entry lists) or "t" (data transposed)
+        self.fwd_variant, self.adj_variant = "vt", "t"
         self._build_kernels()
         self.batches = []
         self._scr, self._dT_key = {}, None
         self.scratch_bytes = 256 * 2**20    # transposed operands: rows in blocks of at most this size
         self.n_spots = self.n_chunks = 0
 
-    def _build_kernels(self):
+    def _build_kernels(self, source=None):
+        """Compile the products (forward kernels with SPMM_TY = ty, adjoint kernels with ty_a); source: the
+        program text instead of pf_spots.cl (tests)."""
         op, dv = self.op, self.q.device
-        options = [f"-DSPMM_TY={int(self.ty)}", f"-DSMAX={self.S}", *op.pf_cut_options]
-        if self.trim:
-            options.append("-DSPOTS_TRIM")
-        key = (op.ctx.int_ptr, tuple(options))
+        src = Path(__file__).with_name("pf_spots.cl").read_text() if source is None else source
         names = ("spots_forward", "spots_adjoint", "spots_forward_tiled", "spots_adjoint_l", "spots_forward_l",
-                 "spots_forward_v", "spots_forward_vt", "spots_adjoint_t", "spots_transpose")
-        if key not in _PROGRAMS:
-            prg = cl.Program(op.ctx, Path(__file__).with_name("pf_spots.cl").read_text()).build(options=options)
-            _PROGRAMS[key] = tuple(cl.Kernel(prg, n) for n in names)
-        (self.k_fwd, self.k_adj, self.k_fwd_t, self.k_adj_l, self.k_fwd_l, self.k_fwd_v, self.k_fwd_vt, self.k_adj_t,
-         self.k_tr) = _PROGRAMS[key]
-        self.MyP = -(-int(op.My) // int(self.ty)) * int(self.ty)     # transposed rows: translations padded
+                 "spots_forward_v", "spots_forward_vt", "spots_adjoint_t", "spots_transpose", "spots_forward_vt2")
+        kern = {}
+        for ty in sorted({int(self.ty), int(self.ty_a)}):
+            options = [f"-DSPMM_TY={ty}", f"-DSMAX={self.S}", *op.pf_cut_options]
+            if self.trim:
+                options.append("-DSPOTS_TRIM")
+            if self.edge:
+                options.append("-DSPOTS_EDGE")
+            if self.profile == "poly":
+                options += ["-DSPOTS_POLY", f"-DPOLY_W={float(self.poly_w)!r}f"]
+            key = (op.ctx.int_ptr, tuple(options), None if source is None else hash(source))
+            if key not in _PROGRAMS:
+                prg = cl.Program(op.ctx, src).build(options=options)
+                _PROGRAMS[key] = {n: cl.Kernel(prg, n) for n in names}
+            kern[ty] = _PROGRAMS[key]
+        kf, ka = kern[int(self.ty)], kern[int(self.ty_a)]
+        (self.k_fwd, self.k_fwd_t, self.k_fwd_l, self.k_fwd_v, self.k_fwd_vt, self.k_tr, self.k_fwd_vt2) = (
+            kf[n] for n in ("spots_forward", "spots_forward_tiled", "spots_forward_l", "spots_forward_v",
+                            "spots_forward_vt", "spots_transpose", "spots_forward_vt2"))
+        self.k_adj, self.k_adj_l, self.k_adj_t = (ka[n] for n in ("spots_adjoint", "spots_adjoint_l",
+                                                                  "spots_adjoint_t"))
+        My = int(op.My)
+        self.MyP = -(-My // int(self.ty)) * int(self.ty)          # transposed rows: translations padded
+        self.MyP_a = -(-My // int(self.ty_a)) * int(self.ty_a)
         info = cl.kernel_work_group_info.WORK_GROUP_SIZE
         wg = lambda k: k.get_work_group_info(info, dv)
         ls = min(128, wg(self.k_fwd), wg(self.k_adj))
@@ -124,7 +156,10 @@ class SpotPF:
         lm = dv.local_mem_size - 1024
         self.tiled = wg(self.k_fwd_t) >= self.ls_t and self.ls_t * (self.spot_bytes + 8) <= lm
         self.fwd_v_ok = wg(self.k_fwd_v) >= self.ls_t and 4 * self.ls_t * (self.ls_t + 2) <= lm
-        self.t_ok = int(self.ty) % 4 == 0 and self.fwd_v_ok and wg(self.k_fwd_vt) >= self.ls_t
+        # vt2: NYT y tiles per work-group (local size (ls_t, NYT))
+        self.nyt = int(max(1, min(4, -(-My // int(self.ty)), wg(self.k_fwd_vt2) // self.ls_t)))
+        self.t_ok = (int(self.ty) % 4 == 0 and int(self.ty_a) % 4 == 0 and self.fwd_v_ok
+                     and wg(self.k_fwd_vt) >= self.ls_t)
         # entry lists in local memory (E per work-item, 8 bytes each)
         self.ls_l = 64
         self.E = int(min(48, (dv.local_mem_size - 2048) // (8 * self.ls_l)))
@@ -296,9 +331,9 @@ class SpotPF:
             a = self._scr[name] = clarray.empty(self.q, (int(n),), np.float32)
         return a
 
-    def _transpose(self, src, dst, omegas, use_map, rs0, nrows, W, Wn):
+    def _transpose(self, src, dst, omegas, use_map, rs0, nrows, W, Wn, MyP):
         """dst[rl, x, y] = src[row(rs0 + rl), y, x] for nrows rows (x < Wn, translations padded to MyP with 0)."""
-        My, MyP = int(self.op.My), self.MyP
+        My = int(self.op.My)
         self.k_tr(self.q, (-(-Wn // 32) * 32, 8 * -(-MyP // 32), nrows), (32, 8, 1), src.data, dst.data, omegas.data,
                   np.int32(use_map), np.int32(rs0), np.int32(My), np.int32(MyP), np.int32(W), np.int32(Wn))
 
@@ -327,6 +362,8 @@ class SpotPF:
         op = self.op
         b = self.batches[ib]
         CP = self.C * self.P
+        if self.profile != "gauss" and not (self.edge and self.t_ok and self.fwd_variant in ("vt", "vt2")):
+            raise NotImplementedError("the spots profile 'poly' needs the edge kernels (fwd_variant 'vt' / 'vt2')")
         Rs = int(op.N_Omega) if omegas is None else int(n_rows)
         om = omegas if omegas is not None else self.ax_ring       # dummy
         fv = self.fwd_variant
@@ -347,13 +384,31 @@ class SpotPF:
                          cl.LocalMemory(lt * self.spot_bytes), cl.LocalMemory(4 * lt), cl.LocalMemory(4 * lt),
                          cl.LocalMemory(4 * self.Ef * lt), cl.LocalMemory(4 * self.Ef * lt))
             return
-        if fv == "vt" and self.t_ok:
+        if fv == "vt2" and self.t_ok and self.edge:
+            lt, My, MyP, Kb, nyt = self.ls_t, int(op.My), self.MyP, int(b["Kb"]), self.nyt
+            nyg = -(-(-(-My // self.ty)) // nyt)
+            rb = max(1, min(Rs, self.scratch_bytes // (4 * Kb * MyP)))
+            sT = self._scratch("sT", rb * Kb * MyP)
+            for rs0 in range(0, Rs, rb):
+                nrows = min(rb, Rs - rs0)
+                self._transpose(sino, sT, om, 0, rs0, nrows, Kstride, Kb, MyP)
+                self.k_fwd_vt2(self.q, (-(-self.C // lt) * lt, nyt * nyg, nrows * self.P), (lt, nyt, 1),
+                               sT.data, data.data, b["bptr"].data, b["fk"].data, b["fa"].data, b["fc0"].data,
+                               b["fnr"].data, om.data, np.int32(omegas is not None),
+                               np.int32(omegas is not None and int(data.shape[0]) < int(op.N_Omega)), np.int32(My),
+                               np.int32(self.C), np.int32(self.P), np.int32(Kb), np.int32(MyP), np.int32(rs0),
+                               np.int32(b["k0"]), np.int32(self.nr), np.int32(b["LC"]), np.float32(self.e_lo),
+                               np.float32(self.de), np.int32(self.full), *self._spot_args(),
+                               cl.LocalMemory(4 * lt * (lt + 1)), cl.LocalMemory(4 * lt),
+                               cl.LocalMemory(lt * self.spot_bytes), cl.LocalMemory(8 * lt))
+            return
+        if fv in ("vt", "vt2") and self.t_ok:
             lt, My, MyP, Kb = self.ls_t, int(op.My), self.MyP, int(b["Kb"])
             rb = max(1, min(Rs, self.scratch_bytes // (4 * Kb * MyP)))
             sT = self._scratch("sT", rb * Kb * MyP)
             for rs0 in range(0, Rs, rb):
                 nrows = min(rb, Rs - rs0)
-                self._transpose(sino, sT, om, 0, rs0, nrows, Kstride, Kb)
+                self._transpose(sino, sT, om, 0, rs0, nrows, Kstride, Kb, MyP)
                 self.k_fwd_vt(self.q, (-(-self.C // lt) * lt, -(-My // self.ty), nrows * self.P), (lt, 1, 1),
                               sT.data, data.data, b["bptr"].data, b["fk"].data, b["fa"].data, b["fc0"].data,
                               b["fnr"].data, om.data, np.int32(omegas is not None),
@@ -394,8 +449,10 @@ class SpotPF:
         b = self.batches[ib]
         Rs = int(op.N_Omega) if omegas is None else int(n_rows)
         om = omegas if omegas is not None else self.ax_ring
+        if self.profile != "gauss" and not (self.edge and self.t_ok and self.adj_variant == "t"):
+            raise NotImplementedError("the spots profile 'poly' needs the edge kernels (adj_variant 't')")
         if self.adj_variant == "t" and self.t_ok:
-            My, MyP, Kb, CP = int(op.My), self.MyP, int(b["Kb"]), self.C * self.P
+            My, MyP, Kb, CP = int(op.My), self.MyP_a, int(b["Kb"]), self.C * self.P
             compact = omegas is not None and int(data.shape[0]) < int(op.N_Omega)
             use_map = int(omegas is not None and not compact)
             rb = max(1, min(Rs, self.scratch_bytes // (4 * CP * MyP)))
@@ -405,9 +462,9 @@ class SpotPF:
             for rs0 in range(0, Rs, rb):
                 nrows = min(rb, Rs - rs0)
                 if rb < Rs or ib == 0 or key != self._dT_key:
-                    self._transpose(data, dT, om, use_map, rs0, nrows, CP, CP)
+                    self._transpose(data, dT, om, use_map, rs0, nrows, CP, CP, MyP)
                 self._dT_key = key if rb >= Rs else None
-                self.k_adj_t(self.q, (-(-Kb // self.ls) * self.ls, -(-My // self.ty), nrows), (self.ls, 1, 1),
+                self.k_adj_t(self.q, (-(-Kb // self.ls) * self.ls, -(-My // self.ty_a), nrows), (self.ls, 1, 1),
                              dT.data, sino.data, np.float32(alpha), b["aptr"].data, b["aa"].data, b["ar"].data,
                              b["ac0"].data, b["anr"].data, om.data, np.int32(omegas is not None), np.int32(My),
                              np.int32(self.C), np.int32(self.P), np.int32(Kstride), np.int32(Kb), np.int32(MyP),
@@ -417,9 +474,9 @@ class SpotPF:
         if self.adj_variant == "local" and self.adj_l_ok:
             My, ls = int(op.My), self.ls_l
             groups = -(-b["Kb"] // ls) * Rs
-            nyg = max(1, min(-(-My // self.ty), -(-8 * self.n_cu // groups)))   # split y when there are few groups
+            nyg = max(1, min(-(-My // self.ty_a), -(-8 * self.n_cu // groups)))   # split y when there are few groups
             ypg = -(-My // nyg)
-            ypg = -(-ypg // self.ty) * self.ty
+            ypg = -(-ypg // self.ty_a) * self.ty_a
             nyg = -(-My // ypg)
             self.k_adj_l(self.q, (-(-b["Kb"] // ls) * ls, nyg, Rs), (ls, 1, 1),
                          data.data, sino.data, np.float32(alpha), b["aptr"].data, b["aa"].data, b["ar"].data,
@@ -430,7 +487,7 @@ class SpotPF:
                          np.int32(self.full), *self._spot_args(), np.int32(self.E), np.int32(ypg),
                          cl.LocalMemory(4 * self.E * ls), cl.LocalMemory(4 * self.E * ls))
             return
-        self.k_adj(self.q, (-(-b["Kb"] // self.ls) * self.ls, -(-int(op.My) // self.ty), Rs), (self.ls, 1, 1),
+        self.k_adj(self.q, (-(-b["Kb"] // self.ls) * self.ls, -(-int(op.My) // self.ty_a), Rs), (self.ls, 1, 1),
                    data.data, sino.data, np.float32(alpha), b["aptr"].data, b["aa"].data, b["ar"].data,
                    b["ac0"].data, b["anr"].data, om.data, np.int32(omegas is not None), np.int32(omegas is not None and int(data.shape[0]) < int(op.N_Omega)), np.int32(op.My),
                    np.int32(self.C), np.int32(self.P), np.int32(Kstride), np.int32(b["Kb"]), np.int32(b["k0"]),

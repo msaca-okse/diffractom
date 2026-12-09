@@ -56,8 +56,13 @@ inline void spot_nodes(spot_t *sp, float nx, float ny, float nz, float th, float
             sp->amp[s] = ow[s] * exp(-e);
             sp->phi[s] = atan2(y, x);
             sp->sd[s] = sig * rsqrt(A);
+#ifdef SPOTS_POLY
+            sp->hw[s] = POLY_W * sp->sd[s];                // compact profile: support +-POLY_W sd
+            sp->q[s] = 1.0f / sp->hw[s];
+#else
             sp->hw[s] = sp->sd[s] * sqrt(2.0f * (PF_CUT - e));
             sp->q[s] = 0.70710678118654752f / sp->sd[s];
+#endif
             sp->active = 1;
         }
     }
@@ -139,6 +144,37 @@ inline int2 spot_bins(const spot_t *sp, int c0, int LC, int C, float e_lo, float
     if (LC >= 0) { ca = max(ca, c0 - LC); cb = min(cb, c0 + LC); }
     if (!full) { ca = max(ca, 0); cb = min(cb, C - 1); }
     return (int2)(ca, cb);
+}
+
+
+// SPOTS_EDGE: the entries of a run of eta bins from the profile's integral at the bin edges, each edge evaluated
+// once (one erf per bin and node instead of two). Edge e (canonical: e mod C for a full circle, so both products
+// evaluate every edge with the same arithmetic) at eta = e_lo + e de; F[s] = erf(clamp(eta - phi_s, -hw_s, hw_s) q_s).
+inline void spot_edge(const spot_t *sp, int e, int C, float e_lo, float de, int full, float *F)
+{
+    if (full) e = ((e % C) + C) % C;
+    const float eta = e_lo + (float)e * de;
+    for (int s = 0; s < SMAX; ++s) {
+        float d = eta - sp->phi[s];
+        if (full) d -= TWO_PI * rint(d / TWO_PI);
+        d = clamp(d, -sp->hw[s], sp->hw[s]);
+#ifdef SPOTS_POLY
+        // the integral of the smootherstep density 30 u^2 (1 - u)^2, u = (1 + d / hw) / 2, scaled to [-1, 1] like erf
+        // (variance hw^2 / 7: POLY_W = sqrt(7) matches the Gaussian's sd)
+        const float u = 0.5f + 0.5f * d * sp->q[s];
+        F[s] = 2.0f * (u * u * u * (10.0f + u * (-15.0f + 6.0f * u))) - 1.0f;
+#else
+        F[s] = erf(d * sp->q[s]);
+#endif
+    }
+}
+
+inline float spot_bin(const spot_t *sp, const float *F0, const float *F1, float de)
+{
+    float v = 0.0f;
+    for (int s = 0; s < SMAX; ++s)
+        if (sp->amp[s] != 0.0f) v += sp->amp[s] * sp->sd[s] * (F1[s] - F0[s]);
+    return sp->scale * v * (SQRT_HALF_PI / de);
 }
 
 // first index i in [b, e) with key[i] >= v (keys ascending)
@@ -678,8 +714,18 @@ __kernel void spots_forward_vt(
                         const int2 cr = spot_bins(&sp, fc0[i], LC, C, e_lo, de, full);
                         for (int m = full ? -1 : 0; m <= (full ? 1 : 0); ++m) {
                             const int a0 = max(cr.x + m * C, ca), a1 = min(cr.y + m * C, cb);
+#ifdef SPOTS_EDGE
+                            float F0[SMAX], F1[SMAX];
+                            if (a0 <= a1) spot_edge(&sp, a0, C, e_lo, de, full, F0);
+                            for (int cc = a0; cc <= a1; ++cc) {
+                                spot_edge(&sp, cc + 1, C, e_lo, de, full, F1);
+                                V[(cc - ca) * lw + lid] = spot_bin(&sp, F0, F1, de);
+                                for (int s = 0; s < SMAX; ++s) F0[s] = F1[s];
+                            }
+#else
                             for (int cc = a0; cc <= a1; ++cc)
                                 V[(cc - ca) * lw + lid] = spot_entry(&sp, e_lo + ((float)cc + 0.5f) * de, de, full);
+#endif
                         }
                     }
                 }
@@ -745,9 +791,19 @@ __kernel void spots_adjoint_t(
         if (!sp.active) continue;
         const int p = ax_ring[a];
         const int2 cr = spot_bins(&sp, ac0[i], LC, C, e_lo, de, full);
+#ifdef SPOTS_EDGE
+        float F0[SMAX], F1[SMAX];
+        if (cr.x <= cr.y) spot_edge(&sp, cr.x, C, e_lo, de, full, F0);
+#endif
         for (int cc = cr.x; cc <= cr.y; ++cc) {
             const int c = full ? ((cc % C) + C) % C : cc;
+#ifdef SPOTS_EDGE
+            spot_edge(&sp, cc + 1, C, e_lo, de, full, F1);
+            const float v = spot_bin(&sp, F0, F1, de);
+            for (int s = 0; s < SMAX; ++s) F0[s] = F1[s];
+#else
             const float v = spot_entry(&sp, e_lo + ((float)c + 0.5f) * de, de, full);
+#endif
             if (v == 0.0f) continue;
             __global const float *d4 = drow + (size_t)(c * P + p) * MyP;
             #pragma unroll
@@ -761,5 +817,114 @@ __kernel void spots_adjoint_t(
         if (4 * t + 1 < ny) o[(size_t)(4 * t + 1) * Kstride] = alpha * acc[t].s1;
         if (4 * t + 2 < ny) o[(size_t)(4 * t + 2) * Kstride] = alpha * acc[t].s2;
         if (4 * t + 3 < ny) o[(size_t)(4 * t + 3) * Kstride] = alpha * acc[t].s3;
+    }
+}
+
+// spots_forward_vt with NYT y tiles in one work-group (local size (ls, NYT)): a candidate is set up once per group
+// (work-items (u, 0), parameters in local memory) and its entries for the tile's eta bins are split among the
+// work-items (u, 0..NYT-1) in contiguous pieces (edges shared within a piece: the same values as spots_forward_vt);
+// work-item (c, yt) accumulates y tile yt. Range (round_up(C, ls), NYT n_ygroups, rows * P).
+__kernel void spots_forward_vt2(
+    __global const float *sT, __global float *data,
+    __global const int *bptr, __global const int *fk, __global const ushort *fa, __global const short *fc0,
+    __global const uchar *fnr,
+    __global const int *omegas, const int use_om, const int data_compact,
+    const int My, const int C, const int P, const int Kb, const int MyP, const int rs0, const int k0, const int NR,
+    const int LC, const float e_lo, const float de, const int full,
+    SPOT_ARGS, __local float *V, __local int *lk, __local spot_t *lsp, __local int *lcr)
+{
+    const int lid = get_local_id(0), ls = get_local_size(0), lw = ls + 1;
+    const int yt = get_local_id(1), nyt = get_local_size(1);
+    const int ca = get_group_id(0) * ls, cb = min(ca + ls, C) - 1;
+    const int c = ca + lid;
+    const int y0 = (get_group_id(1) * nyt + yt) * SPMM_TY;
+    const int rl = get_group_id(2) / P, p = get_group_id(2) % P;
+    const int rs = rs0 + rl;
+    const int r = use_om ? omegas[rs] : rs;
+    const int ny = min(SPMM_TY, My - y0);
+    const size_t dline0 = (size_t)(data_compact ? rs : r) * My + y0;
+    __global const float *srow = sT + (size_t)rl * Kb * MyP + y0;
+    float4 acc[SPMM_TY / 4];
+    #pragma unroll
+    for (int t = 0; t < SPMM_TY / 4; ++t) acc[t] = (float4)(0.0f);
+    int any = 0;
+    int w0[2], w1[2], nw;
+    if (LC < 0 || (full && (cb - ca) + 2 * LC + 1 >= C)) { w0[0] = -32768; w1[0] = 32767; nw = 1; }
+    else if (!full) { w0[0] = ca - LC; w1[0] = cb + LC; nw = 1; }
+    else if (ca - LC < 0) { w0[0] = 0; w1[0] = cb + LC; w0[1] = ca - LC + C; w1[1] = C - 1; nw = 2; }
+    else if (cb + LC >= C) { w0[0] = ca - LC; w1[0] = C - 1; w0[1] = 0; w1[1] = cb + LC - C; nw = 2; }
+    else { w0[0] = ca - LC; w1[0] = cb + LC; nw = 1; }
+    for (int d = 0; d < NR; ++d) {
+        const int rlo = r - d;
+        if (rlo < 0) break;
+        const int b0 = bptr[rlo * P + p], b1 = bptr[rlo * P + p + 1];
+        for (int w = 0; w < nw; ++w) {
+            const int i0 = lower_bound_s(fc0, b0, b1, w0[w]);
+            const int i1 = lower_bound_s(fc0, i0, b1, w1[w] + 1);
+            for (int it = i0; it < i1; it += ls) {
+                barrier(CLK_LOCAL_MEM_FENCE);
+                if (yt == 0) {
+                    const int i = it + lid;
+                    int kk = -1;
+                    if (i < i1 && d < (int)fnr[i]) {
+                        spot_t sp;
+                        const int as = fa[i];
+                        spot_setup(&sp, k0 + fk[i], as & 0x7fff, as >> 15, r, P, SPOT_PASS);
+                        if (sp.active) {
+                            kk = fk[i];
+                            const int2 cr = spot_bins(&sp, fc0[i], LC, C, e_lo, de, full);
+                            lcr[2 * lid] = cr.x;
+                            lcr[2 * lid + 1] = cr.y;
+                        }
+                        lsp[lid] = sp;
+                    }
+                    lk[lid] = kk;
+                }
+                barrier(CLK_LOCAL_MEM_FENCE);
+                // entries of candidate lid: bins of the tile in nyt contiguous pieces, piece yt here
+                for (int cc = yt; cc < ls; cc += nyt) V[cc * lw + lid] = 0.0f;
+                barrier(CLK_LOCAL_MEM_FENCE);
+                if (lk[lid] >= 0) {
+                    spot_t sp = lsp[lid];
+                    const int cx = lcr[2 * lid], cy = lcr[2 * lid + 1];
+                    for (int m = full ? -1 : 0; m <= (full ? 1 : 0); ++m) {
+                        const int a0 = max(cx + m * C, ca), a1 = min(cy + m * C, cb);
+                        if (a0 > a1) continue;
+                        const int len = (a1 - a0 + nyt) / nyt;            // ceil((a1 - a0 + 1) / nyt)
+                        const int q0 = a0 + yt * len, q1 = min(a1, q0 + len - 1);
+                        float F0[SMAX], F1[SMAX];
+                        if (q0 <= q1) spot_edge(&sp, q0, C, e_lo, de, full, F0);
+                        for (int cc = q0; cc <= q1; ++cc) {
+                            spot_edge(&sp, cc + 1, C, e_lo, de, full, F1);
+                            V[(cc - ca) * lw + lid] = spot_bin(&sp, F0, F1, de);
+                            for (int s = 0; s < SMAX; ++s) F0[s] = F1[s];
+                        }
+                    }
+                }
+                barrier(CLK_LOCAL_MEM_FENCE);
+                const int nu = min(ls, i1 - it);
+                if (c <= cb && ny > 0) {
+                    __local const float *Vc = V + lid * lw;
+                    for (int u = 0; u < nu; ++u) {
+                        const float v = Vc[u];
+                        if (v == 0.0f) continue;
+                        __global const float *s4 = srow + (size_t)lk[u] * MyP;
+                        any = 1;
+                        #pragma unroll
+                        for (int t = 0; t < SPMM_TY / 4; ++t) acc[t] += v * vload4(t, s4);
+                    }
+                }
+            }
+        }
+    }
+    if (c <= cb && any && ny > 0) {
+        __global float *o = data + dline0 * (size_t)(C * P) + (size_t)c * P + p;
+        #pragma unroll
+        for (int t = 0; t < SPMM_TY / 4; ++t) {
+            if (4 * t < ny) o[(size_t)(4 * t) * C * P] += acc[t].s0;
+            if (4 * t + 1 < ny) o[(size_t)(4 * t + 1) * C * P] += acc[t].s1;
+            if (4 * t + 2 < ny) o[(size_t)(4 * t + 2) * C * P] += acc[t].s2;
+            if (4 * t + 3 < ny) o[(size_t)(4 * t + 3) * C * P] += acc[t].s3;
+        }
     }
 }

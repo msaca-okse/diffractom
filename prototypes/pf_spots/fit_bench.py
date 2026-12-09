@@ -20,6 +20,7 @@ sigmas = [float(v) for v in sys.argv[3].split(",")]
 modes = sys.argv[4].split(",")
 seeds = [int(v) for v in sys.argv[5].split(",")] if len(sys.argv) > 5 else [0]
 tag = sys.argv[6] if len(sys.argv) > 6 else ""
+EPOCHS = int(os.environ.get("SN_EPOCHS", 30))
 P = load(name)
 loss, fitted = P["loss"], P["fitted"]
 
@@ -40,8 +41,16 @@ for sd in sigmas:
         res = json.load(open(out)) if os.path.exists(out) else {}
         t0 = time.perf_counter()
         try:
+            kw = {"max_gb": float(os.environ["SN_MAXGB"])} if os.environ.get("SN_MAXGB") else {}
+            if os.environ.get("SN_SPMAXGB"):
+                kw["sparse_max_gb"] = float(os.environ["SN_SPMAXGB"])
+            pm = "spots" if mode.startswith("spots_poly") else mode     # spots_polyW: compact eta profile, +-W sd
             op = SinglePhaseForwardOperator(cfg=P["cfg"], material=P["mat"], grid=grid, normalized=True,
-                                            pf_mode=mode)
+                                            pf_mode=pm, **kw)
+            if mode.startswith("spots_poly"):
+                op.pf_spots.profile = "poly"
+                op.pf_spots.poly_w = float(mode[10:]) if len(mode) > 10 else float(np.sqrt(7.0))
+                op.pf_spots._build_kernels()
             op.queue.finish()
         except Exception as e:   # e.g. out of memory
             res[f"{sd:g}/{mode}{tag}"] = dict(error=repr(e)[:300])
@@ -49,6 +58,8 @@ for sd in sigmas:
             print(sd, mode, "failed", repr(e)[:300], flush=True)
             continue
         r = dict(pf_mode=op.pf_mode, setup_s=time.perf_counter() - t0, pf_MB=pf_bytes(op) / 2**20, K=op.K,
+                 max_gb=kw.get("max_gb"), sparse_max_gb=kw.get("sparse_max_gb"),
+                 storage=getattr(op, "pf_storage", None),
                  device=op.queue.device.name, sigma_rad=float(np.median(op.sigma_cpu)))
         if op.pf_mode == "spots":
             r.update(spots=int(op.pf_spots.n_spots), chunks=int(op.pf_spots.n_chunks),
@@ -64,7 +75,11 @@ for sd in sigmas:
         del x, d
         for seed in seeds:
             t0 = time.perf_counter()
-            xs = SPDHG(op, loss, seed=seed).run(30)
+            try:
+                xs = SPDHG(op, loss, seed=seed).run(EPOCHS)
+            except Exception as e:     # e.g. dense: no omega subsets
+                r["spdhg_error"] = repr(e)[:200]
+                break
             q.finish()
             mu = op.direct(xs)
             r[f"spdhg_s_{seed}"] = time.perf_counter() - t0
