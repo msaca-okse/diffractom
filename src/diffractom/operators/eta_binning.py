@@ -90,7 +90,7 @@ class EtaBinnedOperator:
     f : the number of data bins per coarse bin.
     n_chunks : the number of interleaved chunks for calls on all rows before set_omega_subsets is called.
 
-    data_shape is (N_Omega, My, N_eta, N_ch) of the fine bins. Attributes not defined here (coefficient shapes,
+    data_shape is (N_Omega, My, N_eta, N_ch) of the fine bins (or flat (N_Omega, My, N_eta x N_ch), as the inner one). Attributes not defined here (coefficient shapes,
     masks, K, ...) are the inner operator's.
     """
 
@@ -101,13 +101,20 @@ class EtaBinnedOperator:
             raise ValueError(f"f must be >= 1, not {f}")
         self.queue, self.ctx = operator.queue, operator.ctx
         ds = tuple(int(n) for n in operator.data_shape)
-        if len(ds) != 4:
-            raise ValueError(f"EtaBinnedOperator needs an operator with 4D data (N_Omega, My, N_eta, N_ch), not {ds}")
         self.inner_data_shape = ds
         self.N_Omega, self.My = ds[:2]
-        self.N_ch = ds[3]
-        self.N_eta = ds[2] * self.f
-        self.data_shape = (self.N_Omega, self.My, self.N_eta, self.N_ch)
+        if len(ds) == 4:
+            ne, self.N_ch = ds[2], ds[3]
+        elif len(ds) == 3:      # flat segments (integration windows): eta-major, N_seg = N_eta x channels
+            ne = int(operator.N_eta)
+            if ne < 1 or ds[2] % ne:
+                raise ValueError(f"flat data {ds} with N_eta = {ne}: the segments are not N_eta x channels")
+            self.N_ch = ds[2] // ne
+        else:
+            raise ValueError(f"EtaBinnedOperator needs data (N_Omega, My, N_eta, N_ch) or (N_Omega, My, N_seg), not {ds}")
+        self.N_eta = ne * self.f
+        self.data_shape = (self.N_Omega, self.My, self.N_eta, self.N_ch) if len(ds) == 4 else \
+            (self.N_Omega, self.My, self.N_eta * self.N_ch)
         self.N_seg = self.N_eta * self.N_ch
         key = self.ctx.int_ptr
         if key not in _PROGRAMS:

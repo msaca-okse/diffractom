@@ -181,3 +181,29 @@ def test_osem_local():
     loss = Poisson(b)
     f = [loss(op.direct(OSEM(op, loss, subsets=5).run(n))) for n in (1, 5)]
     assert np.isfinite(f).all() and f[1] < f[0]
+
+
+def test_flat_window_data():
+    """Local operators with integration windows (rings=...) have flat data (N_Omega, My, N_eta x windows), eta-major:
+    the coarse model equals the fine model's mean over each coarse bin, window by window."""
+    from diffractom import EtaBinnedOperator, eta_binned_cfg
+    from diffractom.experimental import LocalSinglePhaseForwardOperator, LocalSupport
+    ctx, queue = _context()
+    rings = [([0], [0.0]), ([1, 2], [0.0, 0.0])]
+    mask = np.zeros((30, 20, 20), bool)
+    mask[:, 6:14, 6:14] = True
+
+    def mk(c):
+        return LocalSinglePhaseForwardOperator(c, _mat(), _grid(), 1e-4, support=LocalSupport.from_mask(mask),
+                                               normalized=True, pf_mode="sparse", sparse_batch_max=8, rings=rings,
+                                               ctx=ctx, queue=queue)
+    fine = mk(_cfg())
+    f = 4
+    op = EtaBinnedOperator(mk(eta_binned_cfg(_cfg(), f)), f)
+    assert op.data_shape == fine.data_shape
+    x = _x(fine)
+    d = fine.direct(x).reshape(30, 21, N_ETA // f, f, 2).mean(axis=3)
+    got = op.direct(x).reshape(30, 21, N_ETA // f, f, 2)
+    assert np.array_equal(got, np.repeat(got[:, :, :, :1], f, axis=3))
+    got = got[:, :, :, 0]
+    assert np.abs(got - d).max() / np.abs(d).max() < 0.02
