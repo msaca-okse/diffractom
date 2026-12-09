@@ -207,3 +207,15 @@ def test_flat_window_data():
     assert np.array_equal(got, np.repeat(got[:, :, :, :1], f, axis=3))
     got = got[:, :, :, 0]
     assert np.abs(got - d).max() / np.abs(d).max() < 0.02
+
+
+def test_resolved_record():
+    """diffractom.provenance takes an EtaBinnedOperator: the inner operator's record plus the eta binning."""
+    import json
+    import diffractom
+    from diffractom import EtaBinnedOperator, eta_binned_cfg
+    ctx, queue = _context()
+    op = EtaBinnedOperator(_dense(ctx, queue, eta_binned_cfg(_cfg(), 2)), 2)
+    rec = op.resolved()
+    assert rec["eta_binning"]["used"] == 2 and "pf_mode" in rec and "replay" in rec
+    json.dumps(diffractom.provenance(op))

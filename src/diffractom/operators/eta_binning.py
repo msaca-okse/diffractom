@@ -296,6 +296,14 @@ class EtaBinnedOperator:
     def device_bytes(self):
         return int(self.op.device_bytes()) if hasattr(self.op, "device_bytes") else 0
 
+    def resolved(self):
+        """The resolved options of the wrapped operator (diffractom.provenance) and this wrapper's eta binning: the
+        wrapped operator was built on eta_binned_cfg(cfg, f); rebuild it with its "replay" and wrap it again."""
+        from ..utils.provenance import entry
+        rec = dict(self.op.resolved())
+        rec["eta_binning"] = entry(self.f, self.f, "given: EtaBinnedOperator(op, f) on eta_binned_cfg(cfg, f)", True)
+        return rec
+
     def __getattr__(self, name):
         if name == "op" or name in _HIDDEN:
             raise AttributeError(name)
