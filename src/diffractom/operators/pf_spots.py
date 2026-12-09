@@ -88,6 +88,12 @@ class SpotPF:
                                                (op.rotation_axis, op.eta_0_direction, op.eta_90_direction,
                                                 op.beam_direction))
         nodes = np.asarray(op.angles_subdivided, np.float64).reshape(R, S)
+        # decreasing eta angles (e.g. a left-handed pair of eta directions upgraded to 0.4 keys): eta' = -eta about
+        # d90' = -d90 (phi' = -phi), the bins in the same order; the kernels need increasing eta
+        e0, e1 = (float(v) for v in op.eta_angle_range)
+        self.eta_flipped = e1 < e0
+        if self.eta_flipped:
+            self.d90, e0, e1 = -self.d90, -e0, -e1
         # decreasing angles: the same rotations as the increasing angles -w about -kd (Rotation.from_rotvec(w kd));
         # the spot intervals and bin runs below need increasing angles
         self.flipped = self._decreasing(nodes)
@@ -101,7 +107,6 @@ class SpotPF:
         theta = (op.axis_two_theta_cpu if op.reflection_two_theta
                  else np.asarray(op.two_theta_peaks)[self._axis_ring()]).astype(np.float64) / 2.0
         self.theta = theta
-        e0, e1 = (float(v) for v in op.eta_angle_range)
         self.C, self.P = int(op.N_eta), int(op.N_peaks)
         self.e_lo, self.de = e0, (e1 - e0) / self.C
         self.full = abs((e1 - e0) - 2 * np.pi) < 1e-6
@@ -123,6 +128,8 @@ class SpotPF:
         # orientation and row: entries once, coalesced reads). Al1050 OB12 on an L40S: vt2 / g 0.25 / 0.16 s per
         # product, vt / t 0.38 / 0.28 s (prototypes/pf_spots/ab_spots.py).
         self.fwd_variant, self.adj_variant = "vt2", "g"
+        self.nyt_max = 4           # vt2: y tiles per work-group (at most; entries computed once per group)
+        self.nya = SPOTS_NYA       # g: y lines per lane (a work-group covers ls_g * nya lines)
         self._build_kernels()
         self.batches = []
         self._scr, self._dT_key = {}, None
@@ -143,6 +150,8 @@ class SpotPF:
             options = [f"-DSPMM_TY={ty}", f"-DSMAX={self.S}", *op.pf_cut_options]
             if self.local:
                 options.append("-DSPOTS_LOCAL")
+            if self.nya != SPOTS_NYA:
+                options.append(f"-DSPOTS_NYA={int(self.nya)}")
             if self.trim:
                 options.append("-DSPOTS_TRIM")
             if self.edge:
@@ -175,7 +184,7 @@ class SpotPF:
         self.tiled = wg(self.k_fwd_t) >= self.ls_t and self.ls_t * (self.spot_bytes + 8) <= lm
         self.fwd_v_ok = wg(self.k_fwd_v) >= self.ls_t and 4 * self.ls_t * (self.ls_t + 2) <= lm
         # vt2: NYT y tiles per work-group (local size (ls_t, NYT))
-        self.nyt = int(max(1, min(4, -(-My // int(self.ty)), wg(self.k_fwd_vt2) // self.ls_t)))
+        self.nyt = int(max(1, min(self.nyt_max, -(-My // int(self.ty)), wg(self.k_fwd_vt2) // self.ls_t)))
         self.t_ok = (int(self.ty) % 4 == 0 and int(self.ty_a) % 4 == 0 and self.fwd_v_ok
                      and wg(self.k_fwd_vt) >= self.ls_t)
         # entry lists in local memory (E per work-item, 8 bytes each)
@@ -490,7 +499,7 @@ class SpotPF:
                 self._dT_key = key if rb >= Rs else None
                 if self.adj_variant == "g":
                     lg = self.ls_g
-                    self.k_adj_g(self.q, (Kb * lg, -(-My // (lg * SPOTS_NYA)), nrows), (lg, 1, 1),
+                    self.k_adj_g(self.q, (Kb * lg, -(-My // (lg * self.nya)), nrows), (lg, 1, 1),
                                  dT.data, sino.data, np.float32(alpha), b["aptr"].data, b["aa"].data, b["ar"].data,
                                  b["ac0"].data, b["anr"].data, om.data, np.int32(omegas is not None), np.int32(My),
                                  np.int32(self.C), np.int32(self.P), np.int32(Kstride), np.int32(Kb), np.int32(MyP),

@@ -11,7 +11,7 @@ def _context():
     return cl_context()
 
 
-def _local(pf_mode, angle_deg=(0, 360), split_patches=True, max_gb=1e-4, **kw):
+def _local(pf_mode, angle_deg=(0, 360), split_patches=True, max_gb=1e-4, eta_sign=1, **kw):
     """Every orientation in one or two discs of a 20 x 20 grid (two discs: split into two patches)."""
     from diffractom import Material, OrientationSet
     from diffractom.experimental import LocalSinglePhaseForwardOperator, LocalSupport
@@ -21,7 +21,7 @@ def _local(pf_mode, angle_deg=(0, 360), split_patches=True, max_gb=1e-4, **kw):
     a0, a1 = angle_deg
     cfg = {"Nx": 20, "Ny": 20, "translations": np.arange(21), "rotation_axis_position": (21 - 1) / 2 - 0.5,
            "rotation_angles": np.deg2rad(a0 + (np.arange(30) + 0.5) * (a1 - a0) / 30), "rotation_motion": "continuous",
-           "eta_angles": np.deg2rad((np.arange(36) + 0.5) * 10), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0]}
+           "eta_angles": eta_sign * np.deg2rad((np.arange(36) + 0.5) * 10), "energy": 12.398 / 0.35, "eta_0_direction": [0, -1, 0]}
     np.random.seed(5)
     grid = OrientationSet.random_fundamental_zone(30, "cubic", np.deg2rad(4.0))
     rng = np.random.default_rng(3)
@@ -42,12 +42,12 @@ def _x(op, seed=0):
     return (rng.random(op.coeff_shape) * op.coefficient_mask()).astype(np.float32)
 
 
-@pytest.mark.parametrize("angle_deg", [(0, 360), (360, 0), (10, 190)])
-def test_local_spots_close_to_sparse(angle_deg):
+@pytest.mark.parametrize("angle_deg, eta_sign", [((0, 360), 1), ((360, 0), 1), ((10, 190), 1), ((180.5, 0.5), -1)])
+def test_local_spots_close_to_sparse(angle_deg, eta_sign):
     """Same model up to the spots' eta profile (fine quadrature for the sparse one); several batches, split patches;
-    decreasing angles too."""
-    a = _local("sparse", angle_deg, quadrature_tol=1e-3)
-    b = _local("spots", angle_deg, quadrature_tol=1e-3)
+    decreasing rotation and eta angles too (NWA 7034 slice 36: both)."""
+    a = _local("sparse", angle_deg, eta_sign=eta_sign, quadrature_tol=1e-3)
+    b = _local("spots", angle_deg, eta_sign=eta_sign, quadrature_tol=1e-3)
     assert b.pf_mode == "spots" and len(b.batches) > 1 and b.n_patches > b.K
     x = _x(a)
     da, db = a.direct(x), b.direct(x)
