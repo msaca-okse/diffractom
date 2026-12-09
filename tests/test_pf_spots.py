@@ -289,7 +289,7 @@ def test_auto_uses_spots_when_sparse_does_not_fit():
     d_wp = _operator("spots", window_parallax=wp).direct(x)
     np.testing.assert_allclose(op.direct(x), d_wp, rtol=1e-5, atol=1e-6 * np.abs(d_wp).max())
     with pytest.raises(NotImplementedError, match="pf_mode='generated'"):
-        op.adjoint_multi_cl([op.direct_cl(x)], lambda *a: None)
+        op.adjoint_multi_cl([None], lambda *a: None)          # raises before it reads the data
     from diffractom.differentiable.absorption import AbsorptionOperator
     with pytest.raises(NotImplementedError, match="pf_mode='generated'"):
         AbsorptionOperator(op)
