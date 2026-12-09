@@ -26,7 +26,7 @@ from scipy.spatial.transform import Rotation
 from .crystallography import point_groups
 from .operators._cfg import resolve_cfg, single_pixel_cfg, upgrade_cfg, uses_old_keys, with_material_wavelength
 from .operators.eta_binning import EtaBinnedOperator, eta_binned_cfg
-from .operators.power import estimate_L_power
+from .operators.power import lipschitz_bound
 from .operators.single_phase_forward_operator import SinglePhaseForwardOperator
 from .optimization.fista_huber import FISTAHuber
 from .optimization.streaming import estimate_L_power_streamed
@@ -343,7 +343,7 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing=np.deg2rad(4.0), 
                     niter=200, niter_first=50, keep_rel=1e-3, n_sub=4, grid_method="cubochoric",
                     huber_delta=1e30, max_gb=4.0, normalized=True, ctx=None, queue=None, verbose=1,
                     niter_between=None, keep_mass=None, exact_thinning_max=1_000_000, callback=None, fit=None,
-                    rotation_binning=None, pf_mode="auto", eta_binning=None):
+                    rotation_binning=None, pf_mode="auto", eta_binning=None, eta_finish=0):
     """
     Coarse-to-fine ODF from the data summed over translations.
 
@@ -369,7 +369,9 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing=np.deg2rad(4.0), 
     eta_binning: None (default) or an int f (dividing N_eta), or a list with one f per level: the model of the level is
     computed on f-times wider eta bins and spread back to the data's bins (bulk_operator(eta_binning=f),
     EtaBinnedOperator); the fit, its weights and the residual stay on the data's bins. The PF matrix shrinks where the
-    kernels are wider than the eta bins (coarse levels); each ODFLevel records its f (eta_binning).
+    kernels are wider than the eta bins (coarse levels); each ODFLevel records its f (eta_binning). eta_finish n > 0:
+    a level fitted on coarse eta bins ends with n more iterations on the data's bins, started from the coarse fit
+    (with the default fit only).
 
     fit: another fit of a level instead of the nonnegative least squares: fit(op, b, weights, niter) -> the
     weights w (NumPy, op.coeff_shape or flat), with op the level's bulk operator (bulk_operator), b the bulk data
@@ -416,15 +418,29 @@ def reconstruct_odf(cfg, material, data, weights=None, spacing=np.deg2rad(4.0), 
         ctx, queue = op.ctx, op.queue
         n_it = niter_first if lev == 0 else niter if lev == levels - 1 or niter_between is None else niter_between
         if fit is None:
-            L = 1.1 * (estimate_L_power_streamed(op, niter=6, seed=0, verbose=0) if fe == 1 else
-                       estimate_L_power(op, niter=6, seed=0, verbose=0, start="ones"))
+            # eta-binned: the bound from power steps started at ones (a random start was 3x low after 6 steps)
+            L = (1.1 * estimate_L_power_streamed(op, niter=6, seed=0, verbose=0) if fe == 1 else
+                 lipschitz_bound(op, iterations=2))
             solver = FISTAHuber(op, prox_kind="nonneg", L=L, huber_delta=huber_delta)
             # the coefficients (K floats) and the bulk data are small: both stay on the GPU
             x = clarray.zeros(queue, op.coeff_shape, np.float32)
             solver.run(x, clarray.to_device(queue, b), niter=n_it,
                        weights=None if wseg is None else clarray.to_device(queue, wseg))
-            x = x.get()
             objective = [s["f"] for s in solver.iter_stats]
+            if fe > 1 and eta_finish:
+                # the last iterations on the data's eta bins, from the coarse fit (the model of the level is then
+                # the full-resolution one: its residual, and the operator of `level`)
+                op.free_memory()
+                op = bulk_operator(cfg_l, material, q, sigma, max_gb=max_gb, normalized=normalized, ctx=ctx,
+                                   queue=queue)
+                if rotation_binning is not None:
+                    op.rotation_bin_counts = counts
+                L = lipschitz_bound(op, iterations=2)
+                solver = FISTAHuber(op, prox_kind="nonneg", L=L, huber_delta=huber_delta)
+                solver.run(x, clarray.to_device(queue, b), niter=int(eta_finish),
+                           weights=None if wseg is None else clarray.to_device(queue, wseg))
+                objective += [s["f"] for s in solver.iter_stats]
+            x = x.get()
         else:
             x = np.asarray(fit(op, b, wseg, n_it), dtype=np.float32).reshape(op.coeff_shape)
             objective = []

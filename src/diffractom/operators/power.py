@@ -6,16 +6,10 @@ import pyopencl as cl
 import pyopencl.array as clarray
 
 
-def estimate_L_power(op, niter: int = 20, seed: int = 0, eps: float = 1e-30, verbose: int = 0,
-                     start: str = "normal") -> float:
+def estimate_L_power(op, niter: int = 20, seed: int = 0, eps: float = 1e-30, verbose: int = 0) -> float:
     """Estimate L = ||A^T A|| by power iteration with op.direct_cl / op.adjoint_cl (coefficient arrays on the GPU;
     optimization.streaming.estimate_L_power_streamed keeps them in host memory). The solvers need an upper bound:
-    pass a margin, e.g. L = 1.1 * estimate_L_power(op).
-    start: "normal" (a Gaussian random start) or "ones": for operators with nonnegative entries (PF matrices,
-    projections) A^T A has a positive leading eigenvector, which a start of ones reaches in a few iterations
-    (Al1050 bulk ODF: 3 iterations to 0.1 %, where the Gaussian start was 3x low after 6 and needed 20)."""
-    if start not in ("normal", "ones"):
-        raise ValueError(f"start: 'normal' or 'ones', not {start!r}")
+    pass a margin, e.g. L = 1.1 * estimate_L_power(op)."""
     if niter < 1:
         raise ValueError("niter must be >= 1")
     q = op.queue
@@ -26,9 +20,7 @@ def estimate_L_power(op, niter: int = 20, seed: int = 0, eps: float = 1e-30, ver
     z = clarray.empty(q, x.shape, np.float32)
     # the start drawn as (Nx, Ny, K) and stored with the pixel fastest, as before the coefficients became
     # (K, Ny, Nx) C order: the same start, the same estimate
-    if start == "ones":
-        x_host = np.ones(op.coeff_shape, np.float32)
-    elif dense:
+    if dense:
         K, Ny, Nx = op.coeff_shape
         x_host = np.ascontiguousarray(rng.standard_normal((Nx, Ny, K)).astype(np.float32).transpose(2, 1, 0))
     else:
