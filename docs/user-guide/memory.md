@@ -114,7 +114,9 @@ for the step-size ratio `rho`; FISTA: `L`). Choices that only decide where array
 (`pf_storage`, `sparse_max_gb`, `reserve_coefficient_arrays`, the Radon kernel timing, the solvers' `resident`
 and `store_sensitivities`) are recorded with `affects_results: False` and not replayed: they give bitwise the
 same results. When `pf_mode="auto"` took its budget from the GPU memory, the operator logs one line (logger
-`"diffractom"`, level INFO) with the replay argument.
+`"diffractom"`, level INFO; printed too with `verbose=True`) with the replay argument. The local-basis operator
+records its adjoint PF kernel, which the environment variable `DIFFRACTOM_PF_ADJOINT` sets (cooperative by default),
+but cannot replay it: set the variable to reproduce a run made with another kernel.
 
 Save the record next to a result:
 

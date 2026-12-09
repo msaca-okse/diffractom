@@ -181,3 +181,27 @@ def test_jsonable_and_no_resolved():
     assert jsonable({"a": np.arange(3), 1: (np.float32(2), np.bool_(True))}) == {"a": [0, 1, 2], "1": [2.0, True]}
     with pytest.raises(TypeError, match="resolved"):
         provenance(object())
+
+
+def test_verbose_prints_the_machine_choice_and_sparse_names_generated(capsys):
+    a = _op(verbose=True)
+    assert "pf_mode='auto' chose" in capsys.readouterr().out
+    replay = a.resolved()["replay"]
+    with pytest.raises(MemoryError, match="pf_mode='generated'"):
+        _op(**replay, sparse_max_gb=1e-9)
+
+
+@pytest.mark.parametrize("loss", ["poisson", "least_squares"])
+def test_osem_streamed_equals_resident_from_flat_start(loss):
+    from diffractom import OSEM, LeastSquares, Poisson
+    op = _op(max_gb=1e-4)                     # several orientation batches: the streamed start sums per batch
+    assert len(op.batches) > 1
+    b = _counts(op)
+    L = Poisson(b) if loss == "poisson" else LeastSquares(b)
+    runs = {}
+    for res in ("all", "none"):
+        o = OSEM(op, L, subsets=3, resident=res)
+        runs[res] = (o.run(3), o.engine.start_floor_used, o.engine.memory_plan["streamed"])
+    assert runs["all"][2] is False and runs["none"][2] is True
+    assert runs["none"][1] == runs["all"][1]
+    assert np.array_equal(runs["none"][0], runs["all"][0])

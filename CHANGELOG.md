@@ -15,7 +15,13 @@
 - `diffractom.provenance(*objects, **extra)`: versions (and the git commit of a checkout), GPU, time and the
   `resolved()` of each object, JSON-serializable. User guide: memory.md, "Reproducibility".
 - `pf_mode="auto"` with a budget from the GPU memory, and `projector="auto"` above 400 x 400 pixels (pyvkfft
-  installed or not), log one line each (logger `"diffractom"`, INFO) naming the replay argument.
+  installed or not), log one line each (logger `"diffractom"`, INFO; also printed with `verbose=True`) naming the
+  replay argument. `pf_mode="sparse"` that does not fit `sparse_max_gb` still raises MemoryError; its message names
+  `pf_mode="generated"` (bitwise the same products, nothing stored).
+- Fix: an `OSEM` run with x streamed from host memory (`resident="none"`, or "auto" when x does not fit) from
+  `x0=None` now starts from bitwise the same flat level as the resident run (the sum of the sensitivities was taken
+  in per-batch partial sums, which rounded differently), so the iterates of the two are bitwise equal. The resident
+  run is unchanged.
 - Results unchanged (bitwise, checked against 81e8275 on every PF-mode branch and short runs of the four solvers).
 
 ### PF from spots: pf_mode="auto" uses it where the stored sparse PF does not fit

@@ -433,7 +433,7 @@ class OSEM(_Solver):
         out["resident"] = entry(
             self._options.get("resident", "auto"), None if streamed is None else ("none" if streamed else "all"),
             "auto: x on the GPU if it fits, else streamed from host memory (None: before the first run); memory only, "
-            "the same iterates (a streamed run from x0=None: up to the rounding of the flat start level)", False)
+            "the same iterates (bitwise)", False)
         return out
 
     def run(self, n_epochs, x0=None, **run_options):

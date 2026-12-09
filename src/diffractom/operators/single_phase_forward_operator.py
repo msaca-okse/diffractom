@@ -474,14 +474,20 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
             else:
                 how = f"re-evaluated in {len(self.batches)} batches per call"
             print(f"PF matrix: {self.pf_mode}, {how}")
-        # choices that depend on the machine: one log line each (logger "diffractom", level INFO)
+        # choices that depend on the machine: one log line each (logger "diffractom", level INFO; printed with verbose)
+        notes = []
         if pf_mode == "auto" and self._pf_budget_auto:
-            _log.info("pf_mode='auto' chose %r with a sparse budget of %.2f GB from %s; pf_mode=%r makes this choice "
-                      "on any machine (op.resolved()['replay'])", self.pf_mode, sparse_max_gb,
-                      getattr(self, "_pf_budget_info", {}).get("source", "the device memory"), self.pf_mode)
+            notes.append(f"pf_mode='auto' chose {self.pf_mode!r} with a sparse budget of {sparse_max_gb:.2f} GB from "
+                         f"{getattr(self, '_pf_budget_info', {}).get('source', 'the device memory')}; "
+                         f"pf_mode={self.pf_mode!r} makes this choice on any machine (op.resolved()['replay'])")
         if self._requested["projector"] == "auto" and self.Nx * self.Ny > AUTO_FFT_PIXELS:
-            _log.info("projector='auto' chose %r (pyvkfft %s); projector=%r makes this choice on any machine",
-                      self.projector, "installed" if self.projector == "fft" else "not installed", self.projector)
+            notes.append(f"projector='auto' chose {self.projector!r} (pyvkfft "
+                         f"{'installed' if self.projector == 'fft' else 'not installed'}); "
+                         f"projector={self.projector!r} makes this choice on any machine")
+        for note in notes:
+            _log.info(note)
+            if self.verbose:
+                print(note)
 
     def resolved(self):
         """What the "auto" (and memory-derived) options of this operator resolved to: {option: {"requested",

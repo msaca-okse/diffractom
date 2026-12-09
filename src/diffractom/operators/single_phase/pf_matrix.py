@@ -296,7 +296,8 @@ class PFMatrixMixin:
         elif not auto:
             gen.release()
             raise MemoryError(f"Sparse PF matrix: estimated size {adj / 1024**3:.1f} GB (adjoint CSR only) > "
-                              f"{max_gb:.1f} GB; use pf_mode='generated' or 'auto', or raise sparse_max_gb.")
+                              f"{max_gb:.1f} GB; use pf_mode='generated' (bitwise the same products, nothing stored), "
+                              "or 'auto', or raise sparse_max_gb.")
         else:
             if spots and AUTO_SPOTS and self._spots_ok():
                 gen.release()
