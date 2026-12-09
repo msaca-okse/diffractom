@@ -116,10 +116,14 @@ kernel with the differentiable forward model; about 17 minutes on a V100.
 pip install diffractom
 ```
 
-`pip install "diffractom[fft,examples]"` adds pyvkfft (the Fourier-slice projector, the default above 400 x 400
-pixels) and the packages the example notebooks need (h5py, matplotlib, notebook). `pip install -U diffractom`
-updates to the latest release. diffractom has no compiled parts of its own: its GPU code is OpenCL, built at run
-time, so the wheel works on every platform pyopencl supports.
+`pip install "diffractom[examples]"` adds the packages the example notebooks need (h5py, matplotlib, notebook).
+`pip install -U diffractom` updates to the latest release. diffractom has no compiled parts of its own: its GPU
+code is OpenCL, built at run time, so the wheel works on every platform pyopencl supports.
+
+The extra `fft` adds pyvkfft, the Fourier-slice projector (the default above 400 x 400 pixels when it is installed;
+without it the native projector is used). pyvkfft has no wheels on PyPI, so pip compiles it: that needs a C
+compiler and the OpenCL headers (e.g. `opencl-headers` and `ocl-icd-devel` on Fedora). The conda environment below
+has it prebuilt from conda-forge.
 
 pyopencl finds the GPU through the system's OpenCL driver (NVIDIA, AMD or Intel). Without a GPU,
 `pip install "pyopencl[pocl]"` adds PoCL, which runs diffractom on the CPU (if its kernels fail to build with

@@ -17,10 +17,15 @@
 pip install diffractom
 ```
 
-Extras: `fft` adds pyvkfft (the Fourier-slice projector, the default above 400 x 400 pixels), `examples` the packages
-the example notebooks need (h5py, matplotlib, notebook): `pip install "diffractom[fft,examples]"`. Update to the latest
-release with `pip install -U diffractom`. diffractom has no compiled parts of its own (its GPU code is OpenCL, built
-at run time), so the same wheel works on every platform pyopencl supports.
+The extra `examples` adds the packages the example notebooks need (h5py, matplotlib, notebook):
+`pip install "diffractom[examples]"`. Update to the latest release with `pip install -U diffractom`. diffractom has no
+compiled parts of its own (its GPU code is OpenCL, built at run time), so the same wheel works on every platform
+pyopencl supports.
+
+The extra `fft` adds pyvkfft, the Fourier-slice projector (the default above 400 x 400 pixels when it is installed;
+without it the native projector is used). pyvkfft has no wheels on PyPI, so pip compiles it: that needs a C compiler
+and the OpenCL headers (e.g. `opencl-headers` and `ocl-icd-devel` on Fedora). The conda environment below has it
+prebuilt from conda-forge.
 
 pyopencl finds the GPU through the system's OpenCL driver (NVIDIA, AMD or Intel). Without a GPU,
 `pip install "pyopencl[pocl]"` adds PoCL, which runs diffractom on the CPU (see {doc}`cpu`; if its kernels fail to
