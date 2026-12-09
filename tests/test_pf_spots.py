@@ -270,8 +270,8 @@ def test_spots_kernel_variants_agree(angle_range):
 
 def test_auto_uses_spots_when_sparse_does_not_fit():
     """pf_mode "auto": spots when not every adjoint CSR fits (before: partly generated) and when the fill fraction
-    sends it to the dense path (before: dense, without omega subsets); the old paths with the switches off and when
-    spots cannot represent the operator (window_parallax)."""
+    sends it to the dense path (before: dense, without omega subsets), with window_parallax too (before: partly
+    generated); the old paths with the switches off. What needs the sparse PF names pf_mode='generated'."""
     import diffractom.operators.single_phase.pf_matrix as pm
     rng = np.random.default_rng(3)
     ref = _operator("spots")
@@ -284,10 +284,19 @@ def test_auto_uses_spots_when_sparse_does_not_fit():
         np.testing.assert_allclose(op.direct(x), d_ref, rtol=1e-5, atol=1e-6 * np.abs(d_ref).max())
     assert _operator("auto").pf_mode == "sparse"
     wp = dict(windows=np.deg2rad([[8.0, 9.0], [9.3, 10.3], [13.5, 14.5]]), sigma=np.deg2rad(0.05), distance=1000.0)
-    assert _operator("auto", window_parallax=wp, **partial).pf_mode == "generated"
+    op = _operator("auto", window_parallax=wp, **partial)
+    assert op.pf_mode == "spots"
+    d_wp = _operator("spots", window_parallax=wp).direct(x)
+    np.testing.assert_allclose(op.direct(x), d_wp, rtol=1e-5, atol=1e-6 * np.abs(d_wp).max())
+    with pytest.raises(NotImplementedError, match="pf_mode='generated'"):
+        op.adjoint_multi_cl([op.direct_cl(x)], lambda *a: None)
+    from diffractom.differentiable.absorption import AbsorptionOperator
+    with pytest.raises(NotImplementedError, match="pf_mode='generated'"):
+        AbsorptionOperator(op)
     pm.AUTO_SPOTS = pm.AUTO_SPOTS_DENSE = False
     try:
         assert _operator("auto", **partial).pf_mode == "generated"
+        assert _operator("auto", window_parallax=wp, **partial).pf_mode == "generated"
         assert _operator("auto", sparse_max_fill=1e-9).pf_mode == "dense"
     finally:
         pm.AUTO_SPOTS = pm.AUTO_SPOTS_DENSE = True
@@ -308,3 +317,24 @@ def test_auto_spots_and_pf_rebuild():
     s0 = op.pf_spots.n_chunks
     set_pf_parameters(op, sigma=op.sigma_cpu * 1.5)
     assert op.pf_mode == "spots" and op.pf_spots.n_chunks >= s0
+
+
+def test_auto_uses_spots_for_wide_kernels():
+    """pf_mode "auto" with a sparse PF that fits: spots when the median kernel is at least AUTO_SPOTS_ETA_BINS eta bins
+    wide (here 4 deg kernels on 10 deg bins: 0.4 bins; the threshold lowered for the test), sparse below it or with
+    AUTO_SPOTS_WIDE off; a rebuild keeps spots."""
+    import diffractom.operators.single_phase.pf_matrix as pm
+    from diffractom.differentiable.update import set_pf_parameters
+    op = _operator("auto")
+    assert op.pf_mode == "sparse" and abs(op.kernel_eta_bins() - 0.4) < 1e-6
+    t0 = pm.AUTO_SPOTS_ETA_BINS
+    pm.AUTO_SPOTS_ETA_BINS = 0.39
+    try:
+        op = _operator("auto")
+        assert op.pf_mode == "spots"
+        set_pf_parameters(op, sigma=op.sigma_cpu * 0.5)       # narrower than the threshold: stays spots in a fit
+        assert op.pf_mode == "spots"
+        pm.AUTO_SPOTS_WIDE = False
+        assert _operator("auto").pf_mode == "sparse"
+    finally:
+        pm.AUTO_SPOTS_ETA_BINS, pm.AUTO_SPOTS_WIDE = t0, True

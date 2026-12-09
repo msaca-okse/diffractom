@@ -14,6 +14,11 @@ from .constants import SPARSE_MIN_BATCHES, SPMM_TY
 # it to the dense path (AUTO_SPOTS_DENSE; before: dense, which has no omega subsets).
 AUTO_SPOTS = True
 AUTO_SPOTS_DENSE = True
+# ... and where the sparse PF fits but the kernels are wide (AUTO_SPOTS_WIDE): median sigma >= AUTO_SPOTS_ETA_BINS eta
+# bin widths. The sparse PF has ~45 non-zeros per spot and rotation bin per eta bin of sigma, which the spots compute
+# in closed form; from 2 eta bins on spots were as fast or faster (README example, Al1050, L40S).
+AUTO_SPOTS_WIDE = True
+AUTO_SPOTS_ETA_BINS = 2.0
 
 
 class PFMatrixMixin:
@@ -175,16 +180,17 @@ class PFMatrixMixin:
     def set_ring_factors(self, factors):
         """Per-orientation ring factors: the predicted intensity of orientation k in ring p is multiplied by
         factors[k, p] (an intensity correction per crystal and reflection family, e.g. extinction or the crystal's
-        shape). None switches them off. Only the sparse and generated PF modes (the PF generator) apply them; the
-        stored PF matrix is rebuilt as it was set up. Omega subsets are released (set them again). The gradients of
-        diffractom.differentiable do not include them. Experimental."""
+        shape). None switches them off. The PF modes "sparse", "generated" and "spots" apply them (not "dense"); the
+        stored PF matrix is rebuilt as it was set up. Omega subsets are released (set them again). PFGradient and
+        ProjGradient (diffractom.differentiable) include them; the factors themselves are not differentiated.
+        Experimental."""
         if factors is None:
             if self.ring_factors is None:
                 return
             self.ring_factors = None
         else:
             if self.pf_mode == "dense" or self._pf_build["mode"] == "dense":
-                raise NotImplementedError("set_ring_factors needs pf_mode 'sparse' or 'generated'")
+                raise NotImplementedError("set_ring_factors needs pf_mode 'sparse', 'generated' or 'spots'")
             f = np.ascontiguousarray(factors, np.float32).reshape(self.K, self.N_peaks)
             self.ring_factors = f
             if self._kfac_gpu is not None:
@@ -231,6 +237,12 @@ class PFMatrixMixin:
             if mode == "generated":
                 raise ValueError("pf_mode='generated' needs sigma < 20 degrees for every orientation.")
             return self._build_sparse_from_dense(auto=auto, max_fill=max_fill, max_gb=max_gb)
+
+        if auto and spots and AUTO_SPOTS_WIDE and self._spots_ok():
+            w = self.kernel_eta_bins()
+            if w >= AUTO_SPOTS_ETA_BINS:
+                self._auto_spots(f"the kernels are {w:.2f} eta bins wide (median sigma; >= {AUTO_SPOTS_ETA_BINS:g})")
+                return
 
         # fill fraction of the first batch
         b0 = self.batches[0]
@@ -373,12 +385,24 @@ class PFMatrixMixin:
                   f"set up in {time.perf_counter() - t0:.1f} s")
 
     def _spots_ok(self):
-        """Whether pf_mode "auto" may use spots: they represent this operator (pf_spots.SpotPF.usable), and it is
-        not the local-basis operator."""
+        """Whether pf_mode "auto" may use spots: they represent this operator (pf_spots.SpotPF.usable; with
+        window_parallax too), and it is not the local-basis operator."""
         from ..pf_spots import SpotPF
-        if getattr(self, "coefficient_layout", "dense") != "dense" or getattr(self, "wp_options", None):
-            return False            # window_parallax: auto keeps the sparse modes (spots only when asked for)
+        if getattr(self, "coefficient_layout", "dense") != "dense":
+            return False
         return SparsePFGenerator.usable(self) and SpotPF.usable(self)
+
+    def kernel_eta_bins(self):
+        """The median kernel width sigma in eta bin widths (pf_mode "auto" uses spots from AUTO_SPOTS_ETA_BINS on)."""
+        e0, e1 = (float(v) for v in self.eta_angle_range)
+        return float(np.median(self.sigma_cpu)) / (abs(e1 - e0) / int(self.N_eta))
+
+    def _sparse_only_hint(self):
+        """For the errors of what needs a stored or generated sparse PF: how to get one when auto chose spots."""
+        if self.pf_mode == "spots" and self._pf_build.get("mode") == "auto":
+            return (" (pf_mode 'auto' computes the PF from spots for this operator: build it with "
+                    "pf_mode='generated', or 'sparse' if the matrix fits)")
+        return ""
 
     def _auto_spots(self, reason):
         """pf_mode "auto" without room for the stored sparse PF: pf_mode "spots" (see _spots_ok)."""

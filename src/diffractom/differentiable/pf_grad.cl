@@ -3,7 +3,8 @@
 // r * Kb + k listing segments j = c P + p)
 //     G = sum_y res[r, y, j] S[r, y, k]                    (S: the batch's projections, (R, My, Kstride))
 // times the derivative of the entry, evaluated with the loop over quadrature nodes and pole axes of pf_entry
-// (pf_generate.cl), summed per row. With HESS also the Gauss-Newton block of the orientation,
+// (pf_generate.cl), summed per row; the entry's factor is that of pf_gen_evaluate, norm_k [intens_p] [kfac_kp]. With
+// HESS also the Gauss-Newton block of the orientation,
 //     sum_y curv[r, y, j] S[r, y, k]^2  q q^T,   q = d PF / d (rotation x, y, z, sigma).
 //
 // Output per row (NQ floats): rotation (3), sigma (1), [Hessian block (10, upper triangle of 4 x 4)],
@@ -46,7 +47,7 @@ __kernel void pf_param_vjp(
     __global const float *dv_t2, __global const float *dv_tth,
     __global const float *poles, __global const int *axis_start, __global const float *axis_count,
     __global const float *inv_sigma2, __global const float *norm_factor, __global const float *qw,
-    __global const float *intens, __global float *out,
+    __global const float *intens, __global const float *kfac, const int use_kfac, __global float *out,
     const int My, const int Kb, const int Kstride, const int k0, const int C, const int P, const int A,
     const int S, const int S_eta, const int normalized, const int flags, __local float *lS,
     __global const float *w_rot, __global const float *dw_t1, __global const float *dw_t2,
@@ -85,7 +86,8 @@ __kernel void pf_param_vjp(
             Hs += curv[di] * lS[y] * lS[y];
 #endif
         }
-        const float f = norm_factor[kg] * (normalized ? 1.0f : intens[p]);
+        float f = norm_factor[kg] * (normalized ? 1.0f : intens[p]);
+        if (use_kfac) f *= kfac[(long)kg * P + p];   // per-orientation ring factor, as pf_gen_evaluate
         const int a0 = axis_start[p], a1 = axis_start[p + 1];
         float dr0 = 0.0f, dr1 = 0.0f, dr2 = 0.0f, gs = 0.0f, dgs = 0.0f, de = 0.0f, dt1 = 0.0f, dt2 = 0.0f, dtt = 0.0f;
         for (int s = 0; s < S; ++s) {

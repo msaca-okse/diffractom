@@ -135,6 +135,8 @@ def _rebuild(op, pf_changed, geo_changed):
             # set up sparse: stays sparse (stored as far as the budget allows, the rest generated). The dense path
             # has no batch buffer in such an operator; spots would change the model (Gaussian eta profile) mid-fit
             build.update(max_fill=np.inf, max_fill_partial=np.inf, spots=False)
+        elif build["mode"] == "auto" and op.pf_mode == "spots":
+            build["mode"] = "spots"                 # set up as spots: stays spots (the same model through a fit)
         op.build_sparse_pf(**build)
     if getattr(op, "coefficient_layout", "dense") == "local":
         op._setup_local()                       # the batches may have changed with the fill: strips, tiles

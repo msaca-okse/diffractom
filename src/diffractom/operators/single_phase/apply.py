@@ -288,7 +288,7 @@ class ApplyMixin:
         if self.pf_mode not in ("sparse", "generated") or self.projector != "native" \
                 or getattr(self, "coefficient_layout", "dense") != "dense":
             raise NotImplementedError("adjoint_multi_cl needs pf_mode 'sparse' or 'generated', the native projector and "
-                                      "the (K, Ny, Nx) coefficient layout")
+                                      "the (K, Ny, Nx) coefficient layout" + self._sparse_only_hint())
         for d in datas:
             d = check_device(d, self.data_shape, "data")
         R, My, Kmax = int(self.N_Omega), int(self.My), self.K_batch_max

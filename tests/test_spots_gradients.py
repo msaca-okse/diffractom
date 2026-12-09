@@ -281,3 +281,60 @@ def test_local_basis_gradients_spots():
         assert lop.pf_mode == "spots"
         d1, d2 = lop.direct(x), gop.direct(xd)
         assert np.abs(d1 - d2).max() < 1e-5 * np.abs(d2).max()
+
+
+def test_ring_factors_sparse_finite_differences():
+    """set_ring_factors: the sparse PFGradient carries the per-orientation ring factors as the sparse forward does
+    (central differences of the float64 reference model times the factors); without them it is unchanged."""
+    from diffractom.differentiable import PFGradient, ReferenceModel
+    from diffractom.differentiable.reference import perturb
+    op = _operator("sparse")
+    rng = np.random.default_rng(4)
+    c = (rng.random(op.coeff_shape) * op.support_mask()[None]).astype(np.float32)
+    r = rng.normal(size=op.data_shape).astype(np.float32)
+    groups = ("rot", "sigma", "eta_offset", "axis_tilt", "two_theta")
+    g0 = PFGradient(op)(c, r, groups=groups)
+    kfac = rng.uniform(0.3, 1.7, (op.K, op.N_peaks))
+    op.set_ring_factors(kfac)
+    g = PFGradient(op)(c, r, groups=groups)
+    ref = ReferenceModel(op)
+    prm = ref.params0()
+    Pm, _ = ref.projection_matrices(prm)
+    S = np.einsum("asp,kp->ask", Pm, np.asarray(c, np.float64).reshape(ref.K, -1))
+    G = np.einsum("asj,ask->akj", np.asarray(r, np.float64).reshape(ref.R, ref.My, -1), S)
+    G = G.reshape(ref.R, ref.K, ref.C, ref.P) * kfac[None, :, None, :]
+    h = 1e-6
+
+    def fd(group, index):
+        return np.sum((ref.pf(perturb(prm, group, index, h)) - ref.pf(perturb(prm, group, index, -h))) * G) / (2 * h)
+
+    ks = (0, 5, 11)
+    _close(g["rot"][list(ks)], [[fd("rot", (k, i)) for i in range(3)] for k in ks], 1e-3, "rot")
+    _close(g["sigma"][list(ks)], [fd("sigma", k) for k in ks], 1e-3, "sigma")
+    _close(g["eta_offset"], fd("eta_offset", None), 1e-3, "eta_offset")
+    _close(g["axis_tilt"], [fd("axis_tilt", i) for i in range(2)], 1e-3, "tilt")
+    _close(g["two_theta"], [fd("two_theta", p) for p in range(ref.P)], 1e-3, "two_theta")
+    assert np.abs(g["rot"] - g0["rot"]).max() > 0.1 * np.abs(g0["rot"]).max()     # the factors matter here
+    op.set_ring_factors(None)
+    g1 = PFGradient(op)(c, r, groups=groups)
+    for key in groups:
+        assert np.array_equal(np.asarray(g1[key]), np.asarray(g0[key])), key
+
+
+def test_ring_factors_sparse_close_to_spots():
+    """With ring factors the sparse and the spots PFGradient (gradients and Gauss-Newton blocks) agree up to the spot
+    model, as without them (test_pf_gradient_close_to_sparse)."""
+    from diffractom.differentiable import PFGradient
+    kw = dict(cut=4.0, grid=_grid(12, 4.0), quadrature_tol=1e-3)
+    a, b = _operator("sparse", **kw), _operator("spots", **kw)
+    rng = np.random.default_rng(6)
+    kfac = rng.uniform(0.3, 1.7, (a.K, a.N_peaks))
+    a.set_ring_factors(kfac)
+    b.set_ring_factors(kfac)
+    c = (rng.random(a.coeff_shape) * a.support_mask()[None]).astype(np.float32)
+    r = rng.normal(size=a.data_shape).astype(np.float32)
+    groups = ("rot", "sigma", "eta_offset", "axis_tilt", "two_theta")
+    ga = PFGradient(a, hessian=True)(c, r, groups=groups)
+    gb = PFGradient(b, hessian=True)(c, r, groups=groups)
+    for key in groups + ("hess",):
+        _close(gb[key], ga[key], 5e-3, key)

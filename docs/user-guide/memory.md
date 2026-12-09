@@ -11,7 +11,7 @@ The main keyword arguments; the {doc}`API reference <../api/index>` has all of t
 |---|---|---|
 | `normalized` | `"auto"` | `True`: every ring has the same weight (data normalized per ring). `False`: each ring scaled by its intensity predicted from structure factors; needs a material with atoms, from a CIF file ({doc}`structure-factors`). `"auto"`: `False` with atoms, `True` without. |
 | `max_gb` | 2 GB (a quarter of the device memory below 8 GB) | GPU memory budget in GB for the batches of orientations processed together. |
-| `pf_mode` | `"auto"` | How the pole-figure matrix is applied: `"sparse"` (stored), `"generated"` (the same sparse matrix, generated again in every call), `"dense"` (batched GEMM); `"auto"` picks from the fill fraction and the memory. |
+| `pf_mode` | `"auto"` | How the pole-figure matrix is applied: `"sparse"` (stored), `"generated"` (the same sparse matrix, generated again in every call), `"spots"` (only a list of spots stored, the entries computed in the products), `"dense"` (batched GEMM); `"auto"` picks from the fill fraction and the memory. |
 | `projector` | `"auto"` | Parallel-beam projection: `"native"` or `"fft"` (Fourier slice, needs pyvkfft); `"auto"` uses `"fft"` above 400 × 400 pixels if pyvkfft is installed. |
 | `radon_kernel` | `"trapezoid"` | Native projector only: the pixel footprint, or `"hat"` (linear interpolation, the discretization until version 0.2.0). |
 | `quadrature` | `"auto"` | How a pole-figure entry is integrated over its (ω, η) bin: Gauss-Legendre with the fewest nodes that keep every entry within 5 % of its exact bin integral, or `"midpoint"` (the rule before version 0.3, with the cfg keys `N_Omega_subdivisions`, `N_eta_subdivisions`), or a `QuadratureRule`. |
@@ -23,8 +23,8 @@ When to change them:
 
 - **`max_gb`**: leave room for the solver's arrays and for other processes on a shared GPU; with `verbose=True`
   the operator prints what it allocated.
-- **`pf_mode`**: keep `"auto"`. `"generated"` gives the same results with little memory when the stored matrix
-  does not fit; the derivatives of the forward model (orientation refinement) need `"sparse"` or `"generated"`.
+- **`pf_mode`**: keep `"auto"`. `"generated"` gives the same results as `"sparse"` with little memory; the orientation
+  search (`adjoint_multi_cl`) and `AbsorptionOperator` need `"sparse"` or `"generated"`.
 - **`projector`**: the Fourier-slice projector repeats its 2D FFTs for every subset of the angles, so with many
   SPDHG subsets on a large grid compare it with `"native"`.
 - **`quadrature`**: kernels much narrower than a rotation or azimuth bin need more nodes, which `"auto"` adds.
@@ -44,9 +44,16 @@ applied (`pf_mode`), on the projector, and on whether the coefficient arrays are
   would not fit.
 - `"dense"`: the PF matrix is applied with a dense batched GEMM. If all orientations fit in one batch (`max_gb`),
   it is evaluated once and reused; otherwise it is re-evaluated batch by batch in every call.
-- `"auto"` (default): sparse, unless the matrix is too full (more than 30 % nonzero in the first batch, or more
-  than 10 % when it does not fit in memory); then dense. A sparse matrix that does not fit is stored in part and
-  generated in part.
+- `"spots"`: only a list of spots is stored (a signed pole and the rotation bins where it is within the kernel's
+  cut, about 16 bytes per spot); the entries are computed in the products, the azimuthal profile in closed form
+  (the Gaussian approximation of the kernel). PF memory 11-99x smaller than the stored sparse matrix, independent
+  of the bin sizes and kernel widths. Al1050 (K 29461, sigma 0.6 deg): as fast as the stored sparse matrix; with
+  kernels of 3.5-5 deg 0.6-0.8x its time. Held-out deviance within 0.4 % of the sparse matrix.
+- `"auto"` (default): sparse when the stored matrix fits. When it does not (not every batch fits the budget, or
+  more than 30 % nonzero in the first batch, or more than 10 % when it does not fit in memory): spots, if they can
+  represent the operator (monotonic rotation angles, kernels below 20 deg); else the sparse matrix stored in part
+  and generated in part, or dense. Up to version 0.4.0 auto never chose spots: `pf_mode="generated"` gives
+  those results.
 
 ## Projectors
 

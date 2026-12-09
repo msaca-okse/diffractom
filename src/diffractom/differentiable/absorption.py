@@ -200,7 +200,8 @@ class AbsorptionOperator:
         from pathlib import Path
         from ..operators.single_phase_forward_operator import SPMM_TY
         if op.projector != "native" or op.pf_mode not in ("sparse", "generated"):
-            raise NotImplementedError("AbsorptionOperator needs the native projector and pf_mode 'sparse' or 'generated'")
+            raise NotImplementedError("AbsorptionOperator needs the native projector and pf_mode 'sparse' or "
+                                      "'generated'" + op._sparse_only_hint())
         k0 = np.asarray(op.rotation_axis, np.float64)
         if not np.allclose(np.abs(k0 / np.linalg.norm(k0)), [0, 0, 1]):
             raise NotImplementedError("AbsorptionOperator assumes the rotation axis along z")
