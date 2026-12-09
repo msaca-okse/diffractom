@@ -38,8 +38,13 @@ def _storage_operator(ctx, queue, form):
     del probe
     if form == "adjoint":
         return _operator(ctx, queue, "sparse", sparse_max_gb=0.5 * (adj + both) / 1024**3, max_gb=small)
-    return _operator(ctx, queue, "auto", sparse_max_gb=0.5 * adj / 1024**3, max_gb=small, sparse_max_fill=1.0,
-                     sparse_max_fill_partial=1.0)
+    import diffractom.operators.single_phase.pf_matrix as pm
+    auto_spots, pm.AUTO_SPOTS = pm.AUTO_SPOTS, False      # auto would use spots here (test_pf_spots)
+    try:
+        return _operator(ctx, queue, "auto", sparse_max_gb=0.5 * adj / 1024**3, max_gb=small, sparse_max_fill=1.0,
+                         sparse_max_fill_partial=1.0)
+    finally:
+        pm.AUTO_SPOTS = auto_spots
 
 
 @pytest.mark.parametrize("pf_mode", ["sparse", "adjoint", "partial", "generated"])

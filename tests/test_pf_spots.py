@@ -169,14 +169,86 @@ def test_spots_refuses():
                                                 sigma=np.deg2rad(0.05), distance=1000.0))
 
 
-def test_spots_tiled_forward_equals_simple():
-    """The tiled forward (spot parameters shared in local memory) visits the same entries as the per-bin one."""
+@pytest.mark.parametrize("angle_range", [(0, 360), (10, 190)])
+def test_spots_kernel_variants_agree(angle_range):
+    """Every forward kernel (per bin, tiled, entry lists, entries by candidate) and adjoint kernel (per orientation,
+    entry lists; window or trimmed eta loops) gives the same products, and each pair is a transpose."""
     rng = np.random.default_rng(9)
-    op = _operator("spots", sigma_deg=2.0)
-    if not op.pf_spots.tiled:
-        pytest.skip("tiled forward not usable on this device")
+    op = _operator("spots", sigma_deg=2.0, angle_range=angle_range)
+    sp = op.pf_spots
     x = (rng.random(op.coeff_shape) * op.support_mask()[None]).astype(np.float32)
-    d_t = op.direct(x)
-    op.pf_spots.tiled = False
-    d_s = op.direct(x)
-    np.testing.assert_allclose(d_t, d_s, rtol=1e-5, atol=1e-6 * np.abs(d_s).max())
+    y = rng.random(op.data_shape).astype(np.float32)
+    ref_f = ref_a = None
+    sp.edge = False
+    for trim in (False, True):
+        sp.trim = trim
+        sp._build_kernels()
+        for fv, av, scr, lsg in (("simple", "simple", 0, 64), ("tiled", "local", 0, 64), ("local", "simple", 0, 64),
+                                 ("v", "local", 0, 64), ("vt", "t", 2**28, 64), ("vt", "t", 50000, 64),
+                                 ("vt", "g", 2**28, 64), ("vt", "g", 50000, 4)):
+            sp.fwd_variant, sp.adj_variant, sp.ls_g = fv, av, lsg   # "g" with 4 lanes: 2 y blocks, chunk blocks
+            sp.scratch_bytes = scr or 2**28          # 50000 bytes: transposed rows in several blocks
+            f, a = op.direct(x), op.adjoint(y)
+            if ref_f is None:
+                ref_f, ref_a = f, a
+            np.testing.assert_allclose(f, ref_f, rtol=1e-5, atol=1e-6 * np.abs(ref_f).max())
+            np.testing.assert_allclose(a, ref_a, rtol=1e-5, atol=1e-6 * np.abs(ref_a).max())
+            lhs, rhs = float(np.vdot(f.astype(np.float64), y)), float(np.vdot(x.astype(np.float64), a))
+            assert abs(lhs / rhs - 1) < 1e-5, (trim, fv, av)
+    # one erf per bin edge (SPOTS_EDGE): the same model up to rounding, still a transpose pair
+    sp.edge = True
+    sp._build_kernels()
+    for fv, av, scr, ty, lsg in (("vt", "t", 2**28, 40, 64), ("vt", "g", 50000, 40, 64), ("vt", "g", 2**28, 40, 4),
+                                 ("vt2", "t", 2**28, 8, 64), ("vt2", "g", 50000, 8, 64)):
+        if ty != sp.ty:
+            sp.ty = ty                               # vt2 with 3 y tiles per work-group (My 21)
+            sp._build_kernels()
+            assert fv != "vt2" or sp.nyt == 3
+        sp.fwd_variant, sp.adj_variant, sp.scratch_bytes, sp.ls_g = fv, av, scr, lsg
+        f, a = op.direct(x), op.adjoint(y)
+        np.testing.assert_allclose(f, ref_f, rtol=1e-4, atol=1e-5 * np.abs(ref_f).max())
+        np.testing.assert_allclose(a, ref_a, rtol=1e-4, atol=1e-5 * np.abs(ref_a).max())
+        lhs, rhs = float(np.vdot(f.astype(np.float64), y)), float(np.vdot(x.astype(np.float64), a))
+        assert abs(lhs / rhs - 1) < 1e-6
+
+
+def test_auto_uses_spots_when_sparse_does_not_fit():
+    """pf_mode "auto": spots when not every adjoint CSR fits (before: partly generated) and when the fill fraction
+    sends it to the dense path (before: dense, without omega subsets); the old paths with the switches off and when
+    spots cannot represent the operator (window_parallax)."""
+    import diffractom.operators.single_phase.pf_matrix as pm
+    rng = np.random.default_rng(3)
+    ref = _operator("spots")
+    x = (rng.random(ref.coeff_shape) * ref.support_mask()[None]).astype(np.float32)
+    d_ref = ref.direct(x)
+    partial = {"sparse_max_gb": 1e-6, "sparse_max_fill_partial": 1.0}       # the partial store, not the dense path
+    for kw in (partial, {"sparse_max_fill": 1e-9}):
+        op = _operator("auto", **kw)
+        assert op.pf_mode == "spots", kw
+        np.testing.assert_allclose(op.direct(x), d_ref, rtol=1e-5, atol=1e-6 * np.abs(d_ref).max())
+    assert _operator("auto").pf_mode == "sparse"
+    wp = dict(windows=np.deg2rad([[8.0, 9.0], [9.3, 10.3], [13.5, 14.5]]), sigma=np.deg2rad(0.05), distance=1000.0)
+    assert _operator("auto", window_parallax=wp, **partial).pf_mode == "generated"
+    pm.AUTO_SPOTS = pm.AUTO_SPOTS_DENSE = False
+    try:
+        assert _operator("auto", **partial).pf_mode == "generated"
+        assert _operator("auto", sparse_max_fill=1e-9).pf_mode == "dense"
+    finally:
+        pm.AUTO_SPOTS = pm.AUTO_SPOTS_DENSE = True
+
+
+def test_auto_spots_and_pf_rebuild():
+    """set_pf_parameters on an operator that pf_mode "auto" made sparse stays sparse with a budget that would give
+    spots (PFGradient needs it); one that auto made spots rebuilds spots for the new widths."""
+    from diffractom.differentiable.update import set_pf_parameters
+    op = _operator("auto")
+    assert op.pf_mode == "sparse"
+    op._pf_build.update(max_gb=1e-6, max_fill_partial=1.0)
+    op._pf_budget_auto = False
+    set_pf_parameters(op, sigma=op.sigma_cpu * 1.5)
+    assert op.pf_mode in ("sparse", "generated")
+    op = _operator("auto", sparse_max_gb=1e-6, sparse_max_fill_partial=1.0)
+    assert op.pf_mode == "spots"
+    s0 = op.pf_spots.n_chunks
+    set_pf_parameters(op, sigma=op.sigma_cpu * 1.5)
+    assert op.pf_mode == "spots" and op.pf_spots.n_chunks >= s0

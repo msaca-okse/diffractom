@@ -28,7 +28,7 @@
 #define SQRT_HALF_PI 1.2533141373155003f
 
 typedef struct {
-    float amp[SMAX], phi[SMAX], sd[SMAX], hw[SMAX];
+    float amp[SMAX], phi[SMAX], sd[SMAX], hw[SMAX], q[SMAX];
     float scale;
     int active;
 } spot_t;
@@ -50,12 +50,14 @@ inline void spot_nodes(spot_t *sp, float nx, float ny, float nz, float th, float
         sp->phi[s] = 0.0f;
         sp->sd[s] = 1.0f;
         sp->hw[s] = 0.0f;
+        sp->q[s] = 0.0f;
         if (e < PF_CUT) {
             const float A = ct * sqrt(x * x + y * y);
             sp->amp[s] = ow[s] * exp(-e);
             sp->phi[s] = atan2(y, x);
             sp->sd[s] = sig * rsqrt(A);
             sp->hw[s] = sp->sd[s] * sqrt(2.0f * (PF_CUT - e));
+            sp->q[s] = 0.70710678118654752f / sp->sd[s];
             sp->active = 1;
         }
     }
@@ -71,8 +73,7 @@ inline void spot_nodes(spot_t *sp, float nx, float ny, float nz, float th, float
         const float lo = fmax(d - 0.5f * de, -sp->hw[s]);                                                            \
         const float hi = fmin(d + 0.5f * de, sp->hw[s]);                                                             \
         if (hi <= lo) continue;                                                                                      \
-        const float q = 0.70710678118654752f / sp->sd[s];                                                            \
-        const float zl = lo * q, zh = hi * q;                                                                        \
+        const float zl = lo * sp->q[s], zh = hi * sp->q[s];                                                          \
         const float fr = (zl > 0.0f) ? erfc(zl) - erfc(zh) : (zh < 0.0f) ? erfc(-zh) - erfc(-zl) : erf(zh) - erf(zl); \
         v += sp->amp[s] * sp->sd[s] * fr;                                                                            \
     }                                                                                                                \
@@ -105,6 +106,64 @@ inline void spot_setup(spot_t *sp, int kg, int a, int sgn, int r, int P,
     __global const float *kfac, const int use_kfac, __global const float *frames, __global const float *ow
 #define SPOT_PASS poles, A, ax_th, ax_ct, ax_count, ax_ring, sigma, inv_sigma2, norm, intens, normalized, kfac, use_kfac, \
     frames, ow
+
+// eta bins [b.x, b.y] of the spot's support (|eta_c - phi_s| < hw_s + de / 2 at some node), unwrapped about c0 and
+// cut to the chunk's window [c0 - LC, c0 + LC] (LC < 0: all C bins; not full: [0, C - 1]). Outside it every entry
+// is 0, so the trimmed loops visit the same non-zero entries as the window loops.
+inline int2 spot_bins(const spot_t *sp, int c0, int LC, int C, float e_lo, float de, int full)
+{
+    float ref = 0.0f, lo = 0.0f, hi = -1.0f;
+    int first = 1;
+    for (int s = 0; s < SMAX; ++s) {
+        if (sp->amp[s] == 0.0f) continue;
+        float ph = sp->phi[s];
+        if (first) ref = ph;
+        else ph = ref + (ph - ref - TWO_PI * rint((ph - ref) / TWO_PI));
+        const float a = ph - sp->hw[s], b = ph + sp->hw[s];
+        lo = first ? a : fmin(lo, a);
+        hi = first ? b : fmax(hi, b);
+        first = 0;
+    }
+    if (first) return (int2)(0, -1);
+    int ca = (int)floor((lo - e_lo) / de) - 1, cb = (int)floor((hi - e_lo) / de) + 1;
+    if (full) {
+        if (cb - ca + 1 > C) cb = ca + C - 1;
+        if (LC < 0) {
+            const int m = (int)floor((float)ca / (float)C);
+            ca -= m * C; cb -= m * C;
+        } else {
+            const int m = (int)rint((0.5f * (float)(ca + cb) - (float)c0) / (float)C);
+            ca -= m * C; cb -= m * C;
+        }
+    }
+    if (LC >= 0) { ca = max(ca, c0 - LC); cb = min(cb, c0 + LC); }
+    if (!full) { ca = max(ca, 0); cb = min(cb, C - 1); }
+    return (int2)(ca, cb);
+}
+
+
+// SPOTS_EDGE: the entries of a run of eta bins from the profile's integral at the bin edges, each edge evaluated
+// once (one erf per bin and node instead of two). Edge e (canonical: e mod C for a full circle, so both products
+// evaluate every edge with the same arithmetic) at eta = e_lo + e de; F[s] = erf(clamp(eta - phi_s, -hw_s, hw_s) q_s).
+inline void spot_edge(const spot_t *sp, int e, int C, float e_lo, float de, int full, float *F)
+{
+    if (full) e = ((e % C) + C) % C;
+    const float eta = e_lo + (float)e * de;
+    for (int s = 0; s < SMAX; ++s) {
+        float d = eta - sp->phi[s];
+        if (full) d -= TWO_PI * rint(d / TWO_PI);
+        d = clamp(d, -sp->hw[s], sp->hw[s]);
+        F[s] = erf(d * sp->q[s]);
+    }
+}
+
+inline float spot_bin(const spot_t *sp, const float *F0, const float *F1, float de)
+{
+    float v = 0.0f;
+    for (int s = 0; s < SMAX; ++s)
+        if (sp->amp[s] != 0.0f) v += sp->amp[s] * sp->sd[s] * (F1[s] - F0[s]);
+    return sp->scale * v * (SQRT_HALF_PI / de);
+}
 
 // first index i in [b, e) with key[i] >= v (keys ascending)
 inline int lower_bound_s(__global const short *key, int b, int e, int v)
@@ -216,12 +275,18 @@ __kernel void spots_adjoint(
         spot_setup(&sp, k0 + k, a, as >> 15, r, P, SPOT_PASS);
         if (!sp.active) continue;
         const int p = ax_ring[a];
+#ifdef SPOTS_TRIM
+        const int2 cr = spot_bins(&sp, ac0[i], LC, C, e_lo, de, full);
+        for (int cc = cr.x; cc <= cr.y; ++cc) {
+            const int c = full ? ((cc % C) + C) % C : cc;
+#else
         const int c0 = ac0[i];
         int ca, cb;
         if (LC < 0) { ca = 0; cb = C - 1; }
         else { ca = c0 - LC; cb = c0 + LC; if (!full) { ca = max(ca, 0); cb = min(cb, C - 1); } }
         for (int cc = ca; cc <= cb; ++cc) {
             const int c = (full && LC >= 0) ? ((cc % C) + C) % C : cc;
+#endif
             const float v = spot_entry(&sp, e_lo + ((float)c + 0.5f) * de, de, full);
             if (v == 0.0f) continue;
             const size_t jj = (size_t)c * P + p;
@@ -312,5 +377,648 @@ __kernel void spots_forward_tiled(
         #pragma unroll
         for (int t = 0; t < SPMM_TY; ++t)
             if (t < ny) data[(dline0 + t) * (size_t)(C * P) + (size_t)c * P + p] += acc[t];
+    }
+}
+
+// spots_adjoint with the entries of (k, r) computed once and kept in local memory (E per work-item, lane-private
+// slots: no barriers), then applied to every y tile of the group's y range [yb, ye); more than E entries: further
+// passes (recomputing the skipped ones), added to the output. Trimmed eta loops (spot_bins). Range
+// (round_up(Kb, ls), n_ygroups, Rs); YPG translations per group.
+__kernel void spots_adjoint_l(
+    __global const float *data, __global float *sino, const float alpha,
+    __global const int *aptr, __global const ushort *aa, __global const ushort *ar, __global const short *ac0,
+    __global const uchar *anr,
+    __global const int *omegas, const int use_om, const int data_compact,
+    const int My, const int C, const int P, const int Kstride, const int Kb, const int k0, const int NR, const int LC,
+    const float e_lo, const float de, const int full,
+    SPOT_ARGS, const int E, const int YPG, __local float *lv, __local int *lj)
+{
+    const int lid = get_local_id(0), ls = get_local_size(0);
+    const int k = get_global_id(0);
+    const int yb = get_group_id(1) * YPG, ye = min(My, yb + YPG);
+    const int rs = get_group_id(2);
+    if (k >= Kb) return;
+    const int r = use_om ? omegas[rs] : rs;
+    const size_t sline = (size_t)rs * My, dline = (size_t)(data_compact ? rs : r) * My;
+    const int CP = C * P;
+    const int e = aptr[k + 1];
+    const int ib = lower_bound_us(ar, aptr[k], e, r - NR + 1);
+    for (int skip = 0;; skip += E) {
+        int n = 0, seen = 0, more = 0;
+        for (int i = ib; i < e && (int)ar[i] <= r && !more; ++i) {
+            if (r - (int)ar[i] >= (int)anr[i]) continue;
+            const int as = aa[i];
+            const int a = as & 0x7fff;
+            spot_t sp;
+            spot_setup(&sp, k0 + k, a, as >> 15, r, P, SPOT_PASS);
+            if (!sp.active) continue;
+            const int p = ax_ring[a];
+            const int2 cr = spot_bins(&sp, ac0[i], LC, C, e_lo, de, full);
+            for (int cc = cr.x; cc <= cr.y; ++cc) {
+                const int c = full ? ((cc % C) + C) % C : cc;
+                const float v = spot_entry(&sp, e_lo + ((float)c + 0.5f) * de, de, full);
+                if (v == 0.0f) continue;
+                if (seen++ < skip) continue;
+                if (n == E) { more = 1; break; }
+                lv[n * ls + lid] = v;
+                lj[n * ls + lid] = c * P + p;
+                ++n;
+            }
+        }
+        for (int y0 = yb; y0 < ye; y0 += SPMM_TY) {
+            const int ny = min(SPMM_TY, ye - y0);
+            float acc[SPMM_TY];
+            #pragma unroll
+            for (int t = 0; t < SPMM_TY; ++t) acc[t] = 0.0f;
+            for (int u = 0; u < n; ++u) {
+                const float v = lv[u * ls + lid];
+                __global const float *dp = data + (dline + y0) * CP + lj[u * ls + lid];
+                #pragma unroll
+                for (int t = 0; t < SPMM_TY; ++t)
+                    if (t < ny) acc[t] += v * dp[(size_t)t * CP];
+            }
+            #pragma unroll
+            for (int t = 0; t < SPMM_TY; ++t)
+                if (t < ny) {
+                    const size_t o = (sline + y0 + t) * Kstride + k;
+                    sino[o] = skip ? sino[o] + alpha * acc[t] : alpha * acc[t];
+                }
+        }
+        if (!more) break;
+    }
+}
+
+// data[r, y, c P + p] += sum_u lv[u] sino[rs, y, lk[u]] over the translations [yb, ye) (a work-item's entry list)
+inline void spots_flush_f(__global const float *sino, __global float *data, size_t sline, size_t dline, int yb, int ye,
+                          int Kstride, size_t CP, size_t j, int n, __local const float *lv, __local const int *lkk,
+                          int lid, int ls)
+{
+    for (int y0 = yb; y0 < ye; y0 += SPMM_TY) {
+        const int ny = min(SPMM_TY, ye - y0);
+        float acc[SPMM_TY];
+        #pragma unroll
+        for (int t = 0; t < SPMM_TY; ++t) acc[t] = 0.0f;
+        for (int u = 0; u < n; ++u) {
+            const float v = lv[u * ls + lid];
+            __global const float *sp_ = sino + (sline + y0) * Kstride + lkk[u * ls + lid];
+            #pragma unroll
+            for (int t = 0; t < SPMM_TY; ++t)
+                if (t < ny) acc[t] += v * sp_[(size_t)t * Kstride];
+        }
+        #pragma unroll
+        for (int t = 0; t < SPMM_TY; ++t)
+            if (t < ny) data[(dline + y0 + t) * CP + j] += acc[t];
+    }
+}
+
+// spots_forward_tiled with the entries of each output column (r, c, p) computed once for the translations [yb, ye)
+// of the group (YPG per group): a work-item lists its non-zero entries (lane-private slots in local memory, E of
+// them) and adds them to data when the list is full and at the end. Range (round_up(C, ls), n_ygroups, Rs * P).
+__kernel void spots_forward_l(
+    __global const float *sino, __global float *data,
+    __global const int *bptr, __global const int *fk, __global const ushort *fa, __global const short *fc0,
+    __global const uchar *fnr,
+    __global const int *omegas, const int use_om, const int data_compact,
+    const int My, const int C, const int P, const int Kstride, const int k0, const int NR, const int LC,
+    const float e_lo, const float de, const int full,
+    SPOT_ARGS, const int E, const int YPG, __local spot_t *lsp, __local int *lk, __local int *lc0,
+    __local float *lv, __local int *lkk)
+{
+    const int lid = get_local_id(0), ls = get_local_size(0);
+    const int ca = get_group_id(0) * ls, cb = min(ca + ls, C) - 1;
+    const int c = ca + lid;
+    const int yb = get_group_id(1) * YPG, ye = min(My, yb + YPG);
+    const int rs = get_group_id(2) / P, p = get_group_id(2) % P;
+    const int r = use_om ? omegas[rs] : rs;
+    const float eta_c = e_lo + ((float)c + 0.5f) * de;
+    const size_t sline = (size_t)rs * My, dline = (size_t)(data_compact ? rs : r) * My;
+    const size_t CP = (size_t)C * P, j = (size_t)c * P + p;
+    int n = 0;
+    int w0[2], w1[2], nw;
+    if (LC < 0 || (full && (cb - ca) + 2 * LC + 1 >= C)) { w0[0] = -32768; w1[0] = 32767; nw = 1; }
+    else if (!full) { w0[0] = ca - LC; w1[0] = cb + LC; nw = 1; }
+    else if (ca - LC < 0) { w0[0] = 0; w1[0] = cb + LC; w0[1] = ca - LC + C; w1[1] = C - 1; nw = 2; }
+    else if (cb + LC >= C) { w0[0] = ca - LC; w1[0] = C - 1; w0[1] = 0; w1[1] = cb + LC - C; nw = 2; }
+    else { w0[0] = ca - LC; w1[0] = cb + LC; nw = 1; }
+    for (int d = 0; d < NR; ++d) {
+        const int rl = r - d;
+        if (rl < 0) break;
+        const int b0 = bptr[rl * P + p], b1 = bptr[rl * P + p + 1];
+        for (int w = 0; w < nw; ++w) {
+            const int i0 = lower_bound_s(fc0, b0, b1, w0[w]);
+            const int i1 = lower_bound_s(fc0, i0, b1, w1[w] + 1);
+            for (int it = i0; it < i1; it += ls) {
+                const int i = it + lid;
+                int ok = 0;
+                barrier(CLK_LOCAL_MEM_FENCE);
+                if (i < i1 && d < (int)fnr[i]) {
+                    spot_t sp;
+                    const int as = fa[i];
+                    spot_setup(&sp, k0 + fk[i], as & 0x7fff, as >> 15, r, P, SPOT_PASS);
+                    ok = sp.active;
+                    lsp[lid] = sp;
+                    lk[lid] = fk[i];
+                    lc0[lid] = fc0[i];
+                }
+                if (!ok) lk[lid] = -1;
+                barrier(CLK_LOCAL_MEM_FENCE);
+                const int nu = min(ls, i1 - it);
+                if (c <= cb) {
+                    for (int u = 0; u < nu; ++u) {
+                        const int k = lk[u];
+                        if (k < 0) continue;
+                        int dc = c - lc0[u];
+                        if (full && LC >= 0) { dc = abs(dc); dc = min(dc, C - dc); }
+                        if (LC >= 0 && abs(dc) > LC) continue;
+                        const float v = spot_entry_l(lsp + u, eta_c, de, full);
+                        if (v == 0.0f) continue;
+                        if (n == E) {
+                            spots_flush_f(sino, data, sline, dline, yb, ye, Kstride, CP, j, n, lv, lkk, lid, ls);
+                            n = 0;
+                        }
+                        lv[n * ls + lid] = v;
+                        lkk[n * ls + lid] = k;
+                        ++n;
+                    }
+                }
+            }
+        }
+    }
+    if (c <= cb && n > 0) spots_flush_f(sino, data, sline, dline, yb, ye, Kstride, CP, j, n, lv, lkk, lid, ls);
+}
+
+// spots_forward_tiled with the entries computed by the candidates' work-items: work-item u sets up candidate u of the
+// round and writes its entries for the tile's eta bins (support from spot_bins) into V[c - ca][u] (local, padded
+// rows); then work-item c adds V[c - ca][u] sino[rs, y, k_u] over the round. Every entry is evaluated once per
+// group (no lane idles in the window while others evaluate erf), with the same function as the adjoint.
+__kernel void spots_forward_v(
+    __global const float *sino, __global float *data,
+    __global const int *bptr, __global const int *fk, __global const ushort *fa, __global const short *fc0,
+    __global const uchar *fnr,
+    __global const int *omegas, const int use_om, const int data_compact,
+    const int My, const int C, const int P, const int Kstride, const int k0, const int NR, const int LC,
+    const float e_lo, const float de, const int full,
+    SPOT_ARGS, __local float *V, __local int *lk)
+{
+    const int lid = get_local_id(0), ls = get_local_size(0), lw = ls + 1;
+    const int ca = get_group_id(0) * ls, cb = min(ca + ls, C) - 1;
+    const int c = ca + lid;
+    const int y0 = get_group_id(1) * SPMM_TY;
+    const int rs = get_group_id(2) / P, p = get_group_id(2) % P;
+    const int r = use_om ? omegas[rs] : rs;
+    const int ny = min(SPMM_TY, My - y0);
+    const size_t sline0 = (size_t)rs * My + y0, dline0 = (size_t)(data_compact ? rs : r) * My + y0;
+    float acc[SPMM_TY];
+    #pragma unroll
+    for (int t = 0; t < SPMM_TY; ++t) acc[t] = 0.0f;
+    int any = 0;
+    int w0[2], w1[2], nw;
+    if (LC < 0 || (full && (cb - ca) + 2 * LC + 1 >= C)) { w0[0] = -32768; w1[0] = 32767; nw = 1; }
+    else if (!full) { w0[0] = ca - LC; w1[0] = cb + LC; nw = 1; }
+    else if (ca - LC < 0) { w0[0] = 0; w1[0] = cb + LC; w0[1] = ca - LC + C; w1[1] = C - 1; nw = 2; }
+    else if (cb + LC >= C) { w0[0] = ca - LC; w1[0] = C - 1; w0[1] = 0; w1[1] = cb + LC - C; nw = 2; }
+    else { w0[0] = ca - LC; w1[0] = cb + LC; nw = 1; }
+    for (int d = 0; d < NR; ++d) {
+        const int rl = r - d;
+        if (rl < 0) break;
+        const int b0 = bptr[rl * P + p], b1 = bptr[rl * P + p + 1];
+        for (int w = 0; w < nw; ++w) {
+            const int i0 = lower_bound_s(fc0, b0, b1, w0[w]);
+            const int i1 = lower_bound_s(fc0, i0, b1, w1[w] + 1);
+            for (int it = i0; it < i1; it += ls) {
+                const int i = it + lid;
+                barrier(CLK_LOCAL_MEM_FENCE);
+                for (int cc = 0; cc < ls; ++cc) V[cc * lw + lid] = 0.0f;
+                int kk = -1;
+                if (i < i1 && d < (int)fnr[i]) {
+                    spot_t sp;
+                    const int as = fa[i];
+                    spot_setup(&sp, k0 + fk[i], as & 0x7fff, as >> 15, r, P, SPOT_PASS);
+                    if (sp.active) {
+                        kk = fk[i];
+                        const int2 cr = spot_bins(&sp, fc0[i], LC, C, e_lo, de, full);
+                        for (int m = full ? -1 : 0; m <= (full ? 1 : 0); ++m) {
+                            const int a0 = max(cr.x + m * C, ca), a1 = min(cr.y + m * C, cb);
+                            for (int cc = a0; cc <= a1; ++cc)
+                                V[(cc - ca) * lw + lid] = spot_entry(&sp, e_lo + ((float)cc + 0.5f) * de, de, full);
+                        }
+                    }
+                }
+                lk[lid] = kk;
+                barrier(CLK_LOCAL_MEM_FENCE);
+                const int nu = min(ls, i1 - it);
+                if (c <= cb) {
+                    __local const float *Vc = V + lid * lw;
+                    for (int u = 0; u < nu; ++u) {
+                        const float v = Vc[u];
+                        if (v == 0.0f) continue;
+                        const int k = lk[u];
+                        any = 1;
+                        #pragma unroll
+                        for (int t = 0; t < SPMM_TY; ++t)
+                            if (t < ny) acc[t] += v * sino[(sline0 + t) * Kstride + k];
+                    }
+                }
+            }
+        }
+    }
+    if (c <= cb && any) {
+        #pragma unroll
+        for (int t = 0; t < SPMM_TY; ++t)
+            if (t < ny) data[(dline0 + t) * (size_t)(C * P) + (size_t)c * P + p] += acc[t];
+    }
+}
+
+// ---- products with the translations contiguous (transposed operands) ----
+// dst[rl, x, y] = src[row, y, x] (y < My, x < Wn; 0 for My <= y < MyP), row = omegas[rs0 + rl] (use_map) or rs0 + rl.
+// Local size (32, 8); range (round_up(Wn, 32), 8 ceil(MyP / 32), rows).
+__kernel void spots_transpose(__global const float *src, __global float *dst, __global const int *omegas,
+                              const int use_map, const int rs0, const int My, const int MyP, const int W, const int Wn)
+{
+    __local float tile[32][33];
+    const int lx = get_local_id(0), ly = get_local_id(1);
+    const int x0 = get_group_id(0) * 32, y0 = get_group_id(1) * 32, rl = get_group_id(2);
+    const int row = use_map ? omegas[rs0 + rl] : rs0 + rl;
+    for (int j = ly; j < 32; j += 8) {
+        const int y = y0 + j, x = x0 + lx;
+        tile[j][lx] = (y < My && x < Wn) ? src[((size_t)row * My + y) * W + x] : 0.0f;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (int j = ly; j < 32; j += 8) {
+        const int x = x0 + j, y = y0 + lx;
+        if (x < Wn && y < MyP) dst[((size_t)rl * Wn + x) * MyP + y] = tile[lx][j];
+    }
+}
+
+// spots_forward_v reading the batch's sinogram rows transposed: sT[rs - rs0, k, y] (Kb columns, MyP >= every y0 +
+// SPMM_TY, zero padded), SPMM_TY a multiple of 4. Rows rs0 .. rs0 + get_num_groups(2) / P - 1.
+__kernel void spots_forward_vt(
+    __global const float *sT, __global float *data,
+    __global const int *bptr, __global const int *fk, __global const ushort *fa, __global const short *fc0,
+    __global const uchar *fnr,
+    __global const int *omegas, const int use_om, const int data_compact,
+    const int My, const int C, const int P, const int Kb, const int MyP, const int rs0, const int k0, const int NR,
+    const int LC, const float e_lo, const float de, const int full,
+    SPOT_ARGS, __local float *V, __local int *lk)
+{
+    const int lid = get_local_id(0), ls = get_local_size(0), lw = ls + 1;
+    const int ca = get_group_id(0) * ls, cb = min(ca + ls, C) - 1;
+    const int c = ca + lid;
+    const int y0 = get_group_id(1) * SPMM_TY;
+    const int rl = get_group_id(2) / P, p = get_group_id(2) % P;
+    const int rs = rs0 + rl;
+    const int r = use_om ? omegas[rs] : rs;
+    const int ny = min(SPMM_TY, My - y0);
+    const size_t dline0 = (size_t)(data_compact ? rs : r) * My + y0;
+    __global const float *srow = sT + (size_t)rl * Kb * MyP + y0;
+    float4 acc[SPMM_TY / 4];
+    #pragma unroll
+    for (int t = 0; t < SPMM_TY / 4; ++t) acc[t] = (float4)(0.0f);
+    int any = 0;
+    int w0[2], w1[2], nw;
+    if (LC < 0 || (full && (cb - ca) + 2 * LC + 1 >= C)) { w0[0] = -32768; w1[0] = 32767; nw = 1; }
+    else if (!full) { w0[0] = ca - LC; w1[0] = cb + LC; nw = 1; }
+    else if (ca - LC < 0) { w0[0] = 0; w1[0] = cb + LC; w0[1] = ca - LC + C; w1[1] = C - 1; nw = 2; }
+    else if (cb + LC >= C) { w0[0] = ca - LC; w1[0] = C - 1; w0[1] = 0; w1[1] = cb + LC - C; nw = 2; }
+    else { w0[0] = ca - LC; w1[0] = cb + LC; nw = 1; }
+    for (int d = 0; d < NR; ++d) {
+        const int rlo = r - d;
+        if (rlo < 0) break;
+        const int b0 = bptr[rlo * P + p], b1 = bptr[rlo * P + p + 1];
+        for (int w = 0; w < nw; ++w) {
+            const int i0 = lower_bound_s(fc0, b0, b1, w0[w]);
+            const int i1 = lower_bound_s(fc0, i0, b1, w1[w] + 1);
+            for (int it = i0; it < i1; it += ls) {
+                const int i = it + lid;
+                barrier(CLK_LOCAL_MEM_FENCE);
+                for (int cc = 0; cc < ls; ++cc) V[cc * lw + lid] = 0.0f;
+                int kk = -1;
+                if (i < i1 && d < (int)fnr[i]) {
+                    spot_t sp;
+                    const int as = fa[i];
+                    spot_setup(&sp, k0 + fk[i], as & 0x7fff, as >> 15, r, P, SPOT_PASS);
+                    if (sp.active) {
+                        kk = fk[i];
+                        const int2 cr = spot_bins(&sp, fc0[i], LC, C, e_lo, de, full);
+                        for (int m = full ? -1 : 0; m <= (full ? 1 : 0); ++m) {
+                            const int a0 = max(cr.x + m * C, ca), a1 = min(cr.y + m * C, cb);
+#ifdef SPOTS_EDGE
+                            float F0[SMAX], F1[SMAX];
+                            if (a0 <= a1) spot_edge(&sp, a0, C, e_lo, de, full, F0);
+                            for (int cc = a0; cc <= a1; ++cc) {
+                                spot_edge(&sp, cc + 1, C, e_lo, de, full, F1);
+                                V[(cc - ca) * lw + lid] = spot_bin(&sp, F0, F1, de);
+                                for (int s = 0; s < SMAX; ++s) F0[s] = F1[s];
+                            }
+#else
+                            for (int cc = a0; cc <= a1; ++cc)
+                                V[(cc - ca) * lw + lid] = spot_entry(&sp, e_lo + ((float)cc + 0.5f) * de, de, full);
+#endif
+                        }
+                    }
+                }
+                lk[lid] = kk;
+                barrier(CLK_LOCAL_MEM_FENCE);
+                const int nu = min(ls, i1 - it);
+                if (c <= cb) {
+                    __local const float *Vc = V + lid * lw;
+                    for (int u = 0; u < nu; ++u) {
+                        const float v = Vc[u];
+                        if (v == 0.0f) continue;
+                        __global const float *s4 = srow + (size_t)lk[u] * MyP;
+                        any = 1;
+                        #pragma unroll
+                        for (int t = 0; t < SPMM_TY / 4; ++t) acc[t] += v * vload4(t, s4);
+                    }
+                }
+            }
+        }
+    }
+    if (c <= cb && any) {
+        __global float *o = data + dline0 * (size_t)(C * P) + (size_t)c * P + p;
+        #pragma unroll
+        for (int t = 0; t < SPMM_TY / 4; ++t) {
+            if (4 * t < ny) o[(size_t)(4 * t) * C * P] += acc[t].s0;
+            if (4 * t + 1 < ny) o[(size_t)(4 * t + 1) * C * P] += acc[t].s1;
+            if (4 * t + 2 < ny) o[(size_t)(4 * t + 2) * C * P] += acc[t].s2;
+            if (4 * t + 3 < ny) o[(size_t)(4 * t + 3) * C * P] += acc[t].s3;
+        }
+    }
+}
+
+// spots_adjoint (trimmed eta loops) reading the data rows transposed: dT[rs - rs0, j, y] (C P columns, MyP as above).
+__kernel void spots_adjoint_t(
+    __global const float *dT, __global float *sino, const float alpha,
+    __global const int *aptr, __global const ushort *aa, __global const ushort *ar, __global const short *ac0,
+    __global const uchar *anr,
+    __global const int *omegas, const int use_om,
+    const int My, const int C, const int P, const int Kstride, const int Kb, const int MyP, const int rs0,
+    const int k0, const int NR, const int LC, const float e_lo, const float de, const int full,
+    SPOT_ARGS)
+{
+    const int k = get_global_id(0);
+    const int y0 = get_group_id(1) * SPMM_TY;
+    const int rl = get_group_id(2);
+    const int rs = rs0 + rl;
+    if (k >= Kb) return;
+    const int r = use_om ? omegas[rs] : rs;
+    const int ny = min(SPMM_TY, My - y0);
+    const size_t sline0 = (size_t)rs * My + y0;
+    const int CP = C * P;
+    __global const float *drow = dT + (size_t)rl * CP * MyP + y0;
+    float4 acc[SPMM_TY / 4];
+    #pragma unroll
+    for (int t = 0; t < SPMM_TY / 4; ++t) acc[t] = (float4)(0.0f);
+    const int e = aptr[k + 1];
+    for (int i = lower_bound_us(ar, aptr[k], e, r - NR + 1); i < e && (int)ar[i] <= r; ++i) {
+        if (r - (int)ar[i] >= (int)anr[i]) continue;
+        const int as = aa[i];
+        const int a = as & 0x7fff;
+        spot_t sp;
+        spot_setup(&sp, k0 + k, a, as >> 15, r, P, SPOT_PASS);
+        if (!sp.active) continue;
+        const int p = ax_ring[a];
+        const int2 cr = spot_bins(&sp, ac0[i], LC, C, e_lo, de, full);
+#ifdef SPOTS_EDGE
+        float F0[SMAX], F1[SMAX];
+        if (cr.x <= cr.y) spot_edge(&sp, cr.x, C, e_lo, de, full, F0);
+#endif
+        for (int cc = cr.x; cc <= cr.y; ++cc) {
+            const int c = full ? ((cc % C) + C) % C : cc;
+#ifdef SPOTS_EDGE
+            spot_edge(&sp, cc + 1, C, e_lo, de, full, F1);
+            const float v = spot_bin(&sp, F0, F1, de);
+            for (int s = 0; s < SMAX; ++s) F0[s] = F1[s];
+#else
+            const float v = spot_entry(&sp, e_lo + ((float)c + 0.5f) * de, de, full);
+#endif
+            if (v == 0.0f) continue;
+            __global const float *d4 = drow + (size_t)(c * P + p) * MyP;
+            #pragma unroll
+            for (int t = 0; t < SPMM_TY / 4; ++t) acc[t] += v * vload4(t, d4);
+        }
+    }
+    __global float *o = sino + sline0 * Kstride + k;
+    #pragma unroll
+    for (int t = 0; t < SPMM_TY / 4; ++t) {
+        if (4 * t < ny) o[(size_t)(4 * t) * Kstride] = alpha * acc[t].s0;
+        if (4 * t + 1 < ny) o[(size_t)(4 * t + 1) * Kstride] = alpha * acc[t].s1;
+        if (4 * t + 2 < ny) o[(size_t)(4 * t + 2) * Kstride] = alpha * acc[t].s2;
+        if (4 * t + 3 < ny) o[(size_t)(4 * t + 3) * Kstride] = alpha * acc[t].s3;
+    }
+}
+
+// spots_forward_vt with NYT y tiles in one work-group (local size (ls, NYT)): a candidate is set up once per group
+// (work-items (u, 0), parameters in local memory) and its entries for the tile's eta bins are split among the
+// work-items (u, 0..NYT-1) in contiguous pieces (edges shared within a piece: the same values as spots_forward_vt);
+// work-item (c, yt) accumulates y tile yt. Range (round_up(C, ls), NYT n_ygroups, rows * P).
+__kernel void spots_forward_vt2(
+    __global const float *sT, __global float *data,
+    __global const int *bptr, __global const int *fk, __global const ushort *fa, __global const short *fc0,
+    __global const uchar *fnr,
+    __global const int *omegas, const int use_om, const int data_compact,
+    const int My, const int C, const int P, const int Kb, const int MyP, const int rs0, const int k0, const int NR,
+    const int LC, const float e_lo, const float de, const int full,
+    SPOT_ARGS, __local float *V, __local int *lk, __local spot_t *lsp, __local int *lcr)
+{
+    const int lid = get_local_id(0), ls = get_local_size(0), lw = ls + 1;
+    const int yt = get_local_id(1), nyt = get_local_size(1);
+    const int ca = get_group_id(0) * ls, cb = min(ca + ls, C) - 1;
+    const int c = ca + lid;
+    const int y0 = (get_group_id(1) * nyt + yt) * SPMM_TY;
+    const int rl = get_group_id(2) / P, p = get_group_id(2) % P;
+    const int rs = rs0 + rl;
+    const int r = use_om ? omegas[rs] : rs;
+    const int ny = min(SPMM_TY, My - y0);
+    const size_t dline0 = (size_t)(data_compact ? rs : r) * My + y0;
+    __global const float *srow = sT + (size_t)rl * Kb * MyP + y0;
+    float4 acc[SPMM_TY / 4];
+    #pragma unroll
+    for (int t = 0; t < SPMM_TY / 4; ++t) acc[t] = (float4)(0.0f);
+    int any = 0;
+    int w0[2], w1[2], nw;
+    if (LC < 0 || (full && (cb - ca) + 2 * LC + 1 >= C)) { w0[0] = -32768; w1[0] = 32767; nw = 1; }
+    else if (!full) { w0[0] = ca - LC; w1[0] = cb + LC; nw = 1; }
+    else if (ca - LC < 0) { w0[0] = 0; w1[0] = cb + LC; w0[1] = ca - LC + C; w1[1] = C - 1; nw = 2; }
+    else if (cb + LC >= C) { w0[0] = ca - LC; w1[0] = C - 1; w0[1] = 0; w1[1] = cb + LC - C; nw = 2; }
+    else { w0[0] = ca - LC; w1[0] = cb + LC; nw = 1; }
+    for (int d = 0; d < NR; ++d) {
+        const int rlo = r - d;
+        if (rlo < 0) break;
+        const int b0 = bptr[rlo * P + p], b1 = bptr[rlo * P + p + 1];
+        for (int w = 0; w < nw; ++w) {
+            const int i0 = lower_bound_s(fc0, b0, b1, w0[w]);
+            const int i1 = lower_bound_s(fc0, i0, b1, w1[w] + 1);
+            for (int it = i0; it < i1; it += ls) {
+                barrier(CLK_LOCAL_MEM_FENCE);
+                if (yt == 0) {
+                    const int i = it + lid;
+                    int kk = -1;
+                    if (i < i1 && d < (int)fnr[i]) {
+                        spot_t sp;
+                        const int as = fa[i];
+                        spot_setup(&sp, k0 + fk[i], as & 0x7fff, as >> 15, r, P, SPOT_PASS);
+                        if (sp.active) {
+                            kk = fk[i];
+                            const int2 cr = spot_bins(&sp, fc0[i], LC, C, e_lo, de, full);
+                            lcr[2 * lid] = cr.x;
+                            lcr[2 * lid + 1] = cr.y;
+                        }
+                        lsp[lid] = sp;
+                    }
+                    lk[lid] = kk;
+                }
+                barrier(CLK_LOCAL_MEM_FENCE);
+                // entries of candidate lid: bins of the tile in nyt contiguous pieces, piece yt here
+                for (int cc = yt; cc < ls; cc += nyt) V[cc * lw + lid] = 0.0f;
+                barrier(CLK_LOCAL_MEM_FENCE);
+                if (lk[lid] >= 0) {
+                    spot_t sp = lsp[lid];
+                    const int cx = lcr[2 * lid], cy = lcr[2 * lid + 1];
+                    for (int m = full ? -1 : 0; m <= (full ? 1 : 0); ++m) {
+                        const int a0 = max(cx + m * C, ca), a1 = min(cy + m * C, cb);
+                        if (a0 > a1) continue;
+                        const int len = (a1 - a0 + nyt) / nyt;            // ceil((a1 - a0 + 1) / nyt)
+                        const int q0 = a0 + yt * len, q1 = min(a1, q0 + len - 1);
+                        float F0[SMAX], F1[SMAX];
+                        if (q0 <= q1) spot_edge(&sp, q0, C, e_lo, de, full, F0);
+                        for (int cc = q0; cc <= q1; ++cc) {
+                            spot_edge(&sp, cc + 1, C, e_lo, de, full, F1);
+                            V[(cc - ca) * lw + lid] = spot_bin(&sp, F0, F1, de);
+                            for (int s = 0; s < SMAX; ++s) F0[s] = F1[s];
+                        }
+                    }
+                }
+                barrier(CLK_LOCAL_MEM_FENCE);
+                const int nu = min(ls, i1 - it);
+                if (c <= cb && ny > 0) {
+                    __local const float *Vc = V + lid * lw;
+                    for (int u = 0; u < nu; ++u) {
+                        const float v = Vc[u];
+                        if (v == 0.0f) continue;
+                        __global const float *s4 = srow + (size_t)lk[u] * MyP;
+                        any = 1;
+                        #pragma unroll
+                        for (int t = 0; t < SPMM_TY / 4; ++t) acc[t] += v * vload4(t, s4);
+                    }
+                }
+            }
+        }
+    }
+    if (c <= cb && any && ny > 0) {
+        __global float *o = data + dline0 * (size_t)(C * P) + (size_t)c * P + p;
+        #pragma unroll
+        for (int t = 0; t < SPMM_TY / 4; ++t) {
+            if (4 * t < ny) o[(size_t)(4 * t) * C * P] += acc[t].s0;
+            if (4 * t + 1 < ny) o[(size_t)(4 * t + 1) * C * P] += acc[t].s1;
+            if (4 * t + 2 < ny) o[(size_t)(4 * t + 2) * C * P] += acc[t].s2;
+            if (4 * t + 3 < ny) o[(size_t)(4 * t + 3) * C * P] += acc[t].s3;
+        }
+    }
+}
+
+#ifndef SPOTS_NYA
+#define SPOTS_NYA 4
+#endif
+// Adjoint with one work-group per (orientation k, row, block of ls * SPOTS_NYA y lines): the lanes set up k's chunks
+// at this row (one chunk per lane), enumerate their eta bins (prefix sum in local memory), compute the entries ls at
+// a time (one bin per lane: the same entry functions as the other kernels, so still the exact transpose) and apply
+// each entry to their y lines of the transposed data dT (rows, C P, MyP): coalesced reads, every entry computed once
+// per row and y block (spots_adjoint_t computes it once per y tile). Range (Kb ls, n_yblocks, rows), local (ls, 1, 1).
+__kernel void spots_adjoint_g(
+    __global const float *dT, __global float *sino, const float alpha,
+    __global const int *aptr, __global const ushort *aa, __global const ushort *ar, __global const short *ac0,
+    __global const uchar *anr,
+    __global const int *omegas, const int use_om,
+    const int My, const int C, const int P, const int Kstride, const int Kb, const int MyP, const int rs0,
+    const int k0, const int NR, const int LC, const float e_lo, const float de, const int full,
+    SPOT_ARGS, __local spot_t *lsp, __local int *lpre, __local int *lcx, __local int *lrow, __local float *lv,
+    __local int *lidx)
+{
+    const int lid = get_local_id(0), ls = get_local_size(0);
+    const int k = get_group_id(0);
+    const int yb = get_group_id(1) * ls * SPOTS_NYA + lid;
+    const int rl = get_group_id(2);
+    const int rs = rs0 + rl;
+    const int r = use_om ? omegas[rs] : rs;
+    const int CP = C * P;
+    __global const float *drow = dT + (size_t)rl * CP * MyP + yb;
+    float acc[SPOTS_NYA];
+    #pragma unroll
+    for (int t = 0; t < SPOTS_NYA; ++t) acc[t] = 0.0f;
+    const int e = aptr[k + 1];
+    const int ib = lower_bound_us(ar, aptr[k], e, r - NR + 1);
+    const int ie = lower_bound_us(ar, ib, e, r + 1);
+    for (int i0 = ib; i0 < ie; i0 += ls) {
+        const int nc = min(ls, ie - i0);
+        int nb = 0;
+        if (lid < nc) {
+            const int i = i0 + lid;
+            if (r - (int)ar[i] < (int)anr[i]) {
+                spot_t sp;
+                const int as = aa[i];
+                const int a = as & 0x7fff;
+                spot_setup(&sp, k0 + k, a, as >> 15, r, P, SPOT_PASS);
+                if (sp.active) {
+                    const int2 cr = spot_bins(&sp, ac0[i], LC, C, e_lo, de, full);
+                    nb = max(0, cr.y - cr.x + 1);
+                    lcx[lid] = cr.x;
+                    lrow[lid] = ax_ring[a];
+                    lsp[lid] = sp;
+                }
+            }
+        }
+        lpre[lid] = nb;
+        barrier(CLK_LOCAL_MEM_FENCE);
+        for (int o = 1; o < ls; o <<= 1) {               // inclusive prefix sum of the bin counts
+            const int add = lid >= o ? lpre[lid - o] : 0;
+            barrier(CLK_LOCAL_MEM_FENCE);
+            lpre[lid] += add;
+            barrier(CLK_LOCAL_MEM_FENCE);
+        }
+        const int T = lpre[nc - 1];
+        for (int q0 = 0; q0 < T; q0 += ls) {
+            const int q = q0 + lid;
+            float v = 0.0f;
+            int idx = 0;
+            if (q < T) {
+                int lo = 0, hi = nc - 1;                   // chunk j: the first with lpre[j] > q
+                while (lo < hi) {
+                    const int m = (lo + hi) >> 1;
+                    if (lpre[m] > q) hi = m; else lo = m + 1;
+                }
+                const int cc = lcx[lo] + q - (lo ? lpre[lo - 1] : 0);
+                const int c = full ? ((cc % C) + C) % C : cc;
+                spot_t sp = lsp[lo];
+#ifdef SPOTS_EDGE
+                float F0[SMAX], F1[SMAX];
+                spot_edge(&sp, cc, C, e_lo, de, full, F0);
+                spot_edge(&sp, cc + 1, C, e_lo, de, full, F1);
+                v = spot_bin(&sp, F0, F1, de);
+#else
+                v = spot_entry(&sp, e_lo + ((float)c + 0.5f) * de, de, full);
+#endif
+                idx = c * P + lrow[lo];
+            }
+            lv[lid] = v;
+            lidx[lid] = idx;
+            barrier(CLK_LOCAL_MEM_FENCE);
+            const int nu = min(ls, T - q0);
+            for (int u = 0; u < nu; ++u) {
+                const float w = lv[u];
+                if (w == 0.0f) continue;
+                __global const float *dl = drow + (size_t)lidx[u] * MyP;
+                #pragma unroll
+                for (int t = 0; t < SPOTS_NYA; ++t)
+                    if (yb + t * ls < My) acc[t] += w * dl[t * ls];
+            }
+            barrier(CLK_LOCAL_MEM_FENCE);
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);                      // lpre / lsp of this block read by every lane
+    }
+    #pragma unroll
+    for (int t = 0; t < SPOTS_NYA; ++t) {
+        const int y = yb + t * ls;
+        if (y < My) sino[((size_t)rs * My + y) * Kstride + k] = alpha * acc[t];
     }
 }
