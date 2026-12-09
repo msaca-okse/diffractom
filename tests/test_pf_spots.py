@@ -11,24 +11,24 @@ def _context():
     return cl_context()
 
 
-def _setup(angle_range=(0, 360), n_omega=30):
+def _setup(angle_range=(0, 360), n_omega=30, eta_sign=1):
     from diffractom import Material, OrientationSet
     mat = Material.from_lattice_parameters(a=4.05, b=4.05, c=4.05, alpha=90, beta=90, gamma=90, crystal_system="cubic",
                                            wavelength_A=0.35, hkl_list=np.array([[1, 1, 1], [2, 0, 0], [2, 2, 0]]))
     cfg = {"Nx": 20, "Ny": 20, "translations": np.arange(21), "rotation_axis_position": (21 - 1) / 2 - 0.5,
            "rotation_angles": np.deg2rad(angle_range[0] + (np.arange(n_omega) + 0.5) * (angle_range[1] - angle_range[0])
                                          / n_omega),
-           "rotation_motion": "continuous", "eta_angles": np.deg2rad((np.arange(36) + 0.5) * 10), "energy": 12.398 / 0.35,
+           "rotation_motion": "continuous", "eta_angles": eta_sign * np.deg2rad((np.arange(36) + 0.5) * 10), "energy": 12.398 / 0.35,
            "eta_0_direction": [0, -1, 0]}
     np.random.seed(5)
     mats = OrientationSet.random_fundamental_zone(30, "cubic", np.deg2rad(4.0)).matrices
     return cfg, mat, mats
 
 
-def _operator(pf_mode, sigma_deg=4.0, angle_range=(0, 360), n_omega=30, **kw):
+def _operator(pf_mode, sigma_deg=4.0, angle_range=(0, 360), n_omega=30, eta_sign=1, **kw):
     from diffractom import OrientationSet, SinglePhaseForwardOperator
     ctx, queue = _context()
-    cfg, mat, mats = _setup(angle_range, n_omega)
+    cfg, mat, mats = _setup(angle_range, n_omega, eta_sign)
     grid = OrientationSet.from_matrices(mats, np.deg2rad(sigma_deg))
     kw.setdefault("max_gb", 1e-4)
     return SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, normalized=True, pf_mode=pf_mode,
@@ -161,9 +161,21 @@ def test_spots_subsets():
     np.testing.assert_allclose(adj_sum, adj, rtol=1e-4, atol=1e-5 * np.abs(adj).max())
 
 
+@pytest.mark.parametrize("angle_range, eta_sign", [((360, 0), 1), ((0, 360), -1), ((180, 0), -1)])
+def test_spots_decreasing_angles(angle_range, eta_sign):
+    """A scan in the negative sense (the same rotations as increasing angles about the reversed axis) and decreasing
+    eta angles (eta' = -eta about -eta_90_direction)."""
+    rng = np.random.default_rng(3)
+    a = _operator("sparse", angle_range=angle_range, eta_sign=eta_sign, quadrature_tol=1e-3)
+    b = _operator("spots", angle_range=angle_range, eta_sign=eta_sign, quadrature_tol=1e-3)
+    assert b.pf_mode == "spots"
+    assert b.pf_spots.flipped == (angle_range[1] < angle_range[0]) and b.pf_spots.eta_flipped == (eta_sign < 0)
+    x = (rng.random(a.coeff_shape) * a.support_mask()[None]).astype(np.float32)
+    da, db = a.direct(x), b.direct(x)
+    assert np.linalg.norm(db - da) / np.linalg.norm(da) < 5e-3
+
+
 def test_spots_refuses():
-    with pytest.raises(NotImplementedError):
-        _operator("spots", angle_range=(360, 0))                 # decreasing rotation angles
     with pytest.raises(NotImplementedError):
         _operator("spots", window_parallax=dict(windows=np.deg2rad([[8.0, 9.0], [9.3, 10.3], [13.5, 14.5]]),
                                                 sigma=np.deg2rad(0.05), distance=1000.0))

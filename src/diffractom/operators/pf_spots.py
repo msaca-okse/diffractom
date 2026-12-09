@@ -64,12 +64,19 @@ class SpotPF:
             return False
         nodes = np.asarray(op.angles_subdivided, np.float64).reshape(R, S)
         lo, hi = nodes.min(axis=1), nodes.max(axis=1)
-        return R <= 1 or bool(np.all(np.diff(lo) > 0) and np.all(np.diff(hi) > 0))
+        return R <= 1 or bool(np.all(np.diff(lo) > 0) and np.all(np.diff(hi) > 0)) or SpotPF._decreasing(nodes)
 
-    def __init__(self, op, nr=NR_DEFAULT):
+    @staticmethod
+    def _decreasing(nodes):
+        """Whether the bins' node ranges decrease strictly (a scan in the negative sense)."""
+        lo, hi = nodes.min(axis=1), nodes.max(axis=1)
+        return len(nodes) > 1 and bool(np.all(np.diff(lo) < 0) and np.all(np.diff(hi) < 0))
+
+    def __init__(self, op, nr=NR_DEFAULT, local=False):
         self.op = weakref.proxy(op)
         q = self.q = op.queue
         self.nr = int(nr)
+        self.local = bool(local)     # the local-basis operator's variant: strips in, strips out (SPOTS_LOCAL)
         R, S = int(op.N_Omega), int(op.N_Omega_subdivisions)
         if R > 65535:
             raise ValueError("pf_mode='spots' supports up to 65535 rotation bins")
@@ -81,6 +88,17 @@ class SpotPF:
                                                (op.rotation_axis, op.eta_0_direction, op.eta_90_direction,
                                                 op.beam_direction))
         nodes = np.asarray(op.angles_subdivided, np.float64).reshape(R, S)
+        # decreasing eta angles (e.g. a left-handed pair of eta directions upgraded to 0.4 keys): eta' = -eta about
+        # d90' = -d90 (phi' = -phi), the bins in the same order; the kernels need increasing eta
+        e0, e1 = (float(v) for v in op.eta_angle_range)
+        self.eta_flipped = e1 < e0
+        if self.eta_flipped:
+            self.d90, e0, e1 = -self.d90, -e0, -e1
+        # decreasing angles: the same rotations as the increasing angles -w about -kd (Rotation.from_rotvec(w kd));
+        # the spot intervals and bin runs below need increasing angles
+        self.flipped = self._decreasing(nodes)
+        if self.flipped:
+            nodes, self.kd = -nodes, -self.kd
         self.span = np.stack([nodes.min(axis=1), nodes.max(axis=1)], axis=1)
         if R > 1 and not (np.all(np.diff(self.span[:, 0]) > 0) and np.all(np.diff(self.span[:, 1]) > 0)):
             raise NotImplementedError("pf_mode='spots' needs increasing rotation angles")
@@ -89,7 +107,6 @@ class SpotPF:
         theta = (op.axis_two_theta_cpu if op.reflection_two_theta
                  else np.asarray(op.two_theta_peaks)[self._axis_ring()]).astype(np.float64) / 2.0
         self.theta = theta
-        e0, e1 = (float(v) for v in op.eta_angle_range)
         self.C, self.P = int(op.N_eta), int(op.N_peaks)
         self.e_lo, self.de = e0, (e1 - e0) / self.C
         self.full = abs((e1 - e0) - 2 * np.pi) < 1e-6
@@ -111,6 +128,8 @@ class SpotPF:
         # orientation and row: entries once, coalesced reads). Al1050 OB12 on an L40S: vt2 / g 0.25 / 0.16 s per
         # product, vt / t 0.38 / 0.28 s (prototypes/pf_spots/ab_spots.py).
         self.fwd_variant, self.adj_variant = "vt2", "g"
+        self.nyt_max = 4           # vt2: y tiles per work-group (at most; entries computed once per group)
+        self.nya = SPOTS_NYA       # g: y lines per lane (a work-group covers ls_g * nya lines)
         self._build_kernels()
         self.batches = []
         self._scr, self._dT_key = {}, None
@@ -124,9 +143,15 @@ class SpotPF:
         src = Path(__file__).with_name("pf_spots.cl").read_text() if source is None else source
         names = ("spots_forward", "spots_adjoint", "spots_forward_tiled", "spots_adjoint_l", "spots_forward_l",
                  "spots_forward_v", "spots_forward_vt", "spots_adjoint_t", "spots_transpose", "spots_forward_vt2", "spots_adjoint_g")
+        if self.local:
+            names = names + ("spots_scatter_strips",)
         kern = {}
         for ty in sorted({int(self.ty), int(self.ty_a)}):
             options = [f"-DSPMM_TY={ty}", f"-DSMAX={self.S}", *op.pf_cut_options]
+            if self.local:
+                options.append("-DSPOTS_LOCAL")
+            if self.nya != SPOTS_NYA:
+                options.append(f"-DSPOTS_NYA={int(self.nya)}")
             if self.trim:
                 options.append("-DSPOTS_TRIM")
             if self.edge:
@@ -138,6 +163,7 @@ class SpotPF:
             kern[ty] = _PROGRAMS[key]
         kf, ka = kern[int(self.ty)], kern[int(self.ty_a)]
         self.k_adj_g = ka["spots_adjoint_g"]
+        self.k_scatter = kf.get("spots_scatter_strips")
         (self.k_fwd, self.k_fwd_t, self.k_fwd_l, self.k_fwd_v, self.k_fwd_vt, self.k_tr, self.k_fwd_vt2) = (
             kf[n] for n in ("spots_forward", "spots_forward_tiled", "spots_forward_l", "spots_forward_v",
                             "spots_forward_vt", "spots_transpose", "spots_forward_vt2"))
@@ -158,7 +184,7 @@ class SpotPF:
         self.tiled = wg(self.k_fwd_t) >= self.ls_t and self.ls_t * (self.spot_bytes + 8) <= lm
         self.fwd_v_ok = wg(self.k_fwd_v) >= self.ls_t and 4 * self.ls_t * (self.ls_t + 2) <= lm
         # vt2: NYT y tiles per work-group (local size (ls_t, NYT))
-        self.nyt = int(max(1, min(4, -(-My // int(self.ty)), wg(self.k_fwd_vt2) // self.ls_t)))
+        self.nyt = int(max(1, min(self.nyt_max, -(-My // int(self.ty)), wg(self.k_fwd_vt2) // self.ls_t)))
         self.t_ok = (int(self.ty) % 4 == 0 and int(self.ty_a) % 4 == 0 and self.fwd_v_ok
                      and wg(self.k_fwd_vt) >= self.ls_t)
         # entry lists in local memory (E per work-item, 8 bytes each)
@@ -357,9 +383,10 @@ class SpotPF:
                 op.intens_gpu.data, np.int32(bool(op.normalized)), op.kfac_gpu_or_dummy().data,
                 np.int32(op.ring_factors is not None), self.frames.data, self.ow.data]
 
-    def forward(self, ib, sino, Kstride, data, omegas=None, n_rows=None):
+    def forward(self, ib, sino, Kstride, data, omegas=None, n_rows=None, fill=None):
         """data[r] += PF_batch(ib) sino[r] for all angles, or for the angles omegas (a device int32 array; sino rows
-        compact: row s is angle omegas[s]; data compact too when it has fewer rows than N_Omega)."""
+        compact: row s is angle omegas[s]; data compact too when it has fewer rows than N_Omega). fill(sT, rs0, nrows):
+        writes the transposed rows itself instead of sino (local basis: from the strips; "vt" / "vt2" only)."""
         op = self.op
         b = self.batches[ib]
         CP = self.C * self.P
@@ -390,7 +417,10 @@ class SpotPF:
             sT = self._scratch("sT", rb * Kb * MyP)
             for rs0 in range(0, Rs, rb):
                 nrows = min(rb, Rs - rs0)
-                self._transpose(sino, sT, om, 0, rs0, nrows, Kstride, Kb, MyP)
+                if fill is None:
+                    self._transpose(sino, sT, om, 0, rs0, nrows, Kstride, Kb, MyP)
+                else:
+                    fill(sT, rs0, nrows)
                 self.k_fwd_vt2(self.q, (-(-self.C // lt) * lt, nyt * nyg, nrows * self.P), (lt, nyt, 1),
                                sT.data, data.data, b["bptr"].data, b["fk"].data, b["fa"].data, b["fc0"].data,
                                b["fnr"].data, om.data, np.int32(omegas is not None),
@@ -407,7 +437,10 @@ class SpotPF:
             sT = self._scratch("sT", rb * Kb * MyP)
             for rs0 in range(0, Rs, rb):
                 nrows = min(rb, Rs - rs0)
-                self._transpose(sino, sT, om, 0, rs0, nrows, Kstride, Kb, MyP)
+                if fill is None:
+                    self._transpose(sino, sT, om, 0, rs0, nrows, Kstride, Kb, MyP)
+                else:
+                    fill(sT, rs0, nrows)
                 self.k_fwd_vt(self.q, (-(-self.C // lt) * lt, -(-My // self.ty), nrows * self.P), (lt, 1, 1),
                               sT.data, data.data, b["bptr"].data, b["fk"].data, b["fa"].data, b["fc0"].data,
                               b["fnr"].data, om.data, np.int32(omegas is not None),
@@ -417,6 +450,8 @@ class SpotPF:
                               np.float32(self.de), np.int32(self.full), *self._spot_args(),
                               cl.LocalMemory(4 * lt * (lt + 1)), cl.LocalMemory(4 * lt))
             return
+        if fill is not None:
+            raise NotImplementedError("pf_mode='spots' with the local basis needs the 'vt' or 'vt2' forward kernel")
         if fv == "v" and self.fwd_v_ok:
             lt = self.ls_t
             self.k_fwd_v(self.q, (-(-self.C // lt) * lt, -(-int(op.My) // self.ty), Rs * self.P), (lt, 1, 1),
@@ -442,8 +477,9 @@ class SpotPF:
                    np.int32(Kstride), np.int32(b["k0"]), np.int32(self.nr), np.int32(b["LC"]),
                    np.float32(self.e_lo), np.float32(self.de), np.int32(self.full), *self._spot_args())
 
-    def adjoint(self, ib, data, sino, Kstride, alpha, omegas=None, n_rows=None):
-        """sino[r] = alpha PF_batch(ib)^T data[r] (rows as in forward)."""
+    def adjoint(self, ib, data, sino, Kstride, alpha, omegas=None, n_rows=None, local=None):
+        """sino[r] = alpha PF_batch(ib)^T data[r] (rows as in forward). local: the local basis's strip arguments
+        (kptr, W, soff, off, R) of the batch: sino is then its strips (written only inside them; "g" only)."""
         op = self.op
         b = self.batches[ib]
         Rs = int(op.N_Omega) if omegas is None else int(n_rows)
@@ -463,15 +499,18 @@ class SpotPF:
                 self._dT_key = key if rb >= Rs else None
                 if self.adj_variant == "g":
                     lg = self.ls_g
-                    self.k_adj_g(self.q, (Kb * lg, -(-My // (lg * SPOTS_NYA)), nrows), (lg, 1, 1),
+                    self.k_adj_g(self.q, (Kb * lg, -(-My // (lg * self.nya)), nrows), (lg, 1, 1),
                                  dT.data, sino.data, np.float32(alpha), b["aptr"].data, b["aa"].data, b["ar"].data,
                                  b["ac0"].data, b["anr"].data, om.data, np.int32(omegas is not None), np.int32(My),
                                  np.int32(self.C), np.int32(self.P), np.int32(Kstride), np.int32(Kb), np.int32(MyP),
                                  np.int32(rs0), np.int32(b["k0"]), np.int32(self.nr), np.int32(b["LC"]),
                                  np.float32(self.e_lo), np.float32(self.de), np.int32(self.full), *self._spot_args(),
                                  cl.LocalMemory(lg * self.spot_bytes), cl.LocalMemory(4 * lg), cl.LocalMemory(4 * lg),
-                                 cl.LocalMemory(4 * lg), cl.LocalMemory(4 * lg), cl.LocalMemory(4 * lg))
+                                 cl.LocalMemory(4 * lg), cl.LocalMemory(4 * lg), cl.LocalMemory(4 * lg),
+                                 *(() if local is None else local))
                     continue
+                if local is not None:
+                    raise NotImplementedError("pf_mode='spots' with the local basis needs the 'g' adjoint kernel")
                 self.k_adj_t(self.q, (-(-Kb // self.ls) * self.ls, -(-My // self.ty_a), nrows), (self.ls, 1, 1),
                              dT.data, sino.data, np.float32(alpha), b["aptr"].data, b["aa"].data, b["ar"].data,
                              b["ac0"].data, b["anr"].data, om.data, np.int32(omegas is not None), np.int32(My),
@@ -479,6 +518,8 @@ class SpotPF:
                              np.int32(rs0), np.int32(b["k0"]), np.int32(self.nr), np.int32(b["LC"]),
                              np.float32(self.e_lo), np.float32(self.de), np.int32(self.full), *self._spot_args())
             return
+        if local is not None:
+            raise NotImplementedError("pf_mode='spots' with the local basis needs the 'g' adjoint kernel")
         if self.adj_variant == "local" and self.adj_l_ok:
             My, ls = int(op.My), self.ls_l
             groups = -(-b["Kb"] // ls) * Rs

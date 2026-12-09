@@ -933,7 +933,11 @@ __kernel void spots_adjoint_g(
     const int My, const int C, const int P, const int Kstride, const int Kb, const int MyP, const int rs0,
     const int k0, const int NR, const int LC, const float e_lo, const float de, const int full,
     SPOT_ARGS, __local spot_t *lsp, __local int *lpre, __local int *lcx, __local int *lrow, __local float *lv,
-    __local int *lidx)
+    __local int *lidx
+#ifdef SPOTS_LOCAL
+    , __global const int *kptr, __global const int *pW, __global const int *psoff, __global const int *poff, const int R
+#endif
+    )
 {
     const int lid = get_local_id(0), ls = get_local_size(0);
     const int k = get_group_id(0);
@@ -942,6 +946,18 @@ __kernel void spots_adjoint_g(
     const int rs = rs0 + rl;
     const int r = use_om ? omegas[rs] : rs;
     const int CP = C * P;
+#ifdef SPOTS_LOCAL
+    // local basis: sino = the batch's patch strips; skip y blocks that no strip of orientation k reaches at angle r
+    {
+        const int ylo = get_group_id(1) * ls * SPOTS_NYA, yhi = ylo + ls * SPOTS_NYA;
+        int hit = 0;
+        for (int pp = kptr[k]; pp < kptr[k + 1]; ++pp) {
+            const int o = poff[(size_t)pp * R + r];
+            hit |= (o < yhi) & (o + pW[pp] > ylo);
+        }
+        if (!hit) return;                              // uniform over the work-group
+    }
+#endif
     __global const float *drow = dT + (size_t)rl * CP * MyP + yb;
     float acc[SPOTS_NYA];
     #pragma unroll
@@ -1016,9 +1032,45 @@ __kernel void spots_adjoint_g(
         }
         barrier(CLK_LOCAL_MEM_FENCE);                      // lpre / lsp of this block read by every lane
     }
+#ifdef SPOTS_LOCAL
+    // the value of line y goes to every strip of orientation k that holds it (the transpose of the scatter's sum)
+    for (int t = 0; t < SPOTS_NYA; ++t) {
+        const int y = yb + t * ls;
+        if (y >= My) continue;
+        const float v = alpha * acc[t];
+        for (int pp = kptr[k]; pp < kptr[k + 1]; ++pp) {
+            const int Wp = pW[pp], j = y - poff[(size_t)pp * R + r];
+            if (j >= 0 && j < Wp) sino[psoff[pp] + (size_t)r * Wp + j] = v;
+        }
+    }
+#else
     #pragma unroll
     for (int t = 0; t < SPOTS_NYA; ++t) {
         const int y = yb + t * ls;
         if (y < My) sino[((size_t)rs * My + y) * Kstride + k] = alpha * acc[t];
     }
+#endif
 }
+
+#ifdef SPOTS_LOCAL
+// Local basis, forward: the batch's patch strips summed per orientation into the transposed sinogram
+// sT[rl, k, y] (y < MyP, 0 outside the strips and for y >= My), row rl = angle omegas[rs0 + rl] (use_om) or rs0 + rl.
+// Range (round_up(MyP, ls), Kb, rows).
+__kernel void spots_scatter_strips(__global const float *strips, __global float *sT,
+                                   __global const int *kptr, __global const int *pW, __global const int *psoff,
+                                   __global const int *poff, __global const int *omegas, const int use_om,
+                                   const int rs0, const int R, const int My, const int MyP, const int Kb)
+{
+    const int y = get_global_id(0), k = get_global_id(1), rl = get_global_id(2);
+    if (y >= MyP) return;
+    const int r = use_om ? omegas[rs0 + rl] : rs0 + rl;
+    float v = 0.0f;
+    if (y < My) {
+        for (int pp = kptr[k]; pp < kptr[k + 1]; ++pp) {
+            const int Wp = pW[pp], j = y - poff[(size_t)pp * R + r];
+            if (j >= 0 && j < Wp) v += strips[psoff[pp] + (size_t)r * Wp + j];
+        }
+    }
+    sT[((size_t)rl * Kb + k) * MyP + y] = v;
+}
+#endif
