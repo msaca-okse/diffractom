@@ -338,3 +338,61 @@ def null_model(op, loss, n_iter=80, support="fov", verbose=False):
             history.append({"iteration": it + 1, "fitted_per_point": f})
             print(f"[null model {it + 1}] fitted deviance per point {f:.4f}", flush=True)
     return NullModel(d.reshape(op.Ny, op.Nx), p.reshape(dshape[2:]), s, dshape, history)
+
+
+def coarse_deviance(b, mu, gain=None, weights=None, background=None, rows=None, rotation_bins=1, eta_bins=1,
+                    translation_bins=1, eps_counts=1e-3, per_point=True):
+    """The Poisson deviance in a COARSE common space, so that fits with different binning (or different models of the
+    same data) are scored on the same counts: data and expected counts converted to photons (b / g, (max(mu, 0) + bg)
+    / g), summed over blocks of rotation_bins x translation_bins x eta_bins cells (sums of Poisson counts are
+    Poisson), then the deviance of the sums. A coarse cell counts only if every fine cell in it has weight != 0 (the
+    weights mark valid cells here; their values are not used), and a coarse angle block only if all its angles are in
+    `rows` (None: all). The data shape must be (N_Omega, My, N_eta, N_rings); incomplete blocks at the end are left
+    out. Use the same coarse cell size in degrees for every fit that is compared (e.g. 1 x 1 deg in rotation x eta:
+    rotation_bins = 1 deg / rotation bin width, eta_bins = 1 deg / eta bin width).
+    Returns the deviance (per coarse point with per_point)."""
+    b, mu = _host(b), _host(mu)
+    if b.ndim != 4:
+        raise ValueError("coarse_deviance needs the data shape (N_Omega, My, N_eta, N_rings)")
+    NO, My, NE, NR = b.shape
+    ko, kt, ke = int(rotation_bins), int(translation_bins), int(eta_bins)
+    no, ny, ne = NO // ko, My // kt, NE // ke
+    shape = tuple(b.shape)
+
+    def full(a, dflt):
+        if a is None:
+            return np.full((1, 1, 1), dflt, np.float64)
+        h = _per_row(_host(a), shape, "coarse_deviance")
+        return h.reshape(h.shape[:-1] + (NE, NR)) if h.ndim >= 1 else h
+    g, w, bg = full(gain, 1.0), full(weights, 1.0), full(background, 0.0)
+    pick = lambda a, i: a[i] if a.ndim == 4 else a       # data-shaped arrays per angle, the others as they are
+
+    rmask = np.ones(NO, bool)
+    if rows is not None:
+        r = np.asarray(rows)
+        rmask = np.zeros(NO, bool)
+        rmask[np.flatnonzero(r) if r.dtype == bool else r.astype(np.int64)] = True
+    total, count = 0.0, 0
+    for c in range(no):
+        idx = np.arange(c * ko, (c + 1) * ko)
+        if not rmask[idx].all():
+            continue
+        d = np.zeros((ny, ne, NR))
+        m = np.zeros((ny, ne, NR))
+        valid = np.ones((ny, ne, NR), bool)
+        for i in idx:
+            gi = np.broadcast_to(pick(g, i), (My, NE, NR))[:ny * kt, :ne * ke]
+            wi = np.broadcast_to(pick(w, i), (My, NE, NR))[:ny * kt, :ne * ke]
+            bgi = np.broadcast_to(pick(bg, i), (My, NE, NR))[:ny * kt, :ne * ke]
+            bi = b[i, :ny * kt, :ne * ke].astype(np.float64)
+            mi = np.maximum(mu.reshape(shape)[i, :ny * kt, :ne * ke].astype(np.float64), 0.0) + bgi
+            blk = lambda a: a.reshape(ny, kt, ne, ke, NR).sum((1, 3))
+            d += blk(bi / gi)
+            m += blk(mi / gi)
+            valid &= (wi != 0).reshape(ny, kt, ne, ke, NR).all((1, 3))
+        m += eps_counts
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t = m - d + np.where(d > 0, d * np.log(np.where(d > 0, d, 1.0) / m), 0.0)
+        total += float(t[valid].sum())
+        count += int(valid.sum())
+    return total / max(count, 1) if per_point else total
