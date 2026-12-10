@@ -171,3 +171,170 @@ def poisson_best_scale(b, mu, gain=None, weights=None, background=None, rows=Non
             break
         s = s_new
     return float(s)
+
+
+_NULL_KERNELS = r"""
+#pragma OPENCL EXTENSION cl_khr_fp64 : enable
+#define PER(a, p, i) ((p) ? (a)[(i) % (p)] : 0.0f)
+// per (angle, translation) oy: G = sum_k (w/g) p_k b / mu, H = sum_k (w/g) p_k   (mu = s p_k + bg + eps g)
+__kernel void null_rows(__global const float *b, __global const float *s, __global const float *p,
+                        __global const float *w, const ulong pw, __global const float *g, const ulong pg,
+                        __global const float *bg, const ulong pbg, const float eps, const ulong NK, const ulong row,
+                        __global double *G, __global double *H, const ulong noy)
+{
+    const ulong oy = get_global_id(0);
+    if (oy >= noy) return;
+    double gs = 0.0, hs = 0.0;
+    const float so = s[oy];
+    for (ulong k = 0; k < NK; k++) {
+        const ulong i = oy * NK + k;
+        const float wi = pw ? w[i % pw] : 1.0f;
+        if (wi == 0.0f) continue;
+        const float gi = pg ? g[i % pg] : 1.0f;
+        const double mu = (double)so * p[k] + PER(bg, pbg, i) + (double)eps * gi;
+        const double c = (double)wi / gi * p[k];
+        gs += c * b[i] / mu;
+        hs += c;
+    }
+    G[oy] = gs;
+    H[oy] = hs;
+}
+// per segment k, over the fitted angles: N = sum (w/g) s b / mu, D = sum (w/g) s
+__kernel void null_cols(__global const float *b, __global const float *s, __global const float *p,
+                        __global const float *w, const ulong pw, __global const float *g, const ulong pg,
+                        __global const float *bg, const ulong pbg, const float eps, const ulong NK, const ulong My,
+                        __global const uchar *fit, const ulong NO, __global double *N, __global double *D)
+{
+    const ulong k = get_global_id(0);
+    if (k >= NK) return;
+    double ns = 0.0, ds = 0.0;
+    for (ulong o = 0; o < NO; o++) {
+        if (!fit[o]) continue;
+        for (ulong y = 0; y < My; y++) {
+            const ulong oy = o * My + y, i = oy * NK + k;
+            const float wi = pw ? w[i % pw] : 1.0f;
+            if (wi == 0.0f) continue;
+            const float gi = pg ? g[i % pg] : 1.0f;
+            const double mu = (double)s[oy] * p[k] + PER(bg, pbg, i) + (double)eps * gi;
+            const double c = (double)wi / gi * s[oy];
+            ns += c * b[i] / mu;
+            ds += c;
+        }
+    }
+    N[k] = ns;
+    D[k] = ds;
+}
+"""
+
+
+class NullModel:
+    """The texture-free model of a fit (null_model): density (Ny, Nx) x profile (data_shape[2:]), and its prediction
+    in the operator's data units (A x convention: the background not included)."""
+
+    def __init__(self, density, profile, sino, data_shape, history):
+        self.density, self.profile, self._sino = density, profile, sino
+        self.data_shape = tuple(data_shape)
+        self.history = history
+
+    def prediction(self):
+        """(N_Omega, My, N_eta, N_rings) float32: s(omega, y) p(eta, ring)."""
+        n_seg = int(np.prod(self.data_shape[2:]))
+        return (self._sino[:, :, None] * self.profile.reshape(1, 1, n_seg)).astype(np.float32).reshape(self.data_shape)
+
+
+def null_model(op, loss, n_iter=80, support="fov", verbose=False):
+    """The null model of the model comparisons: a texture-free sample, the per-voxel density d (Ny, Nx) times ONE
+    (eta, ring) profile p shared by all voxels and angles (powder rings with whatever intensity and eta variation the
+    data have),
+
+        mu(omega, y, eta, ring) = (R d)(omega, y) p(eta, ring) + background,
+
+    R the parallel projection of the operator's geometry (op.angles, cor_offset, image_width). Fitted by EM (maximum
+    Poisson likelihood, alternating p and d; multiplicative, d >= 0 on the support) on the loss's fitted angles: the
+    loss's data, gain, weights and background (a Poisson loss; SparseCounts data are densified). The texture model
+    should beat it on held-out angles; the ratio of the two held-out deviances is the reports' "texture gain".
+
+    Returns a NullModel: .prediction() (data shape, the A x convention), .density, .profile, .history (verbose:
+    the fitted deviance per point every 10 iterations). GPU memory: the data (4 bytes per point) and the periodic weights;
+    the sums in double precision."""
+    import pyopencl as cl
+    import pyopencl.array as clarray
+    from .operators.parallel_radon import ParallelRadon
+    from .optimization.prox import support_mask_to_gpu
+    from .utils.arrays import flat_data_shape, per_point_host
+    q = op.queue
+    dshape = tuple(op.data_shape)
+    NO, My, NK = flat_data_shape(dshape)
+    b = np.ascontiguousarray(np.asarray(loss.b, np.float32).reshape(NO, My, NK))
+    fit = np.zeros(NO, bool)
+    fit[loss.fitted_rows()] = True
+
+    def per(a):
+        if a is None:
+            return clarray.zeros(q, 1, np.float32), 0
+        h = per_point_host(_host(a), dshape, "null_model")
+        return clarray.to_device(q, h), h.size
+    (w, pw), (g, pg), (bg, pbg) = per(loss.weights), per(getattr(loss, "gain", None)), \
+        per(getattr(loss, "background", None))
+    eps = np.float32(getattr(loss, "eps_counts", 1e-3))
+    Rd = ParallelRadon(q, (op.Nx, op.Ny), op.angles, My, image_width=op.image_width, detector_width=float(My),
+                       detector_shift=op.cor_offset, angle_weights=1.0)
+    npx = op.Nx * op.Ny
+    sm = support_mask_to_gpu(q, op, support)
+    inside = np.ones(npx, bool) if sm is None else sm.get().astype(bool)
+    img = clarray.zeros(q, (npx, 4), np.float32)
+    sino = clarray.zeros(q, (NO, My, 4), np.float32)
+
+    def fwd(d):
+        h = np.zeros((npx, 4), np.float32)
+        h[:, 0] = d
+        img.set(h)
+        Rd.forward(img, sino, 4)
+        return np.ascontiguousarray(sino.get()[:, :, 0], np.float64)
+
+    def bwd(sv):
+        h = np.zeros((NO, My, 4), np.float32)
+        h[:, :, 0] = sv
+        sino.set(h)
+        Rd.backward(sino, img, 4)
+        return img.get()[:, 0].astype(np.float64)
+
+    prg = cl.Program(op.ctx, _NULL_KERNELS).build()
+    k_rows, k_cols = cl.Kernel(prg, "null_rows"), cl.Kernel(prg, "null_cols")
+    b_d = clarray.to_device(q, b.ravel())
+    fit_d = clarray.to_device(q, fit.astype(np.uint8))
+    s_d = clarray.empty(q, NO * My, np.float32)
+    p_d = clarray.empty(q, NK, np.float32)
+    G = clarray.empty(q, NO * My, np.float64)
+    H = clarray.empty(q, NO * My, np.float64)
+    Nn = clarray.empty(q, NK, np.float64)
+    Dn = clarray.empty(q, NK, np.float64)
+    args_w = (w.data, np.uint64(pw), g.data, np.uint64(pg), bg.data, np.uint64(pbg), eps, np.uint64(NK))
+
+    d = inside.astype(np.float64)
+    s = fwd(d)
+    bgh = np.zeros(1) if pbg == 0 else np.resize(bg.get(), My * NK).reshape(My, NK)
+    p = np.maximum((b[fit] - bgh).mean((0, 1)), 1e-6) / max(s[fit].mean(), 1e-9)
+    loc = 64
+    history = []
+    for it in range(int(n_iter)):
+        s_d.set(s.astype(np.float32).ravel())
+        p_d.set(p.astype(np.float32))
+        k_cols(q, (-(-NK // loc) * loc,), (loc,), b_d.data, s_d.data, p_d.data, *args_w, np.uint64(My), fit_d.data,
+               np.uint64(NO), Nn.data, Dn.data)
+        num, den = Nn.get(), Dn.get()
+        p = np.where(den > 0, p * num / np.maximum(den, 1e-300), p)
+        p_d.set(p.astype(np.float32))
+        k_rows(q, (-(-NO * My // loc) * loc,), (loc,), b_d.data, s_d.data, p_d.data, *args_w, np.uint64(My * NK),
+               G.data, H.data, np.uint64(NO * My))
+        Gh = G.get().reshape(NO, My) * fit[:, None]
+        Hh = H.get().reshape(NO, My) * fit[:, None]
+        den_x = bwd(Hh)
+        d = np.where(inside & (den_x > 0), d * bwd(Gh) / np.maximum(den_x, 1e-300), 0.0)
+        s = fwd(d)
+        if verbose and ((it + 1) % 10 == 0 or it + 1 == n_iter):   # a host pass over the data: only when asked
+            m = NullModel(d.reshape(op.Ny, op.Nx), p.reshape(dshape[2:]), s, dshape, None)
+            f = loss(m.prediction(), per_point=True)
+            history.append({"iteration": it + 1, "fitted_per_point": f})
+            print(f"[null model {it + 1}] fitted deviance per point {f:.4f}", flush=True)
+    return NullModel(d.reshape(op.Ny, op.Nx), p.reshape(dshape[2:]), s, dshape, history)
