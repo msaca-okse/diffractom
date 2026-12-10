@@ -64,6 +64,35 @@ def quadrature_sigma_min(op):
     return hi
 
 
+
+def _memory_plan(op, b, weights, gain, background):
+    """The GPU memory a refinement needs beyond the operator, checked before anything is allocated: the data (unless
+    given on the GPU) and the host weights, gain and background (PoissonTerm's copies), the prediction and the
+    gradient and curvature buffers (lent to the default refit), and two coefficient arrays (x on the GPU and the
+    refit's z). Raises MemoryError when that does not fit in the free memory (NVML, else the device size minus the
+    operator's buffers) after the solvers' margin. Returns {"data_gb", "coefficient_gb", "free_gb"}."""
+    from ..optimization.spdhg_poisson import MARGIN_GB
+    from ..utils.device_memory import free_device_bytes
+    gb = 1024 ** 3
+    n = int(np.prod(op.data_shape))
+    need = (0 if isinstance(b, clarray.Array) else 4 * n) + 3 * 4 * n
+    for a in (weights, gain, background):
+        if a is not None and not isinstance(a, clarray.Array):
+            need += 4 * int(np.size(a))
+    coef = 2 * 4 * int(np.prod(op.coeff_shape))
+    dev = op.queue.device
+    free = dev.global_mem_size - op.device_bytes()
+    nvml = free_device_bytes(dev)
+    if nvml is not None:
+        free = min(free, nvml)
+    free -= int(MARGIN_GB * gb)
+    plan = {"data_gb": need / gb, "coefficient_gb": coef / gb, "free_gb": free / gb}
+    if need + coef > free:
+        raise MemoryError(f"OrientationRefiner: the data-sized arrays need {need / gb:.2f} GB and two coefficient "
+                          f"arrays {coef / gb:.2f} GB, {free / gb:.2f} GB free after a {MARGIN_GB} GB margin "
+                          f"(the refinement's gradient buffers come on top); bin the data or use a larger GPU")
+    return plan
+
 class OrientationRefiner:
     """Gauss-Newton steps on the orientations and widths of op's basis (module docstring)."""
 
@@ -98,6 +127,7 @@ class OrientationRefiner:
             self.sig_lo = float(check_radians(sigma_min, "sigma_min"))
         self.op = op
         self.q = op.queue
+        self.memory_plan = _memory_plan(op, b, weights, gain, background)
         self.pt = PoissonTerm(self.q, op.data_shape, b, weights, gain, background, fit_rows, eps_counts)
         self.grad = PFGradient(op, hessian=True)
         self.max_rot = float(check_radians(max_rot, "max_rot"))
@@ -114,6 +144,19 @@ class OrientationRefiner:
         self._r = clarray.empty(self.q, tuple(op.data_shape), np.float32)
         self._c = clarray.empty(self.q, tuple(op.data_shape), np.float32)
         self.history = []
+
+    def _shared_loss(self):
+        """The refiner's Poisson loss with the data (and data-sized gain, weights or background) replaced by the
+        refiner's float32 GPU copies, so that the refit does not upload a second copy (same values: bitwise the
+        same fit)."""
+        from ..optimization.losses import Poisson
+        L, pt = self.poisson_loss, self.pt
+        if pt.storage != "float32":
+            return L
+        n = int(np.prod(pt.dshape))
+        dev = lambda a, p, host: a if (host is not None and p == n) else host
+        return Poisson(pt.b, gain=dev(pt.g, pt.pg, L.gain), weights=dev(pt.w, pt.pw, L.weights),
+                       background=dev(pt.bg, pt.pbg, L.background), rows=L.rows, eps_counts=L.eps_counts)
 
     def _dev(self, x):
         if isinstance(x, clarray.Array):
@@ -178,12 +221,15 @@ class OrientationRefiner:
         return info
 
     def run(self, x, solve=None, n_steps=None, epochs=5, tol=5e-3, patience=2, max_steps=20, callback=None,
-            verbose=False):
+            verbose=False, refit_options=None):
         """Refinement steps [Gauss-Newton step, then x = solve(x)] from the coefficients x; returns the new x.
 
         solve: the coefficient refit (x -> new x). Default: `epochs` SPDHG epochs of the refiner's Poisson loss,
         SPDHG(op, loss).run(epochs, x0=x), a new solver every step (the refiner must have been built from a Poisson
-        loss). Any other: e.g. lambda x: OSEM(op, loss).run(3, x0=x).
+        loss). The default refit shares the refiner's GPU copy of the data and lends it the refiner's prediction
+        and gradient buffers (SPDHGPoisson.run's workspace), so a refinement needs about as much GPU memory as the
+        fit itself; refit_options: keyword arguments of that SPDHG (e.g. support=, subsets=, rho=).
+        Any other: e.g. lambda x: OSEM(op, loss).run(3, x0=x) (it allocates its own arrays).
         n_steps: the number of steps. Default (None): until the deviance on the fitted angles after the refit falls
         by less than tol (relative) in `patience` steps in a row, at most max_steps. On Al1050 (3 % basis from the
         1 deg ODF level) it stopped after 10 and 12 steps in two runs, at a held-out deviance of 72.5 and 72.4
@@ -196,8 +242,12 @@ class OrientationRefiner:
             if self.poisson_loss is None:
                 raise ValueError("run() needs solve= when the refiner was not built from a Poisson loss")
             from ..optimization.solvers import SPDHG
-            loss = self.poisson_loss
-            solve = lambda x: SPDHG(self.op, loss).run(int(epochs), x0=x)
+            loss = self._shared_loss()
+            opts = dict(refit_options or {})
+            ws = (self.pred, self._r, self._c)
+            solve = lambda x: SPDHG(self.op, loss, **opts).run(int(epochs), x0=x, workspace=ws)
+        elif refit_options:
+            raise ValueError("refit_options apply to the default refit only (solve=None)")
         steps = int(max_steps) if n_steps is None else int(n_steps)
         f_prev, small = self.loss(x), 0
         for t in range(steps):

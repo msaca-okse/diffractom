@@ -118,3 +118,56 @@ def poisson_deviance(b, mu, gain=None, weights=None, background=None, rows=None,
     if per_point:
         return total / max(count, 1)
     return total
+
+
+def poisson_best_scale(b, mu, gain=None, weights=None, background=None, rows=None, eps_counts=1e-3, tol=1e-10,
+                       max_iter=50):
+    """The global scale s >= 0 that minimizes the Poisson deviance of s * mu (poisson_deviance, same arguments; mu =
+    A x, the background not scaled) over the angles `rows`: Newton's method on the convex function of s.
+
+    Solvers stop with the overall scale of x off its optimum (SPDHG on the ID11 datasets, 2026-12-10: 1.27 on a Ni
+    superalloy, held-out deviance -5 %; -18 % on NMC), and this scalar, chosen on the fitted angles, removes that
+    without a tunable parameter: x *= poisson_best_scale(b, A x, ..., rows=fitted). Returns a float (1.0 when mu
+    is zero on those angles)."""
+    from .utils.arrays import flat_data_shape
+    b, mu = _host(b), _host(mu)
+    shape = tuple(b.shape) if b.ndim >= 3 else tuple(mu.shape)
+    dshape = flat_data_shape(shape)
+    b, mu = b.reshape(dshape), mu.reshape(dshape)
+    g = _per_row(_host(gain), shape, "gain")
+    w = _per_row(_host(weights), shape, "weights")
+    bg = _per_row(_host(background), shape, "background")
+    if rows is None:
+        idx = np.arange(dshape[0])
+    else:
+        r = np.asarray(rows)
+        idx = np.flatnonzero(r) if r.dtype == bool else r.astype(np.int64)
+    terms = []
+    for a in idx:      # per angle: (w/g, p, c, b) of the counted points, float64
+        ga = np.asarray(1.0 if g is None else (g[a] if g.ndim == 3 else g), np.float64)
+        wa = np.asarray(1.0 if w is None else (w[a] if w.ndim == 3 else w), np.float64)
+        ba = np.asarray(0.0 if bg is None else (bg[a] if bg.ndim == 3 else bg), np.float64)
+        shp = mu[a].shape
+        wg = np.broadcast_to(wa / ga, shp)
+        keep = wg != 0
+        terms.append((wg[keep], np.maximum(mu[a].astype(np.float64), 0.0)[keep],
+                      (np.broadcast_to(ba, shp) + eps_counts * np.broadcast_to(ga, shp))[keep],
+                      b[a].astype(np.float64)[keep]))
+    if not any(t[1].any() for t in terms):
+        return 1.0
+    s = 1.0
+    for _ in range(int(max_iter)):
+        d1 = d2 = 0.0
+        for wg, p, c, bb in terms:
+            m = s * p + c
+            d1 += float((wg * p * (1.0 - bb / m)).sum())
+            d2 += float((wg * p * p * bb / (m * m)).sum())
+        if d2 <= 0.0:
+            break
+        step = d1 / d2
+        s_new = max(s - step, 0.2 * s)      # stay positive (Newton from the right of a convex function)
+        if abs(s_new - s) <= tol * s:
+            s = s_new
+            break
+        s = s_new
+    return float(s)
