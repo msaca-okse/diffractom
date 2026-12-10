@@ -77,3 +77,35 @@ def gain_from_pairs(a, b, axis=None, max_mean=None):
     if max_mean is not None:
         ok &= m <= max_mean
     return np.where(ok, v, 0).sum(axis=axis) / np.where(ok, m, 0).sum(axis=axis)
+
+
+def median_background(b, rotation_bins, eta_bins, rows=None):
+    """A background per (translation, eta, ring) that does not depend on the rotation angle: the median over the
+    rotation of coarse cells (rotation_bins x eta_bins fine bins summed), divided by the cell size and spread evenly
+    over the fine eta bins inside. Diffraction spots occupy a few rotation bins of a cell's history, the diffuse
+    background all of them, so the median ignores the spots. Summing first matters at fine binning: a fine bin holds
+    about one count, and the median of such small integers is biased low (ID11 open data 2026-12-10: ~1 x 1 deg cells).
+
+    b: (N_Omega, My, N_eta, N_rings) counts (or data units, background in the same units); rotation_bins, eta_bins:
+    the cell size in fine bins (N_eta must be a multiple of eta_bins; incomplete rotation blocks at the end are left
+    out); rows: the angles whose cells enter the median (bool (N_Omega,) or indices; e.g. the fitted angles; a block
+    enters only if all its angles do). Returns (My, N_eta, N_rings) float32, per fine rotation bin."""
+    b = np.asarray(b)
+    if b.ndim != 4:
+        raise ValueError("median_background needs b shaped (N_Omega, My, N_eta, N_rings)")
+    NO, My, NE, NR = b.shape
+    ko, ke = int(rotation_bins), int(eta_bins)
+    if NE % ke:
+        raise ValueError(f"N_eta = {NE} is not a multiple of eta_bins = {ke}")
+    noc = NO // ko
+    use = np.ones(NO, bool)
+    if rows is not None:
+        r = np.asarray(rows)
+        use = np.zeros(NO, bool)
+        use[np.flatnonzero(r) if r.dtype == bool else r.astype(np.int64)] = True
+    keep = use[:noc * ko].reshape(noc, ko).all(1)
+    if not keep.any():
+        raise ValueError("no complete rotation block among the rows")
+    cells = np.stack([b[c * ko:(c + 1) * ko].reshape(ko, My, NE // ke, ke, NR).sum((0, 3), dtype=np.float64)
+                      for c in np.flatnonzero(keep)])
+    return np.repeat(np.median(cells, axis=0) / (ko * ke), ke, axis=1).astype(np.float32)

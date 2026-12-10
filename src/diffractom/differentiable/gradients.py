@@ -57,6 +57,7 @@ class PFGradient:
         if self.local:
             self.k_scatter = cl.Kernel(cl.Program(op.ctx, _STRIP_SCATTER).build(), "strips_to_sino")
         self.dummy = clarray.zeros(self.q, (1,), np.float32)
+        self.dummy_i = clarray.zeros(self.q, (1,), np.int32)
         self.dv = {}
         self._alloc()
 
@@ -107,10 +108,21 @@ class PFGradient:
         self._dw = (get(("axis_tilt_w", 0)), get(("axis_tilt_w", 1)))
         return get("eta_offset"), get(("axis_tilt", 0)), get(("axis_tilt", 1)), get("two_theta")
 
-    def _project(self, c, ib):
+    def _project(self, c, ib, m=None):
         """The projections of batch ib's coefficients into op.coeffs_sino_C (R, My, K_batch_max) (local layout: into
-        self.sino, the patches' strips added at their detector offsets)."""
+        self.sino, the patches' strips added at their detector offsets). m: those of the angles of subset m only
+        (compact: row s = angle omega_subsets[m][s])."""
         op = self.op
+        if m is not None:
+            b = op.batches[ib]
+            k0, Kb, Kmax = b["k_start"], b["K_batch"], op.K_batch_max
+            if op.projector == "fft":
+                op._sub_radon[m].forward(c, k0, Kb, op.coeffs_sino_C, Kmax)
+            else:
+                nch = op._radon_channels(Kb)
+                op.radon.gather(c, op._img_k, k0, Kb, Kmax, nch)
+                op._sub_radon[m].forward(op._img_k, op.coeffs_sino_C, Kmax, nch)
+            return op.coeffs_sino_C
         if self.local:
             lb = op.local_batches[ib]
             self.sino.fill(np.float32(0.0))
@@ -132,13 +144,14 @@ class PFGradient:
         op.radon.forward(op._img_k, op.coeffs_sino_C, Kmax)
         return op.coeffs_sino_C
 
-    def _spots_rows(self, ib, r, curv, sino, flags, dfe, dft1, dft2):
-        """pf_mode "spots": the rows (r, k) of batch ib into self.rows (spots_param_vjp)."""
+    def _spots_rows(self, ib, r, curv, sino, flags, dfe, dft1, dft2, om=None, Rs=None):
+        """pf_mode "spots": the rows (r, k) of batch ib into self.rows (spots_param_vjp); om, Rs: the angles of a
+        subset (device int32) and their number (compact rows)."""
         op, sp = self.op, self.op.pf_spots
         if sp.S != self.S_spots:
             raise RuntimeError("PFGradient: the operator's quadrature changed; build a new PFGradient")
         b = sp.batches[ib]
-        R, My, Kb = int(op.N_Omega), int(op.My), int(b["Kb"])
+        R, My, Kb = (int(op.N_Omega) if Rs is None else int(Rs)), int(op.My), int(b["Kb"])
         nch = 2 * int(op.N_axes)                  # active chunks of a row: at most one per signed pole
         lm = 4 * My + 20 * nch + 8 * self.ls
         if lm > self.q.device.local_mem_size:
@@ -149,11 +162,15 @@ class PFGradient:
                      np.int32(My), np.int32(Kb), np.int32(op.K_batch_max), np.int32(b["k0"]), np.int32(sp.C),
                      np.int32(sp.P), np.int32(sp.nr), np.int32(b["LC"]), np.float32(sp.e_lo), np.float32(sp.de),
                      np.int32(sp.full), np.int32(flags), *sp._spot_args(),
-                     cl.LocalMemory(4 * My), *(cl.LocalMemory(4 * nch) for _ in range(5)))
+                     cl.LocalMemory(4 * My), *(cl.LocalMemory(4 * nch) for _ in range(5)),
+                     (self.dummy_i if om is None else om).data, np.int32(om is not None))
 
-    def __call__(self, c, r, groups=PF_GROUPS, curv=None):
+    def __call__(self, c, r, groups=PF_GROUPS, curv=None, subset=None):
         """c: coefficients (K, Ny, Nx), r: dL/d data (N_Omega, My, N_eta, N_rings) (NumPy arrays are uploaded); curv: the
         loss's curvature per data point (data shape) for the Gauss-Newton blocks (hessian=True; default 1).
+        subset: m, the gradient of <r, A_m(c)> over the angles of the operator's omega subset m (set_omega_subsets),
+        with r and curv compact arrays of those angles' rows (op.subset_data_shape(m)): the sum over a partition of
+        the angles is the full gradient, and the data-sized temporaries of a caller shrink to one subset's rows.
         Returns a dict with the requested groups ("rot" (K, 3), "sigma" (K,), "eta_offset", "axis_tilt" (2,),
         "two_theta" (P,)) and "hess" (K, 4, 4) with hessian=True."""
         op, q = self.op, self.q
@@ -166,19 +183,29 @@ class PFGradient:
             up.append(c)
         else:
             check_device(c, op.coeff_shape, "c")
+        m = om = None
+        dsh = tuple(op.data_shape)
+        if subset is not None:
+            if self.local:
+                raise NotImplementedError("PFGradient(subset=...) needs the (K, Ny, Nx) coefficient layout")
+            m = op._subset(subset)
+            om = op._sub_omegas[m]
+            dsh = tuple(op.subset_data_shape(m))
         if not isinstance(r, clarray.Array):
-            r = clarray.to_device(q, as_host(r, op.data_shape, "r"))
+            r = clarray.to_device(q, as_host(r, dsh, "r"))
             up.append(r)
         else:
-            r = check_device(r, op.data_shape, "r")
+            r = check_device(r, dsh, "r")
         if self.hessian:
             if curv is None:
-                curv = clarray.empty(q, op.data_shape, np.float32)
+                curv = clarray.empty(q, dsh, np.float32)
                 curv.fill(np.float32(1.0))
                 up.append(curv)
             elif not isinstance(curv, clarray.Array):
-                curv = clarray.to_device(q, as_host(curv, op.data_shape, "curv"))
+                curv = clarray.to_device(q, as_host(curv, dsh, "curv"))
                 up.append(curv)
+            else:
+                check_device(curv, dsh, "curv")
         flags = (1 if "eta_offset" in groups else 0) | (2 if "axis_tilt" in groups else 0) | \
             (4 if "two_theta" in groups else 0)
         if self.spots:
@@ -186,12 +213,14 @@ class PFGradient:
         else:
             dv_eta, dv_t1, dv_t2, dv_tth = self._dv(groups)
         R, My, Kmax = int(op.N_Omega), int(op.My), op.K_batch_max
+        if m is not None:
+            R = dsh[0]
         per_k = np.zeros((op.K, self.NQ), np.float64)
         for ib, b in enumerate(op.batches):
             k0, Kb = b["k_start"], b["K_batch"]
-            sino = self._project(c, ib)
+            sino = self._project(c, ib, m)
             if self.spots:
-                self._spots_rows(ib, r, curv, sino, flags, dfe, dft1, dft2)
+                self._spots_rows(ib, r, curv, sino, flags, dfe, dft1, dft2, om, R if m is not None else None)
                 n = Kb * self.NQ
                 self.k_sum(q, (-(-n // 64) * 64,), (64,), self.rows.data, self.per_k.data, np.int32(R), np.int32(Kb))
                 per_k[k0:k0 + Kb] = self.per_k[:n].get().reshape(Kb, self.NQ)
@@ -211,6 +240,7 @@ class PFGradient:
                        self._dw[0], self._dw[1],
                        (op.axis_sin_gpu if getattr(op, "reflection_two_theta", False) else self.dummy).data,
                        (op.axis_cos_gpu if getattr(op, "reflection_two_theta", False) else self.dummy).data,
+                       (self.dummy_i if om is None else om).data, np.int32(om is not None),
                        *(op.wp_args() if hasattr(op, "wp_args") else []))
             n = Kb * self.NQ
             self.k_sum(q, (-(-n // 64) * 64,), (64,), self.rows.data, self.per_k.data, np.int32(R), np.int32(Kb))
