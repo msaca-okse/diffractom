@@ -22,7 +22,8 @@ output (5 arrays). Weights, gain and background: scalars or arrays that repeat a
 part of it, e.g. per (eta, ring)), as the dense solvers' broadcast forms; a full data-sized array would defeat the
 purpose and is refused.
 
-Iterates: not those of the dense SPDHG (that one starts with y = 0 on the empty cells); the same optimum.
+Start: y = -w / g on the cells with counts (the dense y = 0 there), z = A^T y. Iterates: not those of the dense
+SPDHG (that one also starts with y = 0 on the empty cells); the same optimum.
 """
 import time
 
@@ -55,7 +56,7 @@ __kernel void sp_dual(__global float *y, __global float *dy, __global const floa
         const ulong k = (ulong)ci[t] % row;
         const float wi = pv(w, pw, k, 1.0f);
         const float si = S[t];
-        float yn = 0.0f;
+        float yn = y[t];                       // no step (weight 0 or a row the operator does not reach): unchanged
         if (wi != 0.0f && si != 0.0f) {
             const float gi = pv(g, pg, k, 1.0f);
             const double c = (double)wi / (double)gi * (double)bv[t];
@@ -65,6 +66,16 @@ __kernel void sp_dual(__global float *y, __global float *dy, __global const floa
         }
         dy[t] = yn - y[t];
         y[t] = yn;
+    }
+}
+
+// the start: y = -w / g (the dense SPDHG's y = 0 on the cells with counts, shifted by the constant w / g)
+__kernel void sp_yinit(__global float *y, __global const int *ci, __global const float *w, const ulong pw,
+                       __global const float *g, const ulong pg, const ulong row, const ulong n)
+{
+    for (size_t t = get_global_id(0); t < n; t += get_global_size(0)) {
+        const ulong k = (ulong)ci[t] % row;
+        y[t] = -pv(w, pw, k, 1.0f) / pv(g, pg, k, 1.0f);
     }
 }
 
@@ -158,17 +169,23 @@ __kernel void sp_dev(__global const float *bv, __global const int *ci, __global 
 """
 
 
-def _periodic(q, a, row, name):
-    """A scalar / None or an array repeating along the data with a period dividing one angle's row: (device, period)."""
+def _periodic(q, a, dshape, name):
+    """None, a scalar, or an array that broadcasts along the trailing axes of the data without the angle axis
+    (shape dshape[j:], j >= 1, leading 1s allowed; or flat of that size): (device array, period)."""
     if a is None:
         return clarray.zeros(q, 1, np.float32), 0
-    h = np.ascontiguousarray(np.asarray(a.get() if isinstance(a, clarray.Array) else a, np.float32).ravel())
+    h = np.asarray(a.get() if isinstance(a, clarray.Array) else a, np.float32)
     if h.size == 1:
-        return clarray.to_device(q, h), 1
-    if h.size > row or row % h.size:
-        raise ValueError(f"{name}: SparseSPDHG takes a scalar or an array repeating along the data with a period "
-                         f"dividing one angle's row ({row} values, e.g. per (eta, ring)), not {h.size} values")
-    return clarray.to_device(q, h), h.size
+        return clarray.to_device(q, h.ravel()), 1
+    shp = h.shape
+    while len(shp) > 1 and shp[0] == 1:
+        shp = shp[1:]
+    tails = [tuple(dshape[j:]) for j in range(1, len(dshape))]
+    if not (shp in tails or (len(shp) == 1 and shp[0] in [int(np.prod(t)) for t in tails])):
+        raise ValueError(f"{name}: SparseSPDHG takes a scalar or an array that repeats along the data without the "
+                         f"angle axis (shape one of {tails}, or flat), not shape {h.shape}; a full data-sized array "
+                         f"would defeat the sparse storage")
+    return clarray.to_device(q, np.ascontiguousarray(h.ravel())), h.size
 
 
 class SparseSPDHG:
@@ -186,9 +203,11 @@ class SparseSPDHG:
         self._last = None
         self.support_gpu = support_mask_to_gpu(self.queue, operator, support)
         prg = cl.Program(operator.ctx, KERNELS).build()
-        self.k = {n: cl.Kernel(prg, n) for n in ("sp_dual", "sp_scatter", "sp_steps", "sp_fill", "sp_update",
+        self.k = {n: cl.Kernel(prg, n) for n in ("sp_dual", "sp_yinit", "sp_scatter", "sp_steps", "sp_fill", "sp_update",
                                                   "sp_tmin", "sp_tfinal", "sp_ones", "sp_dev")}
         self.state = None
+        self.tv = 0.0                  # for SPDHG.resolved / provenance (no TV here)
+        self.resident_used = ("x", "z", "T")
 
     def _order(self):
         perm = self.rng.permutation(self.M)
@@ -224,9 +243,9 @@ class SparseSPDHG:
         if b.shape[0] != dshape[0] or b.row != int(np.prod(dshape[1:])):
             raise ValueError(f"b has shape {b.shape}, the operator's data {dshape}")
         row = self.row = b.row
-        w, pw = _periodic(q, weights, row, "weights")
-        g, pg = _periodic(q, gain, row, "gain")
-        bg, pbg = _periodic(q, background, row, "background")
+        w, pw = _periodic(q, weights, dshape, "weights")
+        g, pg = _periodic(q, gain, dshape, "gain")
+        bg, pbg = _periodic(q, background, dshape, "background")
         if pw == 0:
             w = clarray.to_device(q, np.ones(1, np.float32))
             pw = 1
@@ -292,6 +311,17 @@ class SparseSPDHG:
             op.adjoint_cl(d, dz, subset=m)
             k["sp_tmin"](q, gx, None, T.data, dz.data, supp, npx, np.float32(p / gamma), np.int32(m == 0), nx)
         k["sp_tfinal"](q, gx, None, T.data, x.data, supp, npx, nx)
+        for m in range(self.M):            # y0 = -w/g on the cells with counts, z = A^T y0
+            nm = int(off[m + 1] - off[m])
+            if not nm:
+                continue
+            g1, n1 = elementwise(nm)
+            k["sp_yinit"](q, g1, None, y[m].data, ci[m].data, *per[:4], np.uint64(row), n1)
+            d = sub(m)
+            d.fill(0.0)
+            k["sp_scatter"](q, g1, None, d.data, y[m].data, ci[m].data, n1)
+            op.adjoint_cl(d, dz, subset=m)
+            z += dz
         t_setup = time.perf_counter() - t0
 
         self.iter_stats = []

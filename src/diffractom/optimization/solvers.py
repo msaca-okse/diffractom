@@ -340,6 +340,16 @@ class SPDHG(_Solver):
         l1, tv, tree = _weights(self.regularizers, "SPDHG", tree=True)
         if tree is not None:
             tv = tree.weight
+        from .sparse_counts import SparseCounts
+        if isinstance(loss, Poisson) and isinstance(loss.b, SparseCounts):
+            # counts stored sparsely: the SPDHG on the cells with counts (optimization.spdhg_sparse)
+            if tv:
+                raise NotImplementedError("SPDHG with sparse counts (SparseCounts): no TV yet; give b dense")
+            from .spdhg_sparse import SparseSPDHG
+            opts = {k: v for k, v in options.items() if k == "seed"}
+            self.engine = SparseSPDHG(operator, subsets=_subsets(loss, subsets), lam=l1, support=support,
+                                      eps_counts=loss.eps_counts, rho=rho, **opts)
+            return
         from .spdhg_poisson import SPDHGPoisson
         extra = {"eps_counts": loss.eps_counts} if isinstance(loss, Poisson) else \
             {"loss": _loss_kind(loss), "huber_delta": loss.huber_delta}
@@ -379,6 +389,10 @@ class SPDHG(_Solver):
         x0 = _zeros(self.op) if x0 is None else x0
         self._run = {"n_epochs": n_epochs, "verbose": run_options.get("verbose", 0),
                      "diagnostics_interval": run_options.get("diagnostics_interval")}
+        if type(self.engine).__name__ == "SparseSPDHG":
+            return self.engine.run(x0, self.loss.b, n_epochs, weights=self.loss.weights, gain=self.loss.gain,
+                                   background=self.loss.background, verbose=run_options.get("verbose", 0),
+                                   callback=run_options.get("callback"))
         return self.engine.run(x0, self.loss.b, n_epochs, weights=self.loss.weights,
                                gain=getattr(self.loss, "gain", None),
                                background=getattr(self.loss, "background", None), **run_options)

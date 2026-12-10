@@ -71,3 +71,30 @@ def test_sparse_spdhg_reaches_the_dense_optimum():
     assert abs(sp.final_f - fs) <= 1e-6 * fs
     assert abs(fs - fd) <= 1e-4 * fd, (fs, fd)
     assert np.linalg.norm(xs - xd) <= 0.01 * np.linalg.norm(xd)
+
+
+def test_spdhg_api_takes_sparse_counts():
+    """SPDHG(op, Poisson(SparseCounts)) runs SparseSPDHG (the same iterates as calling it directly); resolved()."""
+    from diffractom import SPDHG, Poisson
+    from diffractom.optimization.sparse_counts import SparseCounts
+    from diffractom.optimization.spdhg_sparse import SparseSPDHG
+    from diffractom.evaluation import block_split
+    G = 300.0
+    op, b, _, _ = _problem(gain=G)
+    sb = SparseCounts.from_dense(b)
+    rows = block_split(op.N_Omega)
+    seg = op.data_shape[2:]
+    w = np.ones(seg, np.float32)
+    w[0] = 0.0                                            # an eta bin left out
+    bg = np.full(op.data_shape[1:], 0.5, np.float32)      # per (translation, eta, ring)
+    s = SPDHG(op, Poisson(sb, gain=G, weights=w, background=bg, rows=rows), subsets=4)
+    x1 = s.run(20)
+    assert type(s.engine).__name__ == "SparseSPDHG"
+    s.resolved()
+    from diffractom.evaluation import interleaved_subsets
+    e = SparseSPDHG(op, subsets=interleaved_subsets(np.flatnonzero(rows), 4))
+    x2 = e.run(np.zeros(op.coeff_shape, np.float32), sb, 20, gain=G, weights=w, background=bg)
+    assert np.array_equal(x1, x2)
+    import pytest
+    with pytest.raises(ValueError):
+        e.run(np.zeros(op.coeff_shape, np.float32), sb, 1, gain=np.ones(op.N_Omega, np.float32))   # per angle
