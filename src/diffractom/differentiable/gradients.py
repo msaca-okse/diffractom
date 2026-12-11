@@ -218,7 +218,7 @@ class PFGradient:
         per_k = np.zeros((op.K, self.NQ), np.float64)
         for ib, b in enumerate(op.batches):
             k0, Kb = b["k_start"], b["K_batch"]
-            sino = self._project(c, ib, m)
+            sino = self._project(c, ib) if m is None else self._project(c, ib, m)   # _project may be replaced (detector slabs: proj(c, ib, j))
             if self.spots:
                 self._spots_rows(ib, r, curv, sino, flags, dfe, dft1, dft2, om, R if m is not None else None)
                 n = Kb * self.NQ
