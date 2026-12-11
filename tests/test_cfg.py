@@ -181,29 +181,60 @@ def test_unequal_bins_are_rows_of_the_full_scan():
     assert np.abs(yf - yp).max() <= 1e-5 * np.abs(yf).max()
 
 
-def test_geometry_from_pyfai_matches_chi():
-    """eta computed from a pixel's direction with geometry_from_pyfai's directions equals pyFAI's chi of the pixel."""
-    pyFAI = pytest.importorskip("pyFAI")
+@pytest.mark.parametrize("origin", ["top left", "top right", "bottom left", "bottom right"])
+@pytest.mark.parametrize("orientation", [1, 2, 3, 4])
+def test_geometry_from_pyfai_physical_directions(origin, orientation):
+    """eta from geometry_from_pyfai points where each pixel physically is, for every way a detector can store its image
+    (origin: pixel (0, 0) seen from the sample) and every pyFAI orientation flag (which does not change chi).
+    The pixel directions come from the physical description alone (laboratory: x beam, z up, y = z x x), not from
+    pyFAI's frame; a 2026-12-11 simulation through pyFAI + diffractom and ImageD11 (claude_scratch/geometry_truth)
+    checked the same rule end to end."""
+    pytest.importorskip("pyFAI")
     from diffractom import geometry_from_pyfai
+    from pyFAI.detectors import Detector
     try:
         from pyFAI.integrator.azimuthal import AzimuthalIntegrator
     except ImportError:
         from pyFAI.azimuthalIntegrator import AzimuthalIntegrator
-    from pyFAI.detectors import Detector
-    ai = AzimuthalIntegrator(dist=0.2, poni1=0.05, poni2=0.05, rot1=0.02, rot2=-0.01, rot3=0.3,
-                             detector=Detector(1e-4, 1e-4, max_shape=(1000, 1000)), wavelength=0.35e-10)
-    d1, d2 = np.array([100.0, 900.0, 520.0, 30.0]), np.array([700.0, 50.0, 480.0, 980.0])
-    z, y, x = ai.calc_pos_zyx(d1=d1, d2=d2)
+    shape, p, rc, cc = (300, 340), 2e-4, 140.3, 171.7           # beam pixel off center, image not square
+    det = Detector(pixel1=p, pixel2=p, max_shape=shape, orientation=orientation)
+    p1, p2, _ = det.calc_cartesian_positions(d1=np.array([rc]), d2=np.array([cc]))
+    ai = AzimuthalIntegrator(dist=0.2, poni1=float(p1[0]), poni2=float(p2[0]), detector=det, wavelength=0.35e-10)
+    e_row = np.array([0.0, 0, -1 if origin.startswith("top") else 1])     # rows grow down / up
+    e_col = np.array([0.0, -1 if origin.endswith("left") else 1, 0])      # columns grow right / left (from the sample)
+    d1, d2 = np.array([10.0, 290, 140, 60, 250]), np.array([171.0, 20, 330, 300, 90])
     chi = ai.chi(d1, d2)
-    for axis, z_model in (("up", np.array([0.0, 1, 0])), ("down", np.array([0.0, -1, 0]))):
-        g = geometry_from_pyfai(ai, axis)
+    for axis, F in (("up", np.eye(3)), ("down", np.diag([1.0, -1, -1]))):   # diffractom's frame in the laboratory
+        g = geometry_from_pyfai(ai, axis, chi, origin)
         assert g["wavelength"] == pytest.approx(0.35)
-        y_model = np.cross(z_model, [0.0, 0, 1])
-        v = np.stack([z, x * y_model[0] + y * y_model[1], x * z_model[0] + y * z_model[1]], -1)   # model frame
-        assert set(g) == {"eta_0_direction", "wavelength"}
-        eta_90 = np.cross([1.0, 0, 0], g["eta_0_direction"])     # eta is right-handed about the beam (+x)
-        eta = np.arctan2(v @ eta_90, v @ g["eta_0_direction"])
-        assert np.allclose(np.angle(np.exp(1j * (eta - chi))), 0, atol=1e-9)
+        e0 = np.asarray(g["eta_0_direction"])
+        e90 = np.cross([1.0, 0, 0], e0)                                      # eta is right-handed about the beam
+        eta = np.asarray(g["eta_angles"])
+        got = np.cos(eta)[:, None] * e0 + np.sin(eta)[:, None] * e90
+        true = (d1 - rc)[:, None] * e_row + (d2 - cc)[:, None] * e_col       # laboratory, in pixels
+        true = true @ F.T
+        true /= np.linalg.norm(true, axis=1, keepdims=True)
+        np.testing.assert_allclose(got, true, atol=1e-9)
+
+
+def test_geometry_from_pyfai_needs_origin():
+    from diffractom import geometry_from_pyfai
+
+    class AI:
+        wavelength = 0.35e-10
+    with pytest.raises(TypeError):
+        geometry_from_pyfai(AI(), "up")                                  # the 0.4 call: chi and origin are required
+    with pytest.raises(ValueError, match="origin"):
+        geometry_from_pyfai(AI(), "up", np.zeros(4), "top")
+    with pytest.raises(ValueError, match="looks like degrees"):
+        geometry_from_pyfai(AI(), "up", np.array([-175.0, 175.0]), "top left")
+    # DanMAX (pixel (0, 0) top left seen from the sample, counterclockwise rotation): eta = chi, eta_0 = -y,
+    # as the published Al1050 cfg; pyFAI's native "bottom left" (ID11-like): eta = -chi
+    chi = np.deg2rad([-175.0, 5.0, 95.0])
+    g = geometry_from_pyfai(AI(), "up", chi, "top left")
+    assert g["eta_0_direction"] == [0.0, -1.0, 0.0] and np.allclose(g["eta_angles"], chi)
+    g = geometry_from_pyfai(AI(), "up", chi, "bottom left")
+    assert g["eta_0_direction"] == [0.0, -1.0, 0.0] and np.allclose(g["eta_angles"], -chi)
 
 
 def test_rotation_angles_from_frames():

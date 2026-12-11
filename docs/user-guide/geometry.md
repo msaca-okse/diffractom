@@ -49,15 +49,23 @@ way (e.g. `[0, -1, 0]`).
 
 All angles are in radians (`np.deg2rad`), except the angles of a unit cell, which are in degrees as in CIF files.
 
-For data integrated with pyFAI ({doc}`preparing-data`), one call gives the eta directions and the wavelength:
+For data integrated with pyFAI ({doc}`preparing-data`), one call gives η and the wavelength:
 
 ```python
-# "up": the rotation axis points up in the laboratory: a positive
-# rotation angle turns the sample counterclockwise seen from above
-# ("down": clockwise)
-cfg.update(diffractom.geometry_from_pyfai("detector.poni", "up",
-                                          frame=cfg))
+res = ai.integrate2d(frame, npt_rad, npt_azim, ...)   # only res.azimuthal (the chi bins) is used
+cfg.update(diffractom.geometry_from_pyfai(
+    "detector.poni",
+    "up",          # a positive rotation angle turns the sample counterclockwise seen from above ("down": clockwise)
+    res,           # the chi bins; eta_angles = chi or -chi
+    "top left",    # where pixel (0, 0) of the stored image is, seen from the sample
+    frame=cfg))
 ```
+
+pyFAI's χ turns from the stored image's column axis towards its row axis, so its sense about the beam depends on how
+the detector stores its image; the poni's `orientation` does not change χ. DanMAX's Pilatus stores pixel (0, 0) at the
+top left seen from the sample; pyFAI's native layout (and ESRF ID11's) is "bottom left". An ImageD11 parameter file
+says the same: o11 = −1 means "top", +1 "bottom"; o22 = −1 "left", +1 "right". If unsure, look at a frame with a
+shadow of something whose place you know, e.g. the beamstop holder.
 
 `frame=cfg` returns the directions in the axes of `cfg` (the default axes if it has no `beam_direction` and
 `rotation_axis`).

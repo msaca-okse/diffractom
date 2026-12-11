@@ -50,8 +50,8 @@ def test_geometry_from_pyfai_frame():
 
     class AI:
         wavelength = 0.35e-10
-    a = geometry_from_pyfai(AI(), "up")
-    b = geometry_from_pyfai(AI(), "up", frame=_in_frame(CFG, F))
+    a = geometry_from_pyfai(AI(), "up", np.zeros(3), "top left")
+    b = geometry_from_pyfai(AI(), "up", np.zeros(3), "top left", frame=_in_frame(CFG, F))
     np.testing.assert_allclose(b["eta_0_direction"], F @ np.asarray(a["eta_0_direction"]), atol=1e-11)
 
 

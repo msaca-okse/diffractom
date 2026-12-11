@@ -13,6 +13,23 @@
 - psutil is a dependency (it was only in the conda environment): the memory plans read the available host memory
   with it (without it only on Linux).
 
+### Fixed: geometry_from_pyfai's eta (breaking: new required arguments)
+- pyFAI's azimuth chi is measured in the stored image, from its column axis (chi = 0) towards its row axis
+  (chi = 90 deg), whatever the poni's `orientation` (the flag only moves the poni's reference corner). Whether chi
+  turns right- or left-handed about the beam therefore depends on how the detector stores its image. The 0.4 function
+  assumed one fixed layout and returned an `eta_0_direction` for `eta_angles = chi` that was wrong for every real
+  layout: off by pi about the beam for a detector stored with pixel (0, 0) at the top left seen from the sample
+  (DanMAX's Pilatus), mirrored across the plane of beam and rotation axis for pyFAI's native bottom-left layout (ESRF
+  ID11). Bulk data fit equally well in the mirrored geometry with the opposite rotation sense, so a fit did not show it.
+- `geometry_from_pyfai(ai, rotation_axis, chi, origin, frame=None)`: `chi` = the integrate2d result (or chi in
+  radians), `origin` = where pixel (0, 0) is seen from the sample ("top left", "top right", "bottom left", "bottom
+  right"), both required; returns `eta_angles` (chi or -chi), `eta_0_direction` and `wavelength`. 0.4 calls with two
+  arguments raise a TypeError. ImageD11's o11 = -1 means "top", +1 "bottom"; o22 = -1 "left", +1 "right".
+- Checked end to end on a simulated scan (stored image in all four layouts, both rotation senses, both translation
+  directions): pyFAI + diffractom and ImageD11 recover the true grains and map.
+- The published Al1050 results used eta = chi with eta_0_direction [0, -1, 0] set by hand: correct for DanMAX's
+  layout, unchanged.
+
 ### Changed: the refiner's refit is OSEM
 - `OrientationRefiner.run(x)` refits the coefficients between Gauss-Newton steps with `epochs` OSEM epochs over 2
   subsets (was SPDHG). On five ESRF ID11 datasets (alumina, Cu2O, NMC, FeSi, a superalloy; same basis and steps, OSEM
