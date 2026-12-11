@@ -13,22 +13,26 @@
 - psutil is a dependency (it was only in the conda environment): the memory plans read the available host memory
   with it (without it only on Linux).
 
-### Fixed: geometry_from_pyfai's eta (breaking: new required arguments)
+### Fixed: geometry_from_pyfai's eta (breaking: the detector's readout is required)
 - pyFAI's azimuth chi is measured in the stored image, from its column axis (chi = 0) towards its row axis
   (chi = 90 deg), whatever the poni's `orientation` (the flag only moves the poni's reference corner). Whether chi
-  turns right- or left-handed about the beam therefore depends on how the detector stores its image. The 0.4 function
-  assumed one fixed layout and returned an `eta_0_direction` for `eta_angles = chi` that was wrong for every real
-  layout: off by pi about the beam for a detector stored with pixel (0, 0) at the top left seen from the sample
-  (DanMAX's Pilatus), mirrored across the plane of beam and rotation axis for pyFAI's native bottom-left layout (ESRF
-  ID11). Bulk data fit equally well in the mirrored geometry with the opposite rotation sense, so a fit did not show it.
-- `geometry_from_pyfai(ai, rotation_axis, chi, origin, frame=None)`: `chi` = the integrate2d result (or chi in
-  radians), `origin` = where pixel (0, 0) is seen from the sample ("top left", "top right", "bottom left", "bottom
-  right"), both required; returns `eta_angles` (chi or -chi), `eta_0_direction` and `wavelength`. 0.4 calls with two
-  arguments raise a TypeError. ImageD11's o11 = -1 means "top", +1 "bottom"; o22 = -1 "left", +1 "right".
-- Checked end to end on a simulated scan (stored image in all four layouts, both rotation senses, both translation
+  turns right- or left-handed about the beam therefore depends on how the detector reads out its image. The 0.4
+  function assumed one fixed layout and returned an `eta_0_direction` for `eta_angles = chi` that was wrong for every
+  real layout: off by pi about the beam for a detector read out from the top left seen from the sample (DanMAX's
+  Pilatus), mirrored across the plane of beam and rotation axis for pyFAI's native bottom-left layout (ESRF ID11).
+  Bulk data fit equally well in the mirrored geometry with the opposite rotation sense, so a fit did not show it.
+- `geometry_from_pyfai(ai, rotation_axis, rows=..., columns=..., frame=None)`: `rows` and `columns` = where the row
+  and column index grow on the detector, seen from the sample (`"up"`, `"down"`, `"left"`, `"right"`; DanMAX
+  `rows="down", columns="right"`, ID11 `rows="up", columns="right"`), both required; returns `eta_0_direction`,
+  `eta_sign` and `wavelength`. pyFAI's chi goes into `eta_angles` as is. 0.4 calls raise a TypeError. ImageD11's
+  o11 = -1 means rows "down", +1 "up"; o22 = -1 columns "right", +1 "left".
+- New optional cfg key `eta_sign` (+1 default, -1): eta turns left-handed about the beam (eta = 90 deg along
+  eta_0_direction x beam_direction), so data whose azimuth runs the other way keep their angles. Without the key
+  results are bitwise unchanged.
+- Checked end to end on a simulated scan (detector read out in all four ways, both rotation senses, both translation
   directions): pyFAI + diffractom and ImageD11 recover the true grains and map.
 - The published Al1050 results used eta = chi with eta_0_direction [0, -1, 0] set by hand: correct for DanMAX's
-  layout, unchanged.
+  readout, unchanged.
 
 ### Changed: the refiner's refit is OSEM
 - `OrientationRefiner.run(x)` refits the coefficients between Gauss-Newton steps with `epochs` OSEM epochs over 2

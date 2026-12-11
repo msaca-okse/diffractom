@@ -96,13 +96,13 @@ def test_cfg_keys_as_overrides():
     """Every cfg key can be given as a keyword argument of the operator instead, by the same name."""
     from diffractom.operators._cfg import CFG_KEYS, merge_cfg, resolve_cfg
     full = {**NEW, "voxel_size": 0.005, "N_Omega_subdivisions": 1, "N_eta_subdivisions": 1,
-            "beam_direction": [1, 0, 0], "rotation_axis": [0, 0, 1]}
+            "beam_direction": [1, 0, 0], "rotation_axis": [0, 0, 1], "eta_sign": -1}
     assert set(full) | {"wavelength", "rotation_bin_width"} == set(CFG_KEYS)
     for key in full:
         rest = {k: v for k, v in full.items() if k != key}
         a, b = resolve_cfg(merge_cfg(rest, {key: full[key]}, "op")), resolve_cfg(full)
         for f in ("Nx", "Ny", "My", "angles", "rotation_widths", "eta_angles", "cor_offset", "voxel_size",
-                  "wavelength", "eta_0_direction"):
+                  "wavelength", "eta_0_direction", "eta_90_direction"):
             assert np.array_equal(getattr(a, f), getattr(b, f)), (key, f)
     with pytest.raises(TypeError, match="unknown argument"):
         merge_cfg(NEW, {"rotation_angle": [0.0]}, "op")
@@ -181,16 +181,22 @@ def test_unequal_bins_are_rows_of_the_full_scan():
     assert np.abs(yf - yp).max() <= 1e-5 * np.abs(yf).max()
 
 
-@pytest.mark.parametrize("origin", ["top left", "top right", "bottom left", "bottom right"])
+READOUTS = [(r, c) for r in ("up", "down", "left", "right") for c in ("up", "down", "left", "right")
+            if {r, c} not in ({"up", "down"}, {"left", "right"}) and r != c]
+
+
+@pytest.mark.parametrize("rows,columns", READOUTS)
 @pytest.mark.parametrize("orientation", [1, 2, 3, 4])
-def test_geometry_from_pyfai_physical_directions(origin, orientation):
-    """eta from geometry_from_pyfai points where each pixel physically is, for every way a detector can store its image
-    (origin: pixel (0, 0) seen from the sample) and every pyFAI orientation flag (which does not change chi).
-    The pixel directions come from the physical description alone (laboratory: x beam, z up, y = z x x), not from
-    pyFAI's frame; a 2026-12-11 simulation through pyFAI + diffractom and ImageD11 (claude_scratch/geometry_truth)
-    checked the same rule end to end."""
+def test_geometry_from_pyfai_physical_directions(rows, columns, orientation):
+    """pyFAI's chi as eta_angles, with eta_0_direction and eta_sign from geometry_from_pyfai, points where each pixel
+    physically is, for every way a detector can read out its image (rows, columns: where the row and column indices
+    grow, seen from the sample) and every pyFAI orientation flag (which does not change chi). The pixel directions
+    come from the physical description alone (laboratory: x beam, z up, y = z x x), not from pyFAI's frame; the
+    eta directions come from the cfg parser. A 2026-12-11 simulation through pyFAI + diffractom and ImageD11
+    (claude_scratch/geometry_truth) checked the same rule end to end."""
     pytest.importorskip("pyFAI")
     from diffractom import geometry_from_pyfai
+    from diffractom.operators._cfg import resolve_cfg
     from pyFAI.detectors import Detector
     try:
         from pyFAI.integrator.azimuthal import AzimuthalIntegrator
@@ -200,41 +206,40 @@ def test_geometry_from_pyfai_physical_directions(origin, orientation):
     det = Detector(pixel1=p, pixel2=p, max_shape=shape, orientation=orientation)
     p1, p2, _ = det.calc_cartesian_positions(d1=np.array([rc]), d2=np.array([cc]))
     ai = AzimuthalIntegrator(dist=0.2, poni1=float(p1[0]), poni2=float(p2[0]), detector=det, wavelength=0.35e-10)
-    e_row = np.array([0.0, 0, -1 if origin.startswith("top") else 1])     # rows grow down / up
-    e_col = np.array([0.0, -1 if origin.endswith("left") else 1, 0])      # columns grow right / left (from the sample)
+    lab = {"up": [0.0, 0, 1], "down": [0.0, 0, -1], "left": [0.0, 1, 0], "right": [0.0, -1, 0]}
+    e_row, e_col = np.array(lab[rows]), np.array(lab[columns])
     d1, d2 = np.array([10.0, 290, 140, 60, 250]), np.array([171.0, 20, 330, 300, 90])
     chi = ai.chi(d1, d2)
     for axis, F in (("up", np.eye(3)), ("down", np.diag([1.0, -1, -1]))):   # diffractom's frame in the laboratory
-        g = geometry_from_pyfai(ai, axis, chi, origin)
-        assert g["wavelength"] == pytest.approx(0.35)
-        e0 = np.asarray(g["eta_0_direction"])
-        e90 = np.cross([1.0, 0, 0], e0)                                      # eta is right-handed about the beam
-        eta = np.asarray(g["eta_angles"])
-        got = np.cos(eta)[:, None] * e0 + np.sin(eta)[:, None] * e90
+        g = geometry_from_pyfai(ai, axis, rows=rows, columns=columns)
+        assert g["wavelength"] == pytest.approx(0.35) and set(g) == {"eta_0_direction", "eta_sign", "wavelength"}
+        sc = resolve_cfg({**{k: v for k, v in NEW.items() if k != "energy"}, **g})
+        got = np.cos(chi)[:, None] * sc.eta_0_direction + np.sin(chi)[:, None] * sc.eta_90_direction
         true = (d1 - rc)[:, None] * e_row + (d2 - cc)[:, None] * e_col       # laboratory, in pixels
         true = true @ F.T
         true /= np.linalg.norm(true, axis=1, keepdims=True)
         np.testing.assert_allclose(got, true, atol=1e-9)
 
 
-def test_geometry_from_pyfai_needs_origin():
+def test_geometry_from_pyfai_needs_readout():
     from diffractom import geometry_from_pyfai
 
     class AI:
         wavelength = 0.35e-10
+    with pytest.raises(TypeError, match="rows="):
+        geometry_from_pyfai(AI(), "up")                                  # the 0.4 call: rows and columns are required
     with pytest.raises(TypeError):
-        geometry_from_pyfai(AI(), "up")                                  # the 0.4 call: chi and origin are required
-    with pytest.raises(ValueError, match="origin"):
-        geometry_from_pyfai(AI(), "up", np.zeros(4), "top")
-    with pytest.raises(ValueError, match="looks like degrees"):
-        geometry_from_pyfai(AI(), "up", np.array([-175.0, 175.0]), "top left")
-    # DanMAX (pixel (0, 0) top left seen from the sample, counterclockwise rotation): eta = chi, eta_0 = -y,
-    # as the published Al1050 cfg; pyFAI's native "bottom left" (ID11-like): eta = -chi
-    chi = np.deg2rad([-175.0, 5.0, 95.0])
-    g = geometry_from_pyfai(AI(), "up", chi, "top left")
-    assert g["eta_0_direction"] == [0.0, -1.0, 0.0] and np.allclose(g["eta_angles"], chi)
-    g = geometry_from_pyfai(AI(), "up", chi, "bottom left")
-    assert g["eta_0_direction"] == [0.0, -1.0, 0.0] and np.allclose(g["eta_angles"], -chi)
+        geometry_from_pyfai(AI(), "up", np.zeros(4), "top left")         # the call of main 1884f80 (chi, origin)
+    with pytest.raises(ValueError, match="rows must be"):
+        geometry_from_pyfai(AI(), "up", rows="top", columns="right")
+    with pytest.raises(ValueError, match="perpendicular"):
+        geometry_from_pyfai(AI(), "up", rows="left", columns="right")
+    # DanMAX (pixel (0, 0) top left seen from the sample, counterclockwise rotation): eta = chi with the published
+    # Al1050 cfg's eta_0_direction; pyFAI's native orientation and ID11 (bottom left): the other sense
+    g = geometry_from_pyfai(AI(), "up", rows="down", columns="right")
+    assert g == {"eta_0_direction": [0.0, -1.0, 0.0], "eta_sign": 1, "wavelength": pytest.approx(0.35)}
+    g = geometry_from_pyfai(AI(), "up", rows="up", columns="right")
+    assert g == {"eta_0_direction": [0.0, -1.0, 0.0], "eta_sign": -1, "wavelength": pytest.approx(0.35)}
 
 
 def test_rotation_angles_from_frames():
@@ -258,7 +263,7 @@ def test_eta_right_handed_about_the_beam():
     sc = resolve_cfg({**NEW, "eta_0_direction": [0, 0, 1]})
     np.testing.assert_array_equal(sc.eta_90_direction, [0, -1, 0])
     for bad in ({**NEW, "eta_90_direction": [0, 0, 1]}, {**OLD, "eta_90_direction": [0, 0, -1]}):
-        with pytest.raises(ValueError, match="negate eta_angles"):
+        with pytest.raises(ValueError, match="eta_sign=-1"):
             resolve_cfg(bad)
     with pytest.raises(ValueError, match="eta_90_direction was removed"):
         merge_cfg(NEW, {"eta_90_direction": [0, 0, -1]}, "SinglePhaseForwardOperator")
@@ -291,3 +296,32 @@ def test_left_handed_old_pair_same_operator():
     b = _operator(upgrade_cfg(old), ctx, queue)
     x = np.random.default_rng(1).random(a.coeff_shape, dtype=np.float32)
     np.testing.assert_allclose(b.direct(x), a.direct(x), rtol=2e-5, atol=1e-6 * np.abs(a.direct(x)).max())
+
+
+def test_eta_sign():
+    """eta_sign = -1: eta left-handed about the beam (eta = 90 deg along eta_0_direction x beam_direction); default +1
+    (the same Scan as without the key); anything but +-1 raises; the old keys do not take it."""
+    from diffractom.operators._cfg import resolve_cfg
+    a, b = resolve_cfg(NEW), resolve_cfg({**NEW, "eta_sign": 1})
+    for f in ("eta_angles", "eta_0_direction", "eta_90_direction"):
+        np.testing.assert_array_equal(getattr(a, f), getattr(b, f))
+    c = resolve_cfg({**NEW, "eta_sign": -1})
+    np.testing.assert_array_equal(c.eta_90_direction, -a.eta_90_direction)
+    np.testing.assert_array_equal(c.eta_angles, a.eta_angles)
+    np.testing.assert_array_equal(c.eta_0_direction, a.eta_0_direction)
+    for bad in (0, 2, -1.5, True, "-1", None):
+        with pytest.raises(ValueError, match="eta_sign"):
+            resolve_cfg({**NEW, "eta_sign": bad})
+    with pytest.raises(ValueError, match="mixes"):
+        resolve_cfg({**OLD, "eta_sign": -1})
+
+
+def test_eta_sign_same_operator_as_negated_eta():
+    """eta_sign = -1 with eta_angles e gives the data model of eta_sign = +1 with eta_angles -e (bins in the same
+    order)."""
+    ctx, queue = _context()
+    a = _operator({**NEW, "eta_sign": -1}, ctx, queue)
+    b = _operator({**NEW, "eta_angles": -NEW["eta_angles"]}, ctx, queue)
+    x = np.random.default_rng(3).random(a.coeff_shape, dtype=np.float32)
+    ya, yb = a.direct(x), b.direct(x)
+    np.testing.assert_allclose(ya, yb, rtol=2e-5, atol=1e-6 * np.abs(yb).max())
