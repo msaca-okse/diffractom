@@ -405,8 +405,10 @@ class OSEM(_Solver):
     (optimization.osem_poisson). The weights enter per subset as weight / M (the same objective as the other
     solvers).
 
-    subsets : the number of interleaved angle subsets (of the loss's fitted rows), a list of angle-index arrays, or
-        None (MLEM over the fitted angles).
+    subsets : the number of interleaved angle subsets (of the loss's fitted rows; default 2, 8 before 2026-12-11), a
+        list of angle-index arrays, or None (MLEM over the fitted angles). On five ID11 datasets 2 subsets reached a
+        lower held-out deviance than 8 at the same epochs (alumina 109.2 vs 114.6); the per-subset arrays are 4x
+        larger (alumina 0.5 x 0.25 deg: peak GPU 26.7 vs 24.8 GB in a full refinement).
     options : passed to OSEMPoisson
         (seed, store_sensitivities, resident, tv_niter, compact, data_storage). Memory is planned before the run:
         the subset sensitivities that fit are stored, x is streamed from host memory when it does not fit on the GPU
@@ -421,7 +423,7 @@ class OSEM(_Solver):
     algorithm = "OSEM"
     _diag_default = "none (final_f computed on access)"
 
-    def __init__(self, operator, loss, regularizer=None, *, subsets=8, support="fov", **options):
+    def __init__(self, operator, loss, regularizer=None, *, subsets=2, support="fov", **options):
         super().__init__(operator, loss, regularizer, support=support)
         _check_loss(loss, "OSEM")
         self._subsets_requested, self._options = subsets, dict(options)

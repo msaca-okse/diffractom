@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed: OSEM uses 2 subsets by default
+- `OSEM(op, loss)` now splits the fitted angles into 2 subsets (was 8): lower held-out deviance at the same epochs on
+  five ID11 datasets (alumina 109.2 vs 114.6), about 8 % more GPU memory. `subsets=8` reproduces earlier results;
+  the deprecated `OSEMPoisson` keeps 8.
+
 ### Changed: the refiner's refit is OSEM
 - `OrientationRefiner.run(x)` refits the coefficients between Gauss-Newton steps with `epochs` OSEM epochs over 2
   subsets (was SPDHG). On five ESRF ID11 datasets (alumina, Cu2O, NMC, FeSi, a superalloy; same basis and steps, OSEM

@@ -67,7 +67,7 @@ c = 0.03 was best.
 | `SPDHG(op, loss, reg, subsets=8)` | Stochastic primal-dual hybrid gradient: updates from one subset of the rotation angles at a time, in random order. |
 | `PDHG(op, loss, reg)` | Primal-dual hybrid gradient (Chambolle-Pock): updates from all rotation angles at once. |
 | `FISTA(op, loss, reg)` | Accelerated proximal gradient: gradient steps with momentum. |
-| `OSEM(op, loss, reg, subsets=8)` | Ordered-subsets expectation maximization: multiplies the coefficients by a correction from one subset at a time (`subsets=None`: MLEM). |
+| `OSEM(op, loss, reg, subsets=2)` | Ordered-subsets expectation maximization: multiplies the coefficients by a correction from one subset at a time (`subsets=None`: MLEM). |
 
 SPDHG, PDHG and FISTA converge to the same minimum. OSEM with subsets ends close to it, and a coefficient that
 reaches zero stays zero.
