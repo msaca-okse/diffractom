@@ -77,3 +77,30 @@ def rotation_center_friedel(b, rotation_angles, translations, candidates=None, r
             center = float(cands[ib] + 0.5 * (f0 - f2) / d * (cands[ib + 1] - cands[ib]))
     return {"center": center, "best_candidate": float(cands[ib]), "candidates": cands, "mismatch": mism,
             "pairs": pairs}
+
+
+def sample_radius(b, translations, center, threshold=0.1, margin=2.0):
+    """The sample radius about the rotation axis from the translations that carry signal (rotation invariant).
+
+    b : data with rotation first and translation second ((N_Omega, My, ...)); summed over everything but translation.
+    translations : (My,) translation of each column; center : the axis position (same unit, e.g.
+    rotation_center_friedel()["center"]). A translation carries signal when its mean is above threshold x the largest.
+    Returns the largest |y - center| over those translations plus margin translation steps (same unit)."""
+    b = np.asarray(b)
+    prof = b.reshape(b.shape[0], b.shape[1], -1).astype(np.float64).sum(axis=(0, 2))
+    y = np.asarray(translations, np.float64)
+    if prof.max() <= 0:
+        raise ValueError("no signal in the data")
+    inside = prof > threshold * prof.max()
+    step = float(np.median(np.abs(np.diff(y))))
+    return float(np.abs(y[inside] - center).max() + margin * step)
+
+
+def disk_support(shape, radius, center=None):
+    """(Ny, Nx) boolean disk mask for the solvers' `support` (in place of "fov", which for a half scan keeps only
+    the strip seen at all angles). radius and center in pixels; center (row, col) defaults to the grid center (the
+    rotation axis on the reconstruction grid)."""
+    Ny, Nx = shape
+    cy, cx = ((Ny - 1) / 2.0, (Nx - 1) / 2.0) if center is None else center
+    ii, jj = np.mgrid[0:Ny, 0:Nx]
+    return (ii - cy) ** 2 + (jj - cx) ** 2 <= float(radius) ** 2

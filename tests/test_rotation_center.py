@@ -36,3 +36,14 @@ def test_center_rejects_short_scan():
     y = np.arange(-10, 10.1, 1.0)
     with pytest.raises(ValueError):
         rotation_center_friedel(np.ones((len(rot), len(y))), rot, y)
+
+
+def test_sample_radius_and_disk_support():
+    from diffractom.utils.rotation_center import sample_radius, disk_support
+    y = np.arange(-40.0, 6.0, 1.0)
+    b = np.zeros((10, len(y), 3))
+    b[:, np.abs(y - 0.5) <= 20] = 1.0          # signal within 20 of the axis at 0.5
+    assert sample_radius(b, y, 0.5) == pytest.approx(19.5 + 2.0)
+    m = disk_support((21, 21), 10)
+    assert m.shape == (21, 21) and m[10, 10] and m[10, 0] and not m[0, 0]
+    assert m.sum() == int(sum(1 for i in range(21) for j in range(21) if (i - 10) ** 2 + (j - 10) ** 2 <= 100))
