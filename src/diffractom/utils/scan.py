@@ -14,47 +14,69 @@ LABELS = ("start", "center", "end")
 _AXES = {"up": (0.0, 1.0, 0.0), "down": (0.0, -1.0, 0.0)}
 
 
-def geometry_from_pyfai(ai, rotation_axis, frame=None):
-    """eta_0_direction and wavelength of data integrated with pyFAI, with eta = pyFAI's chi.
+_ORIGINS = ("top left", "top right", "bottom left", "bottom right")
+
+
+def geometry_from_pyfai(ai, rotation_axis, chi, origin, frame=None):
+    """eta_0_direction, eta_angles and wavelength of data integrated with pyFAI.
 
     ai : a pyFAI AzimuthalIntegrator (or anything with a .wavelength in meters), or the path of a .poni file.
     rotation_axis : the direction about which a positive rotation angle turns the sample counterclockwise (right-hand
-        rule), in pyFAI's laboratory frame: "up" or "down" for a vertical axis, or a 3-vector (x, y, z) of that
-        frame (x horizontal, y vertical up, z along the beam). No default: state it (see below).
+        rule): "up" or "down" for a vertical axis, or a 3-vector (h, v, b) with h horizontal to the right seen from the
+        sample, v vertical up, b along the beam. No default: state it.
+    chi : the azimuthal bin centers of the integration: the result of ai.integrate2d (its .azimuthal in its unit,
+        chi_deg or chi_rad), or pyFAI's chi in radians (np.deg2rad(result.azimuthal)).
+    origin : where the stored image's first pixel (row 0, column 0) is on the detector, seen from the sample (looking
+        downstream): "top left", "top right", "bottom left" or "bottom right". No default: state it. pyFAI's
+        orientations 2 and 3 are "top left" and "bottom left" (1: "top right", 4: "bottom right"), but pyFAI's chi does
+        not depend on the orientation in the poni: give the detector's real one here. DanMAX's Pilatus: "top left".
     frame : None (diffractom's default frame) or a cfg (or dict) with beam_direction and rotation_axis: the eta
         directions are returned in that frame.
 
-    pyFAI's chi is the angle atan2(y, x) in its laboratory frame. diffractom's z is the rotation axis and x the beam,
-    so chi = 0 points along pyFAI's x expressed in diffractom's frame (rotation angle 0); chi is right-handed about the
-    beam (chi = 90 deg along pyFAI's y = beam x x), as diffractom's eta is. Use
-    the result with eta_angles = the chi bin centers of the integration in radians
-    (np.deg2rad(integrate2d(...).azimuthal)) and rotation_angles in the sense of rotation_axis. It is only as right as the poni's detector orientation (how the
-    frames are stored; pyFAI's ``orientation``) and the stated rotation_axis: if a fit is much worse than expected,
-    try the other rotation_axis or negated rotation angles (several such conventions can describe bulk data equally
-    well; a spatially resolved fit tells them apart).
+    pyFAI's chi is the angle in the stored image from its column axis (chi = 0) towards its row axis (chi = 90 deg),
+    whatever the poni's orientation. Whether that turns right- or left-handed about the beam depends on how the
+    detector stores its image: right-handed for "top left" and "bottom right", left-handed for "bottom left" (pyFAI's
+    native orientation) and "top right". diffractom's eta turns right-handed, so eta = chi or eta = -chi, and
+    eta = 0 points along the column axis.
 
-    Returns {"eta_0_direction": [...], "wavelength": Angstrom}, to merge into cfg.
+    Returns {"eta_0_direction": [...], "eta_angles": +-chi (radians), "wavelength": Angstrom}, to merge into cfg.
+    With eta = -chi the eta_angles run the other way than the chi bins; the data keep their order.
     """
     if isinstance(ai, (str, bytes)) or hasattr(ai, "__fspath__"):
         import pyFAI
         ai = pyFAI.load(str(ai))
+    if origin not in _ORIGINS:
+        raise ValueError(f"origin must be one of {_ORIGINS} (where pixel (0, 0) is, seen from the sample), "
+                         f"not {origin!r}")
+    if hasattr(chi, "azimuthal"):                         # an Integrate2dResult
+        unit = str(getattr(chi, "azimuthal_unit", "chi_deg"))
+        values = np.asarray(chi.azimuthal, np.float64)
+        if "deg" in unit:
+            values = np.deg2rad(values)
+        elif "rad" not in unit:
+            raise ValueError(f"chi: unknown azimuthal unit {unit!r} (chi_deg or chi_rad)")
+    else:
+        values = np.asarray(check_radians(chi, "chi", 2 * np.pi + 1e-9), np.float64)
     if isinstance(rotation_axis, str):
         if rotation_axis not in _AXES:
             raise ValueError(f"rotation_axis must be 'up', 'down' or a 3-vector, not {rotation_axis!r}")
         rotation_axis = _AXES[rotation_axis]
-    z = np.asarray(rotation_axis, np.float64).reshape(3)
-    z = z / np.linalg.norm(z)
-    beam = np.array([0.0, 0.0, 1.0])                     # pyFAI's beam direction
+    h, v, b = np.asarray(rotation_axis, np.float64).reshape(3)
+    # the laboratory: x along the beam, z up, y = z x x (to the left seen from the sample)
+    z = np.array([b, -h, v]) / np.linalg.norm([h, v, b])
+    beam = np.array([1.0, 0.0, 0.0])
     if abs(z @ beam) > 1e-6:
         raise ValueError("rotation_axis must be perpendicular to the beam")
-    y = np.cross(z, beam)                                # diffractom's frame in pyFAI's coordinates
-    to_model = np.stack([beam, y, z])                    # rows: diffractom's x, y, z
-    clean = lambda v: [float(a) + 0.0 for a in np.round(v, 12)]
+    to_model = np.stack([beam, np.cross(z, beam), z])    # rows: diffractom's x, y, z (a proper rotation)
+    row_axis = np.array([0.0, 0.0, -1.0 if origin.startswith("top") else 1.0])     # rows grow down / up
+    col_axis = np.array([0.0, -1.0 if origin.endswith("left") else 1.0, 0.0])     # columns grow right / left
+    sense = float(np.sign(np.cross(col_axis, row_axis) @ beam))                     # +1: chi right-handed
+    clean = lambda u: [float(a) + 0.0 for a in np.round(u, 12)]
     from ..operators._cfg import frame_of
     F = None if frame is None else frame_of(frame)
-    to_cfg = (lambda v: v) if F is None else (lambda v: F @ v)
-    # chi = 90 deg (pyFAI's y) is diffractom's beam x eta_0_direction: to_model is a proper rotation
-    return {"eta_0_direction": clean(to_cfg(to_model @ [1.0, 0.0, 0.0])),
+    to_cfg = (lambda u: u) if F is None else (lambda u: F @ u)
+    return {"eta_0_direction": clean(to_cfg(to_model @ col_axis)),
+            "eta_angles": sense * values,
             "wavelength": float(ai.wavelength) * 1e10}
 
 

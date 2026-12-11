@@ -52,8 +52,10 @@ one value per segment.
   Use several radial bins per range (here about 10).
 - **Corrections.** pyFAI corrects for the solid angle by default. Set `polarization_factor` for your beamline (about
   0.99 for a synchrotron with horizontal polarization). Do not correct for the Lorentz factor; the model includes it.
-- **η.** diffractom's η is pyFAI's azimuth χ: `cfg["eta_angles"] = np.deg2rad(res.azimuthal)`, and
-  `geometry_from_pyfai` gives `eta_0_direction` ({doc}`geometry`). χ turns right-handed about the beam, as η does.
+- **η.** pyFAI's azimuth χ is measured in the stored image, from its column axis (χ = 0) towards its row axis
+  (χ = 90°), whatever the poni's `orientation`. Whether it turns right- or left-handed about the beam depends on how
+  your detector stores its image, so `geometry_from_pyfai` needs to know where pixel (0, 0) is, seen from the sample.
+  It returns `eta_angles` (χ or −χ, in radians), `eta_0_direction` and the wavelength ({doc}`geometry`).
 
 ## 2. Sort the frames into the data array
 
