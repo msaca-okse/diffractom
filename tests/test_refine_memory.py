@@ -39,9 +39,9 @@ def test_spdhg_workspace_is_bitwise_the_same():
         SPDHG(op, loss).run(1, workspace=(ws[0], ws[1], clarray.empty(queue, (5,), np.float32)))
 
 
-def test_refiner_default_refit_is_bitwise_the_old_one():
-    """The default refit (shared data, lent buffers) steps exactly as a new SPDHG with its own arrays; refit_options
-    reach the SPDHG (here the support)."""
+def test_refiner_spdhg_refit_is_bitwise_the_old_one():
+    """refit="spdhg" (shared data, lent buffers) steps exactly as a new SPDHG with its own arrays; refit_options
+    reach the default (OSEM) refit's solver (here the support)."""
     from diffractom import SPDHG, Poisson
     from diffractom.differentiable import OrientationRefiner, set_pf_parameters
     from diffractom.evaluation import block_split
@@ -59,7 +59,8 @@ def test_refiner_default_refit_is_bitwise_the_old_one():
         x0 = SPDHG(op, loss).run(10)
         ref = OrientationRefiner(op, loss, sigma_min=np.deg2rad(0.5))
         solve = None if new else (lambda x: SPDHG(op, loss).run(5, x0=x))
-        out.append((ref.run(x0, solve=solve, n_steps=3), [h["f_fit"] for h in ref.history]))
+        kw = {} if solve is not None else {"refit": "spdhg"}
+        out.append((ref.run(x0, solve=solve, n_steps=3, **kw), [h["f_fit"] for h in ref.history]))
     assert np.array_equal(out[0][0], out[1][0])
     assert out[0][1] == out[1][1]
     supp = np.zeros(op.coeff_shape[1:], bool)

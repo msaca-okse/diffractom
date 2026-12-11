@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+### Changed: the refiner's refit is OSEM
+- `OrientationRefiner.run(x)` refits the coefficients between Gauss-Newton steps with `epochs` OSEM epochs over 2
+  subsets (was SPDHG). On five ESRF ID11 datasets (alumina, Cu2O, NMC, FeSi, a superalloy; same basis and steps, OSEM
+  also for the fit before refinement) the refined held-out deviance was 17-26 % lower; 2 subsets as good as or
+  better than 8. `run(x, refit="spdhg")` reproduces earlier results.
+
+### Sparse counts
+- `SparseCounts` (optimization.sparse_counts): data stored as the cells with counts only. `OSEM` and `SPDHG` with
+  `Poisson(SparseCounts)` run on those cells (empty cells through the sensitivity), for binnings whose dense data
+  do not fit: ID11 alumina at 0.5 x 0.25 deg (2.1e9 cells, 22 % nonzero) fits and refines in 25 GB.
+- `OrientationRefiner(..., subsets=M)` works over angle subsets (compact residual and curvature).
+- `EventBuilder.add_imaged11_scan`: ImageD11 sparse (segmented) files into raw-detector events. ImageD11 drops pixels
+  at or below its threshold; they are read as zero counts, which biases a fitted background low.
+
+### New helpers
+- `evaluation`: `null_model` (texture-free reference), `coarse_deviance` (deviance in a common coarse space),
+  `median_background`, `poisson_best_scale` (one global scale).
+- `utils.counting.spot_widths` (spot FWHM in rotation and eta, suggested bins), `utils.rotation_center`
+  (`rotation_center_friedel`: the axis of 360-degree and half scans from Friedel symmetry; `sample_radius`,
+  `disk_support`), `utils.detector_corrections` (coverage, polarization x solid angle per (eta, ring) cell,
+  Lorentz-blind band).
+
+### Memory and speed
+- Refinement: the SPDHG refit shares the refiner's data and buffers; memory plans raise MemoryError before a run;
+  `detector_coordinates` 2x faster (bitwise); `poisson_best_scale` over the counted cells only.
+
 ## 0.5.0: pip install diffractom
 
 ### Install from PyPI
