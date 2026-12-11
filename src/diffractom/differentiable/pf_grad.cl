@@ -51,14 +51,16 @@ __kernel void pf_param_vjp(
     const int My, const int Kb, const int Kstride, const int k0, const int C, const int P, const int A,
     const int S, const int S_eta, const int normalized, const int flags, __local float *lS,
     __global const float *w_rot, __global const float *dw_t1, __global const float *dw_t2,
-    __global const float *ax_st, __global const float *ax_ct WP_DECL)
+    __global const float *ax_st, __global const float *ax_ct, __global const int *omegas, const int use_om WP_DECL)
 {
     __local float red[LS];
     const int row = get_group_id(0);
     const int lid = get_local_id(0);
-    const int r = row / Kb, k = row - (row / Kb) * Kb, kg = k0 + k;
+    // use_om: the rows of the angle subset omegas only (row rs of res, curv, sino and out = angle omegas[rs])
+    const int rs = row / Kb, k = row - (row / Kb) * Kb, kg = k0 + k;
+    const int r = use_om ? omegas[rs] : rs, crow = r * Kb + k;
     const int CP = C * P;
-    for (int y = lid; y < My; y += LS) lS[y] = sino[((size_t)r * My + y) * Kstride + k];
+    for (int y = lid; y < My; y += LS) lS[y] = sino[((size_t)rs * My + y) * Kstride + k];
     barrier(CLK_LOCAL_MEM_FENCE);
 
 #ifdef WINDOW_PARALLAX
@@ -75,12 +77,12 @@ __kernel void pf_param_vjp(
     float acc[NQ];
     for (int q = 0; q < NQ; ++q) acc[q] = 0.0f;
 
-    for (int i = row_ptr[row] + lid; i < row_ptr[row + 1]; i += LS) {
+    for (int i = row_ptr[crow] + lid; i < row_ptr[crow + 1]; i += LS) {
         const int j = col_j[i];
         const int c = j / P, p = j - (j / P) * P;
         float G = 0.0f, Hs = 0.0f;
         for (int y = 0; y < My; ++y) {
-            const size_t di = ((size_t)r * My + y) * CP + j;
+            const size_t di = ((size_t)rs * My + y) * CP + j;
             G += res[di] * lS[y];
 #if HESS
             Hs += curv[di] * lS[y] * lS[y];

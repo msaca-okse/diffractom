@@ -112,15 +112,17 @@ __kernel void spots_param_vjp(
     const int My, const int Kb, const int Kstride, const int k0, const int C, const int P, const int NR, const int LC,
     const float e_lo, const float de, const int full, const int flags,
     SPOT_ARGS, __local float *lS, __local int *lch, __local int *lca, __local int *lnb, __local float *lsc,
-    __local int *lpe)
+    __local int *lpe, __global const int *omegas, const int use_om)
 {
     __local float red[LS];
     __local int lpre[LS];
     const int row = get_group_id(0);
     const int lid = get_local_id(0);
-    const int r = row / Kb, k = row - (row / Kb) * Kb, kg = k0 + k;
+    // use_om: the rows of the angle subset omegas only (row rs of res, curv, sino and out = angle omegas[rs])
+    const int rs = row / Kb, k = row - (row / Kb) * Kb, kg = k0 + k;
+    const int r = use_om ? omegas[rs] : rs;
     const int CP = C * P;
-    for (int y = lid; y < My; y += LS) lS[y] = sino[((size_t)r * My + y) * Kstride + k];
+    for (int y = lid; y < My; y += LS) lS[y] = sino[((size_t)rs * My + y) * Kstride + k];
 
     // the active chunks, compacted in list order
     const int ea = aptr[k + 1];
@@ -185,7 +187,7 @@ __kernel void spots_param_vjp(
         const float eta_c = e_lo + ((float)c + 0.5f) * de;
         float G = 0.0f, Hs = 0.0f;
         for (int y = 0; y < My; ++y) {
-            const size_t di = ((size_t)r * My + y) * CP + (size_t)c * P + p;
+            const size_t di = ((size_t)rs * My + y) * CP + (size_t)c * P + p;
             G += res[di] * lS[y];
 #if HESS
             Hs += curv[di] * lS[y] * lS[y];

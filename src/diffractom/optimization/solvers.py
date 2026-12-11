@@ -328,6 +328,7 @@ class SPDHG(_Solver):
     subsets : the number of interleaved angle subsets (of the loss's fitted rows), or a list of angle-index arrays.
     rho : "auto" (as PDHG's) or sigma / tau.
     options : passed to SPDHGPoisson (seed, resident, tv_prob).
+    Poisson loss with b given as SparseCounts: SparseSPDHG on the cells with counts (L1 only, no TV).
 
     run(n_epochs, x0=None) -> x
     """
@@ -340,6 +341,16 @@ class SPDHG(_Solver):
         l1, tv, tree = _weights(self.regularizers, "SPDHG", tree=True)
         if tree is not None:
             tv = tree.weight
+        from .sparse_counts import SparseCounts
+        if isinstance(loss, Poisson) and isinstance(loss.b, SparseCounts):
+            # counts stored sparsely: the SPDHG on the cells with counts (optimization.spdhg_sparse)
+            if tv:
+                raise NotImplementedError("SPDHG with sparse counts (SparseCounts): no TV yet; give b dense")
+            from .spdhg_sparse import SparseSPDHG
+            opts = {k: v for k, v in options.items() if k == "seed"}
+            self.engine = SparseSPDHG(operator, subsets=_subsets(loss, subsets), lam=l1, support=support,
+                                      eps_counts=loss.eps_counts, rho=rho, **opts)
+            return
         from .spdhg_poisson import SPDHGPoisson
         extra = {"eps_counts": loss.eps_counts} if isinstance(loss, Poisson) else \
             {"loss": _loss_kind(loss), "huber_delta": loss.huber_delta}
@@ -379,6 +390,10 @@ class SPDHG(_Solver):
         x0 = _zeros(self.op) if x0 is None else x0
         self._run = {"n_epochs": n_epochs, "verbose": run_options.get("verbose", 0),
                      "diagnostics_interval": run_options.get("diagnostics_interval")}
+        if type(self.engine).__name__ == "SparseSPDHG":
+            return self.engine.run(x0, self.loss.b, n_epochs, weights=self.loss.weights, gain=self.loss.gain,
+                                   background=self.loss.background, verbose=run_options.get("verbose", 0),
+                                   callback=run_options.get("callback"))
         return self.engine.run(x0, self.loss.b, n_epochs, weights=self.loss.weights,
                                gain=getattr(self.loss, "gain", None),
                                background=getattr(self.loss, "background", None), **run_options)
@@ -396,6 +411,10 @@ class OSEM(_Solver):
         (seed, store_sensitivities, resident, tv_niter, compact, data_storage). Memory is planned before the run:
         the subset sensitivities that fit are stored, x is streamed from host memory when it does not fit on the GPU
         (see optimization.osem_poisson).
+    Poisson loss with b given as SparseCounts (optimization.sparse_counts): EM on the cells with counts only
+    (SparseOSEM; L1 only, no TV): the data stay sparse on the GPU, for binnings whose dense arrays do not fit.
+    Measured on ID11 ring data (2026-12-11): at equal epochs OSEM reached 15-26 % lower held-out deviance than SPDHG,
+    and M = 1-2 subsets beat M = 8.
 
     run(n_epochs, x0=None, start_floor=0.01) -> x
     """
@@ -409,6 +428,19 @@ class OSEM(_Solver):
         l1, tv, _ = _weights(self.regularizers, "OSEM")
         from .osem_poisson import OSEMPoisson
         self._mlem = subsets is None
+        from .sparse_counts import SparseCounts
+        if isinstance(loss, Poisson) and isinstance(loss.b, SparseCounts):
+            # counts stored sparsely: EM on the cells with counts (optimization.spdhg_sparse.SparseOSEM); MLEM =
+            # one subset of the fitted angles
+            if tv:
+                raise NotImplementedError("OSEM with sparse counts (SparseCounts): no TV yet; give b dense")
+            from .spdhg_sparse import SparseOSEM
+            subs = _subsets(loss, subsets) if subsets is not None else \
+                [loss.fitted_rows() if loss.rows is not None else np.arange(operator.N_Omega)]
+            opts = {k: v for k, v in options.items() if k == "seed"}
+            self.engine = SparseOSEM(operator, subsets=subs, lam=l1, support=support, eps_counts=loss.eps_counts,
+                                     **opts)
+            return
         extra = {"eps_counts": loss.eps_counts} if isinstance(loss, Poisson) else \
             {"loss": _loss_kind(loss), "huber_delta": loss.huber_delta}
         self.engine = OSEMPoisson(operator, subsets=_subsets(loss, subsets), lam=l1, support=support, tv=tv,
@@ -446,6 +478,12 @@ class OSEM(_Solver):
         w = self.loss.solver_weights() if self._mlem else self.loss.weights
         self._run = {"n_epochs": n_epochs, "verbose": run_options.get("verbose", 0),
                      "diagnostics_interval": run_options.get("diagnostics_interval")}
+        if type(self.engine).__name__ == "SparseOSEM":
+            self._x_last = self.engine.run(x0, self.loss.b, n_epochs, weights=self.loss.weights, gain=self.loss.gain,
+                                           background=self.loss.background,
+                                           start_floor=run_options.get("start_floor", 0.01),
+                                           verbose=run_options.get("verbose", 0), callback=run_options.get("callback"))
+            return self._x_last
         if run_options.get("diagnostics_interval") is None:          # as SPDHG: per epoch only when verbose
             run_options["diagnostics_interval"] = 1 if run_options.get("verbose") else 0
         self._x_last = self.engine.run(x0, self.loss.b, n_epochs, weights=w, gain=getattr(self.loss, "gain", None),

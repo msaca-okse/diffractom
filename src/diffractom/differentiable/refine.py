@@ -64,13 +64,43 @@ def quadrature_sigma_min(op):
     return hi
 
 
+
+def _memory_plan(op, b, weights, gain, background, buffer_rows=None):
+    """The GPU memory a refinement needs beyond the operator, checked before anything is allocated: the data (unless
+    given on the GPU) and the host weights, gain and background (PoissonTerm's copies), the prediction and the
+    gradient and curvature buffers (lent to the default refit), and two coefficient arrays (x on the GPU and the
+    refit's z). Raises MemoryError when that does not fit in the free memory (NVML, else the device size minus the
+    operator's buffers) after the solvers' margin. Returns {"data_gb", "coefficient_gb", "free_gb"}."""
+    from ..optimization.spdhg_poisson import MARGIN_GB
+    from ..utils.device_memory import free_device_bytes
+    gb = 1024 ** 3
+    n = int(np.prod(op.data_shape))
+    nb = n if buffer_rows is None else int(buffer_rows) * int(np.prod(op.data_shape[1:]))   # subsets: compact buffers
+    need = (0 if isinstance(b, clarray.Array) else 4 * n) + 3 * 4 * nb
+    for a in (weights, gain, background):
+        if a is not None and not isinstance(a, clarray.Array):
+            need += 4 * int(np.size(a))
+    coef = 2 * 4 * int(np.prod(op.coeff_shape))
+    dev = op.queue.device
+    free = dev.global_mem_size - op.device_bytes()
+    nvml = free_device_bytes(dev)
+    if nvml is not None:
+        free = min(free, nvml)
+    free -= int(MARGIN_GB * gb)
+    plan = {"data_gb": need / gb, "coefficient_gb": coef / gb, "free_gb": free / gb}
+    if need + coef > free:
+        raise MemoryError(f"OrientationRefiner: the data-sized arrays need {need / gb:.2f} GB and two coefficient "
+                          f"arrays {coef / gb:.2f} GB, {free / gb:.2f} GB free after a {MARGIN_GB} GB margin "
+                          f"(the refinement's gradient buffers come on top); bin the data or use a larger GPU")
+    return plan
+
 class OrientationRefiner:
     """Gauss-Newton steps on the orientations and widths of op's basis (module docstring)."""
 
     @renamed_degree_keywords(max_rot_deg="max_rot", sigma_min_deg="sigma_min", sigma_max_deg="sigma_max")
     def __init__(self, op, loss, weights=None, gain=None, background=None, fit_rows=None, eps_counts=1e-3,
                  max_rot=np.deg2rad(0.2), max_dsigma=0.3, sigma_min="auto", sigma_max=np.deg2rad(5.0), damping=1e-3,
-                 alphas=(1.0, 0.5, 0.25, 0.1), refine_sigma=True, curv_floor_counts=0.25):
+                 alphas=(1.0, 0.5, 0.25, 0.1), refine_sigma=True, curv_floor_counts=0.25, subsets=None):
         """loss: the Poisson loss of the fit (its data, gain, weights, background and fitted rows; the held-out
         rows must not steer the refinement), or the data b, with weights, gain, background as in the Poisson
         solvers and fit_rows (bool (N_Omega,) or indices of the fitted angles; None: all).
@@ -79,8 +109,13 @@ class OrientationRefiner:
         quadrature rule does not integrate kernels that narrow within its tolerance, the refiner sets a rule that does
         (set_quadrature: the operator then computes slightly differently, and with pf_mode "generated" more slowly).
         A number: that floor, with the operator's rule as it is. refine_sigma: False keeps the widths and steps the
-        rotations only."""
+        rotations only.
+        subsets: None (default: the prediction, gradient and curvature as data-sized GPU arrays) or M: computed over
+        M interleaved subsets of the fitted angles in turn, in arrays of one subset's rows (1 / M of the memory; the
+        same steps up to float rounding). The default refit then cannot borrow them; give the data as
+        SparseCounts (optimization.sparse_counts) for a refit that keeps only the cells with counts."""
         from ..optimization.losses import Poisson
+        from ..optimization.sparse_counts import SparseCounts
         self.poisson_loss = loss if isinstance(loss, Poisson) else None   # run()'s default refit
         if isinstance(loss, Poisson):
             if any(v is not None for v in (weights, gain, background, fit_rows)):
@@ -98,6 +133,16 @@ class OrientationRefiner:
             self.sig_lo = float(check_radians(sigma_min, "sigma_min"))
         self.op = op
         self.q = op.queue
+        if isinstance(b, SparseCounts):
+            b = b.to_dense()
+        self._subs = None
+        n_rows = None
+        if subsets is not None:
+            from ..evaluation import interleaved_subsets
+            fit = np.ones(op.N_Omega, bool) if fit_rows is None else fit_rows
+            self._subs = op.set_omega_subsets(interleaved_subsets(fit, int(subsets)))
+            n_rows = max(len(v) for v in self._subs)
+        self.memory_plan = _memory_plan(op, b, weights, gain, background, n_rows)
         self.pt = PoissonTerm(self.q, op.data_shape, b, weights, gain, background, fit_rows, eps_counts)
         self.grad = PFGradient(op, hessian=True)
         self.max_rot = float(check_radians(max_rot, "max_rot"))
@@ -108,12 +153,28 @@ class OrientationRefiner:
         self.alphas = tuple(float(a) for a in alphas)
         self.refine_sigma = bool(refine_sigma)
         self.curv_floor = float(curv_floor_counts)
-        self.pred = clarray.empty(self.q, tuple(op.data_shape), np.float32)
-        # df/dpred and the curvature, allocated once (data-sized: a new pair every step fragments the GPU memory
-        # while the sparse PF matrix grows with the widths)
-        self._r = clarray.empty(self.q, tuple(op.data_shape), np.float32)
-        self._c = clarray.empty(self.q, tuple(op.data_shape), np.float32)
+        # the prediction, df/dpred and the curvature, allocated once (data-sized, or one subset's rows: a new set
+        # every step fragments the GPU memory while the sparse PF matrix grows with the widths)
+        shp = tuple(op.data_shape) if self._subs is None else (n_rows * int(np.prod(op.data_shape[1:])),)
+        self.pred = clarray.empty(self.q, shp, np.float32)
+        self._r = clarray.empty(self.q, shp, np.float32)
+        self._c = clarray.empty(self.q, shp, np.float32)
+        if self._subs is not None:
+            self._rows_d = [clarray.to_device(self.q, np.asarray(v, np.int32)) for v in self._subs]
         self.history = []
+
+    def _shared_loss(self):
+        """The refiner's Poisson loss with the data (and data-sized gain, weights or background) replaced by the
+        refiner's float32 GPU copies, so that the refit does not upload a second copy (same values: bitwise the
+        same fit)."""
+        from ..optimization.losses import Poisson
+        L, pt = self.poisson_loss, self.pt
+        if pt.storage != "float32":
+            return L
+        n = int(np.prod(pt.dshape))
+        dev = lambda a, p, host: a if (host is not None and p == n) else host
+        return Poisson(pt.b, gain=dev(pt.g, pt.pg, L.gain), weights=dev(pt.w, pt.pw, L.weights),
+                       background=dev(pt.bg, pt.pbg, L.background), rows=L.rows, eps_counts=L.eps_counts)
 
     def _dev(self, x):
         if isinstance(x, clarray.Array):
@@ -121,20 +182,48 @@ class OrientationRefiner:
         d = clarray.to_device(self.q, as_host(x, self.op.coeff_shape, "x"))
         return d, d
 
+    def _views(self, m):
+        """The compact buffers of subset m (pred, r, c), shaped op.subset_data_shape(m)."""
+        n = len(self._subs[m]) * int(np.prod(self.op.data_shape[1:]))
+        sh = self.op.subset_data_shape(m)
+        return tuple(a[:n].reshape(sh) for a in (self.pred, self._r, self._c))
+
+    def _use_subsets(self):
+        self.op.set_omega_subsets(self._subs)     # a refit may have set its own
+
     def loss(self, x):
         """The deviance of A x on the fitted angles (x NumPy or pyopencl)."""
         xd, _ = self._dev(x)
+        if self._subs is not None:
+            self._use_subsets()
+            f = 0.0
+            for m in range(len(self._subs)):
+                pv = self._views(m)[0]
+                self.op.direct_cl(xd, pv, subset=m)
+                f += self.pt.deviance(pv, self._rows_d[m])
+            return f
         self.op.direct_cl(xd, self.pred)
         return self.pt.deviance(self.pred)
 
     def newton_steps(self, x):
         """(K, 4) steps (rotation increment in radians, width change in radians) at x, before limits; and f(x)."""
         xd, _ = self._dev(x)
-        self.op.direct_cl(xd, self.pred)
-        f0 = self.pt.deviance(self.pred)
-        r, c = self._r, self._c
-        self.pt.grad_curv(self.pred, r, c, self.curv_floor)
-        g = self.grad(xd, r, groups=("rot", "sigma"), curv=c)
+        if self._subs is not None:
+            self._use_subsets()
+            f0, g = 0.0, None
+            for m in range(len(self._subs)):
+                pv, rv, cv = self._views(m)
+                self.op.direct_cl(xd, pv, subset=m)
+                f0 += self.pt.deviance(pv, self._rows_d[m])
+                self.pt.grad_curv(pv, rv, cv, self.curv_floor, rows=self._rows_d[m])
+                gm = self.grad(xd, rv, groups=("rot", "sigma"), curv=cv, subset=m)
+                g = gm if g is None else {k: g[k] + gm[k] for k in g}
+        else:
+            self.op.direct_cl(xd, self.pred)
+            f0 = self.pt.deviance(self.pred)
+            r, c = self._r, self._c
+            self.pt.grad_curv(self.pred, r, c, self.curv_floor)
+            g = self.grad(xd, r, groups=("rot", "sigma"), curv=c)
         grad = np.concatenate([g["rot"], g["sigma"][:, None]], axis=1).astype(np.float64)
         H = np.asarray(g["hess"], np.float64)
         n = 4 if self.refine_sigma else 3
@@ -178,12 +267,20 @@ class OrientationRefiner:
         return info
 
     def run(self, x, solve=None, n_steps=None, epochs=5, tol=5e-3, patience=2, max_steps=20, callback=None,
-            verbose=False):
+            verbose=False, refit_options=None, refit=None):
         """Refinement steps [Gauss-Newton step, then x = solve(x)] from the coefficients x; returns the new x.
 
-        solve: the coefficient refit (x -> new x). Default: `epochs` SPDHG epochs of the refiner's Poisson loss,
-        SPDHG(op, loss).run(epochs, x0=x), a new solver every step (the refiner must have been built from a Poisson
-        loss). Any other: e.g. lambda x: OSEM(op, loss).run(3, x0=x).
+        solve: the coefficient refit (x -> new x), a new solver every step; the built-in refits need a refiner
+        built from a Poisson loss. refit_options: keyword arguments of the built-in refit's solver.
+        refit=None or "osem" (default since 2026-12-11): `epochs` OSEM epochs with 2 subsets, OSEM(op, loss,
+        subsets=2, **refit_options).run(epochs, x0=x), on the refiner's GPU copy of the data (OSEM allocates its own
+        prediction and sensitivity arrays). Measured on five ID11 datasets (2026-12-11, same basis and steps, OSEM
+        also for the fit before refinement): refined held-out deviance 17-26 % lower than with SPDHG refits; 2
+        subsets as good as or better than 8.
+        refit="spdhg" (the default before 2026-12-11; reproduces earlier results): `epochs` SPDHG epochs,
+        SPDHG(op, loss, **refit_options).run(epochs, x0=x); it lends the refiner's prediction and gradient buffers
+        (SPDHGPoisson.run's workspace), so the refinement needs about as much GPU memory as the fit itself.
+        Any other: solve=, e.g. lambda x: OSEM(op, loss).run(3, x0=x).
         n_steps: the number of steps. Default (None): until the deviance on the fitted angles after the refit falls
         by less than tol (relative) in `patience` steps in a row, at most max_steps. On Al1050 (3 % basis from the
         1 deg ODF level) it stopped after 10 and 12 steps in two runs, at a held-out deviance of 72.5 and 72.4
@@ -192,12 +289,33 @@ class OrientationRefiner:
         callback(step, x): called after every step (e.g. to score held-out angles).
         self.history holds every step's step() dict, "f_fit" (the deviance after the refit) and "decrease" (its
         relative decrease)."""
-        if solve is None:
+        if refit not in (None, "spdhg", "osem"):
+            raise ValueError(f"refit must be 'osem' (default) or 'spdhg', got {refit!r}")
+        if solve is None and refit != "spdhg":
+            if self.poisson_loss is None:
+                raise ValueError("run() needs solve= when the refiner was not built from a Poisson loss")
+            from ..optimization.solvers import OSEM
+            from ..optimization.sparse_counts import SparseCounts
+            opts = dict(refit_options or {})
+            opts.setdefault("subsets", 2)
+            loss = self.poisson_loss if (self._subs is not None and isinstance(self.poisson_loss.b, SparseCounts)) \
+                else self._shared_loss()
+            solve = lambda x: OSEM(self.op, loss, **opts).run(int(epochs), x0=x)
+        elif solve is None:
             if self.poisson_loss is None:
                 raise ValueError("run() needs solve= when the refiner was not built from a Poisson loss")
             from ..optimization.solvers import SPDHG
-            loss = self.poisson_loss
-            solve = lambda x: SPDHG(self.op, loss).run(int(epochs), x0=x)
+            opts = dict(refit_options or {})
+            if self._subs is not None:     # compact buffers: nothing to lend; SparseCounts data -> SparseSPDHG
+                from ..optimization.sparse_counts import SparseCounts
+                loss = self.poisson_loss if isinstance(self.poisson_loss.b, SparseCounts) else self._shared_loss()
+                solve = lambda x: SPDHG(self.op, loss, **opts).run(int(epochs), x0=x)
+            else:
+                loss = self._shared_loss()
+                ws = (self.pred, self._r, self._c)
+                solve = lambda x: SPDHG(self.op, loss, **opts).run(int(epochs), x0=x, workspace=ws)
+        elif refit_options or refit is not None:
+            raise ValueError("refit_options and refit apply to the built-in refit only (solve=None)")
         steps = int(max_steps) if n_steps is None else int(n_steps)
         f_prev, small = self.loss(x), 0
         for t in range(steps):

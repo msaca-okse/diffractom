@@ -118,6 +118,58 @@ class EventBuilder:
         nz = np.flatnonzero(f)
         self.add_sparse(i_omega, i_y, nz, f[nz], exposure)
 
+    def add_imaged11_scan(self, path, scan, i_y, rotation_edges, rotation_name=None, degrees=True, exposure=1.0):
+        """All frames of one scan of an ImageD11 sparse segmentation file (sparseframe / lima_segmenter: per scan
+        group the per-frame pixel counts "nnz" and the pixels' "row", "col", "intensity"; attrs "shape0",
+        "shape1"), each added to the rotation bin its rotation motor value falls in (rotation_edges: the bin edges,
+        increasing, n_omega + 1 values, radians) at translation i_y. Frames outside the edges are skipped.
+        rotation_name: the motor dataset in the scan group (default: the first of measurement/rot_center,
+        measurement/rot, measurement/diffrz_center, measurement/diffrz, as ImageD11 looks them up); degrees: the
+        motor is in degrees (ImageD11's convention).
+
+        Segmented frames keep only pixels above a threshold (lima_segmenter: > cut, default 1 count, raised
+        per frame when more than `howmany` pixels pass): the pixels left out hold up to `cut` counts, not zero.
+        The model treats them as zero counts, which biases a fitted background low; exact for cut = 0.
+        Returns {"frames": added, "skipped": outside the edges, "counts": total intensity added}. Needs h5py."""
+        try:
+            import h5py
+        except ImportError as e:
+            raise ImportError("add_imaged11_scan needs h5py (pip install h5py)") from e
+        edges = np.asarray(rotation_edges, np.float64)
+        if edges.ndim != 1 or len(edges) != self.n_omega + 1 or np.any(np.diff(edges) <= 0):
+            raise ValueError(f"rotation_edges: {self.n_omega + 1} increasing values (radians)")
+        names = [rotation_name] if rotation_name else ["measurement/rot_center", "measurement/rot",
+                                                        "measurement/diffrz_center", "measurement/diffrz"]
+        with h5py.File(path, "r") as f:
+            g = f[scan]
+            n_cols = int(g.attrs["shape1"])
+            nnz = np.asarray(g["nnz"][:], np.int64)
+            ptr = np.concatenate([[0], np.cumsum(nnz)])
+            rot = None
+            for nm in names:
+                if nm in g:
+                    rot = np.asarray(g[nm][:len(nnz)], np.float64)
+                    break
+            if rot is None:
+                raise KeyError(f"no rotation motor among {names} in scan {scan!r}")
+            if degrees:
+                rot = np.radians(rot)
+            row = np.asarray(g["row"][:], np.int64)
+            col = np.asarray(g["col"][:], np.int64)
+            val = np.asarray(g["intensity"][:], np.float64)
+        ib = np.searchsorted(edges, rot, side="right") - 1
+        added = skipped = 0
+        total = 0.0
+        for fr in range(len(nnz)):
+            if not 0 <= ib[fr] < self.n_omega:
+                skipped += 1
+                continue
+            a, e = ptr[fr], ptr[fr + 1]
+            self.add_sparse(int(ib[fr]), int(i_y), row[a:e] * n_cols + col[a:e], val[a:e], exposure)
+            total += float(val[a:e].sum())
+            added += 1
+        return {"frames": added, "skipped": skipped, "counts": total}
+
     def _add(self, i_omega, i_y, cell, v):
         if len(cell) == 0:
             return

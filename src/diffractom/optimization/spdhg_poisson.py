@@ -326,6 +326,24 @@ TV_SAFETY = 0.99          # the TV dual step: this fraction of its bound
 MARGIN_GB = 1.5           # resident="auto": device memory left free
 
 
+
+def _work_arrays(q, dshape, workspace):
+    """The dual variable y (zeroed) and the step-size arrays sig, D: new, or the three arrays of `workspace`."""
+    if workspace is None:
+        return clarray.zeros(q, dshape, np.float32), clarray.empty(q, dshape, np.float32), \
+            clarray.empty(q, dshape, np.float32)
+    if len(workspace) != 3:
+        raise ValueError("workspace must hold three data-shaped float32 arrays")
+    out = []
+    for a in workspace:
+        if not isinstance(a, clarray.Array) or a.dtype != np.float32 or not a.flags.c_contiguous or \
+                a.size != int(np.prod(dshape)):
+            raise ValueError(f"workspace arrays must be C-contiguous float32 pyopencl arrays of {int(np.prod(dshape))} "
+                             f"elements (the data shape {dshape})")
+        out.append(a.reshape(dshape))
+    out[0].fill(0.0)
+    return tuple(out)
+
 class _K:
     def __init__(self, prg, names):
         for nm in names:
@@ -492,6 +510,39 @@ class SPDHGPoisson:
                                self.bg.data, np.uint64(self.pbg), self._dual_scalar,
                                self.op._sub_omegas[m].data, np.uint64(row), np.uint64(n_sub))
 
+    def _data_plan(self, dshape, b, weights, gain, background, workspace, coef_arrays):
+        """The GPU memory of a run's data-sized arrays, checked before anything is allocated (self.memory_plan:
+        {"data_gb", "coefficient_gb", "free_gb"}). Data-sized: b (unless given on the GPU), the weights, gain and
+        background given as host arrays, and the dual variable and the two step-size arrays (unless a workspace
+        is lent). coef_arrays: the number of coefficient values that must be on the GPU in any case. Raises
+        MemoryError when they do not fit in the free memory (NVML, else the device size minus the operator's
+        buffers) after MARGIN_GB, instead of failing in a kernel launch later."""
+        gb = 1024 ** 3
+        n = int(np.prod(dshape))
+        need = 0 if isinstance(b, clarray.Array) else 4 * n
+        for a in (weights, gain, background):
+            if a is not None and not isinstance(a, clarray.Array):
+                need += 4 * int(np.size(a))
+        if workspace is None:
+            need += 3 * 4 * n
+        coef = 4 * int(coef_arrays)
+        dev = self.queue.device
+        free = dev.global_mem_size - self.op.device_bytes()
+        nvml = free_device_bytes(dev)
+        if nvml is not None:
+            free = min(free, nvml)
+        free -= int(MARGIN_GB * gb)
+        self.memory_plan = {"data_gb": need / gb, "coefficient_gb": coef / gb, "free_gb": free / gb}
+        if 4 * n > dev.max_mem_alloc_size:
+            raise MemoryError(f"SPDHG: a data array ({4 * n / gb:.2f} GB) is larger than the device's largest buffer "
+                              f"({dev.max_mem_alloc_size / gb:.2f} GB); bin the data (fewer angles, eta bins or "
+                              f"translations)")
+        if need + coef > free:
+            raise MemoryError(f"SPDHG: the data-sized arrays need {need / gb:.2f} GB (+ {coef / gb:.2f} GB of "
+                              f"coefficient arrays), {free / gb:.2f} GB free after a {MARGIN_GB} GB margin; give b "
+                              f"on the GPU, lend a workspace (OrientationRefiner does), or bin the data")
+        return self.memory_plan
+
     def _choose_resident(self, x_on_gpu, cshape):
         names = self._names
         if x_on_gpu or not supports_streaming(self.op) or self.resident == "all":
@@ -597,7 +648,7 @@ class SPDHGPoisson:
 
     # ---------------------------------------------------------------- run
     def run(self, x0, b, n_epochs, *, weights=None, gain=None, background=None, verbose=0, diagnostics_interval=None,
-            callback=None, state=None):
+            callback=None, state=None, workspace=None):
         """As PDHGPoisson.run, in epochs (n_epochs passes over all subsets). x0: a pyopencl array (all coefficient
         arrays on the GPU; returned, updated) or a NumPy array (updated in place if it is C-contiguous float32,
         else converted; the coefficient arrays not resident on the GPU, see `resident`, are streamed from host
@@ -607,10 +658,14 @@ class SPDHGPoisson:
         differentiable.set_pf_parameters), start without a state (y = 0) from the current x: continuing the old dual
         variable diverged in tests (sandstone refinement), restarting it did not. diagnostics_interval: the objective
         (a full forward pass) every that many epochs and at the end; None (default): every epoch when verbose,
-        otherwise only at the end (stats["f"] is None in the epochs without it)."""
+        otherwise only at the end (stats["f"] is None in the epochs without it). workspace: three data-shaped
+        C-contiguous float32 pyopencl arrays (a tuple) that the run uses for its dual variable and step sizes instead
+        of allocating its own (their contents are overwritten; they are not released): an OrientationRefiner lends
+        its prediction and gradient buffers to the refit this way, so a refinement needs no more GPU memory than
+        the fit itself."""
         if getattr(self.op, "coefficient_layout", "dense") == "local":
             return self._run_local(x0, b, n_epochs, weights, gain, background, verbose, diagnostics_interval,
-                                   callback, state)
+                                   callback, state, workspace)
         if self.tv_tree is not None:
             raise NotImplementedError("tv_tree needs an operator with the local coefficient layout")
         if self.tv > 0 and state is not None and state.get("z") is None:
@@ -619,8 +674,11 @@ class SPDHGPoisson:
         q, op = self.queue, self.op
         cshape, dshape = tuple(op.coeff_shape), tuple(op.data_shape)
         npix, kmax = op.Nx * op.Ny, op.K_batch_max
-        uploaded = []
         x_on_gpu = isinstance(x0, clarray.Array)
+        # at least the batch work array dz, and x if it is given on the GPU (the others may be streamed)
+        self._data_plan(dshape, b, weights, gain, background, workspace,
+                        npix * kmax + (int(np.prod(cshape)) if x_on_gpu else 0))
+        uploaded = []
         host_x = None if x_on_gpu else as_host(x0, cshape, "x0")
         x_dev = check_device(x0, cshape, "x0") if x_on_gpu else None
         self.b = check_device(b, dshape, "b") if isinstance(b, clarray.Array) else \
@@ -638,9 +696,7 @@ class SPDHGPoisson:
         npx = np.uint64(self.support_gpu.size) if self.support_gpu is not None else np.uint64(0)
         supp = self.support_gpu.data if self.support_gpu is not None else dummy_u8.data
         gd, nd = elementwise(int(np.prod(dshape)))
-        self.y = clarray.zeros(q, dshape, np.float32)
-        self.sig = clarray.empty(q, dshape, np.float32)
-        self.D = clarray.empty(q, dshape, np.float32)
+        self.y, self.sig, self.D = _work_arrays(q, dshape, workspace)
         self.dz = clarray.empty(q, (npix * kmax,), np.float32)
 
         rho = self.rho
@@ -834,7 +890,7 @@ class SPDHGPoisson:
                 a.release()
             else:
                 a.base_data.release()
-        for a in (self.y, self.sig, self.D, self.dz):
+        for a in ((self.dz,) if workspace is not None else (self.y, self.sig, self.D, self.dz)):
             a.base_data.release()
         del uploaded
         self.b = self.w = self.g = self.bg = self._part = self.y = self.sig = self.D = self.dz = None
@@ -842,12 +898,14 @@ class SPDHGPoisson:
         return x_dev if x_on_gpu else host_x
 
     # ---------------------------------------------------------------- local basis
-    def _run_local(self, x0, b, n_epochs, weights, gain, background, verbose, diagnostics_interval, callback, state):
+    def _run_local(self, x0, b, n_epochs, weights, gain, background, verbose, diagnostics_interval, callback, state,
+                   workspace=None):
         """run() for an operator with flat coefficients (coefficient_layout "local"): every array on the GPU."""
         t_start = time.perf_counter()
         q, op = self.queue, self.op
         cshape, dshape = tuple(op.coeff_shape), tuple(op.data_shape)
         nc = int(np.prod(cshape))
+        self._data_plan(dshape, b, weights, gain, background, workspace, 4 * nc)   # x, z, T, dz on the GPU
         uploaded = []
         x_on_gpu = isinstance(x0, clarray.Array)
         host_x = None if x_on_gpu else as_host(x0, cshape, "x0")
@@ -866,9 +924,7 @@ class SPDHGPoisson:
         self._part = clarray.empty(q, (2 * ng,), np.float64)
         gd, nd = elementwise(int(np.prod(dshape)))
         gc, ncc = elementwise(nc)
-        self.y = clarray.zeros(q, dshape, np.float32)
-        self.sig = clarray.empty(q, dshape, np.float32)
-        self.D = clarray.empty(q, dshape, np.float32)
+        self.y, self.sig, self.D = _work_arrays(q, dshape, workspace)
         z = clarray.zeros(q, cshape, np.float32)
         T = clarray.empty(q, cshape, np.float32)
         dz = clarray.empty(q, cshape, np.float32)
@@ -1030,7 +1086,7 @@ class SPDHGPoisson:
         if not x_on_gpu:
             to_host(x, out=host_x)
             x.base_data.release()
-        for a in (z, T, dz, self.y, self.sig, self.D):
+        for a in ((z, T, dz) if workspace is not None else (z, T, dz, self.y, self.sig, self.D)):
             a.base_data.release()
         del uploaded
         self.b = self.w = self.g = self.bg = self._part = self.y = self.sig = self.D = None
