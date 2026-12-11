@@ -328,6 +328,7 @@ class SPDHG(_Solver):
     subsets : the number of interleaved angle subsets (of the loss's fitted rows), or a list of angle-index arrays.
     rho : "auto" (as PDHG's) or sigma / tau.
     options : passed to SPDHGPoisson (seed, resident, tv_prob).
+    Poisson loss with b given as SparseCounts: SparseSPDHG on the cells with counts (L1 only, no TV).
 
     run(n_epochs, x0=None) -> x
     """
@@ -410,6 +411,10 @@ class OSEM(_Solver):
         (seed, store_sensitivities, resident, tv_niter, compact, data_storage). Memory is planned before the run:
         the subset sensitivities that fit are stored, x is streamed from host memory when it does not fit on the GPU
         (see optimization.osem_poisson).
+    Poisson loss with b given as SparseCounts (optimization.sparse_counts): EM on the cells with counts only
+    (SparseOSEM; L1 only, no TV): the data stay sparse on the GPU, for binnings whose dense arrays do not fit.
+    Measured on ID11 ring data (2026-12-11): at equal epochs OSEM reached 15-26 % lower held-out deviance than SPDHG,
+    and M = 1-2 subsets beat M = 8.
 
     run(n_epochs, x0=None, start_floor=0.01) -> x
     """
