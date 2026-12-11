@@ -20,7 +20,9 @@ dependencies = [
   "scipy",
   "pyopencl",
   "mako",       # pyopencl's scan kernels need it; pip's pyopencl does not install it (conda's does)
-  "orix"
+  "orix",
+  "psutil",    # available host memory for the memory plans (without it: /proc/meminfo, Linux only)
+  "gemmi"      # Material.from_cif: symmetry operations of CIFs that give only the space group; structure factors
 ]
 
 [project.optional-dependencies]

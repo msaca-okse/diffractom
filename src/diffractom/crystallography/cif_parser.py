@@ -247,7 +247,7 @@ def parse_cif(path) -> dict:
         labels          : list[str]   — atom-site label per site
 
     Symmetry: the operations listed in the CIF are used. A CIF without them but with a space-group symbol or
-    number is expanded with the operations from gemmi (optional dependency); without gemmi this raises.
+    number is expanded with the operations from gemmi (a dependency); without gemmi this raises.
     """
     text = Path(path).read_text(encoding='utf-8', errors='replace')
     lines = text.splitlines()

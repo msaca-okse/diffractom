@@ -235,7 +235,7 @@ class Material:
         sites : list of (element, x, y, z) or (element, x, y, z, occupancy) or (element, x, y, z, occupancy, U),
             fractional coordinates, U the isotropic displacement in Å² (default 0: no Debye-Waller factor).
         space_group : Hermann-Mauguin symbol (e.g. 'P 63/m m c', 'R -3 m:H') or number; its operations come from
-            gemmi (optional dependency). Or give sym_ops, a list of 'x,y,z' operation strings (incl. centering).
+            gemmi (a dependency). Or give sym_ops, a list of 'x,y,z' operation strings (incl. centering).
         The reflection arguments are those of from_cif.
         """
         if sym_ops is None:
