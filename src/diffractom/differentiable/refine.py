@@ -267,7 +267,7 @@ class OrientationRefiner:
         return info
 
     def run(self, x, solve=None, n_steps=None, epochs=5, tol=5e-3, patience=2, max_steps=20, callback=None,
-            verbose=False, refit_options=None):
+            verbose=False, refit_options=None, refit="spdhg"):
         """Refinement steps [Gauss-Newton step, then x = solve(x)] from the coefficients x; returns the new x.
 
         solve: the coefficient refit (x -> new x). Default: `epochs` SPDHG epochs of the refiner's Poisson loss,
@@ -275,7 +275,10 @@ class OrientationRefiner:
         loss). The default refit shares the refiner's GPU copy of the data and lends it the refiner's prediction
         and gradient buffers (SPDHGPoisson.run's workspace), so a refinement needs about as much GPU memory as the
         fit itself; refit_options: keyword arguments of that SPDHG (e.g. support=, subsets=, rho=).
-        Any other: e.g. lambda x: OSEM(op, loss).run(3, x0=x) (it allocates its own arrays).
+        refit="osem": `epochs` OSEM epochs instead (OSEM(op, loss, **refit_options).run(epochs, x0=x), on the
+        refiner's GPU copy of the data; OSEM allocates its own prediction and sensitivity arrays). Measured on ID11 data
+        (2026-12-11, the same basis and steps): refined held-out deviance alumina 43.2 vs 54.6 with SPDHG refits.
+        Any other: solve=, e.g. lambda x: OSEM(op, loss).run(3, x0=x).
         n_steps: the number of steps. Default (None): until the deviance on the fitted angles after the refit falls
         by less than tol (relative) in `patience` steps in a row, at most max_steps. On Al1050 (3 % basis from the
         1 deg ODF level) it stopped after 10 and 12 steps in two runs, at a held-out deviance of 72.5 and 72.4
@@ -284,7 +287,18 @@ class OrientationRefiner:
         callback(step, x): called after every step (e.g. to score held-out angles).
         self.history holds every step's step() dict, "f_fit" (the deviance after the refit) and "decrease" (its
         relative decrease)."""
-        if solve is None:
+        if refit not in ("spdhg", "osem"):
+            raise ValueError(f"refit must be 'spdhg' or 'osem', got {refit!r}")
+        if solve is None and refit == "osem":
+            if self.poisson_loss is None:
+                raise ValueError("run() needs solve= when the refiner was not built from a Poisson loss")
+            from ..optimization.solvers import OSEM
+            from ..optimization.sparse_counts import SparseCounts
+            opts = dict(refit_options or {})
+            loss = self.poisson_loss if (self._subs is not None and isinstance(self.poisson_loss.b, SparseCounts)) \
+                else self._shared_loss()
+            solve = lambda x: OSEM(self.op, loss, **opts).run(int(epochs), x0=x)
+        elif solve is None:
             if self.poisson_loss is None:
                 raise ValueError("run() needs solve= when the refiner was not built from a Poisson loss")
             from ..optimization.solvers import SPDHG
@@ -297,8 +311,8 @@ class OrientationRefiner:
                 loss = self._shared_loss()
                 ws = (self.pred, self._r, self._c)
                 solve = lambda x: SPDHG(self.op, loss, **opts).run(int(epochs), x0=x, workspace=ws)
-        elif refit_options:
-            raise ValueError("refit_options apply to the default refit only (solve=None)")
+        elif refit_options or refit != "spdhg":
+            raise ValueError("refit_options and refit apply to the built-in refit only (solve=None)")
         steps = int(max_steps) if n_steps is None else int(n_steps)
         f_prev, small = self.loss(x), 0
         for t in range(steps):

@@ -63,3 +63,31 @@ def test_refiner_subsets_steps_as_the_full_refiner():
     x1 = ref.run(x0, n_steps=2, epochs=5)
     assert ref.loss(x1) < f_before
     set_pf_parameters(op, rotations=U0, sigma=s0)
+
+
+def test_refiner_osem_refit():
+    """OrientationRefiner.run(refit="osem"): OSEM refits between the Gauss-Newton steps (dense and SparseCounts
+    data); the deviance falls; refit= with solve= raises."""
+    from diffractom import OSEM, Poisson
+    from diffractom.differentiable import OrientationRefiner, set_pf_parameters
+    from diffractom.evaluation import block_split
+    from diffractom.optimization.sparse_counts import SparseCounts
+    from test_rock_pipeline import _data
+    from test_refine_memory import _rotated
+    ctx, queue = _context()
+    op = _operator(ctx, queue, "sparse")
+    rng = np.random.default_rng(13)
+    _, b = _data(op, rng, density=0.15, gain=0.01)
+    U0, s0 = np.asarray(op.grid_rot_cpu, np.float64).copy(), np.asarray(op.sigma_cpu).copy()
+    U1 = _rotated(op, rng)
+    for data, subsets in ((b, None), (SparseCounts.from_dense(b), 4)):
+        set_pf_parameters(op, rotations=U1, sigma=s0)
+        loss = Poisson(data, gain=0.01, rows=block_split(op.N_Omega))
+        x0 = OSEM(op, loss, subsets=4).run(10)
+        ref = OrientationRefiner(op, loss, sigma_min=np.deg2rad(0.5), subsets=subsets)
+        f_before = ref.loss(x0)
+        x1 = ref.run(x0, n_steps=2, epochs=3, refit="osem", refit_options={"subsets": 4})
+        assert np.isfinite(x1).all() and ref.loss(x1) < f_before
+        with pytest.raises(ValueError):
+            ref.run(x1, n_steps=1, solve=lambda x: x, refit="osem")
+    set_pf_parameters(op, rotations=U0, sigma=s0)
