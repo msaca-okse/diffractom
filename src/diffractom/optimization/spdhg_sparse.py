@@ -404,3 +404,184 @@ class SparseSPDHG:
                         part.data, cl.LocalMemory(8 * rl[0]))
             tot += float(part.get().sum())
         return tot
+
+
+EM_KERNELS = r"""
+inline float pv(__global const float *a, const ulong p, const ulong k, const float dflt){
+    return p ? a[k % p] : dflt;
+}
+// the EM ratio at the cells with counts: r = (w/g) b / mu, mu = max(A x, 0) + bg + eps g
+__kernel void em_ratio_nz(__global float *r, __global const float *bv, __global const int *ci, __global const float *d,
+                          __global const float *w, const ulong pw, __global const float *g, const ulong pg,
+                          __global const float *bg, const ulong pbg, const float eps, const ulong row, const ulong n)
+{
+    for (size_t t = get_global_id(0); t < n; t += get_global_size(0)) {
+        const ulong k = (ulong)ci[t] % row;
+        const float gi = pv(g, pg, k, 1.0f);
+        const float mu = fmax(d[ci[t]], 0.0f) + pv(bg, pbg, k, 0.0f) + eps * gi;
+        r[t] = pv(w, pw, k, 1.0f) / gi * bv[t] / mu;
+    }
+}
+// x = x back / (sens + lam) where sens > 0, x unchanged where sens = 0 (as OSEM), 0 outside the support
+__kernel void em_update(__global float *x, __global const float *back, __global const float *sens,
+                        __global const uchar *supp, const ulong npix, const float lam, const ulong n)
+{
+    for (size_t i = get_global_id(0); i < n; i += get_global_size(0)) {
+        const int inside = npix ? supp[i % npix] : 1;
+        const float s = sens[i] + lam;
+        x[i] = !inside ? 0.0f : (sens[i] > 0.0f ? x[i] * back[i] / s : x[i]);
+    }
+}
+"""
+
+
+class SparseOSEM(SparseSPDHG):
+    """Ordered-subsets EM (Poisson; MLEM with one subset) on SparseCounts: x <- x A_m^T(r) / (A_m^T(w/g) + lam / M),
+    r = (w/g) b / mu on the cells with counts of subset m (zero elsewhere: EM needs nothing from the empty cells but
+    the sensitivity A_m^T(w/g), which does not depend on the data). The same iterates as OSEM(op, Poisson(b)) up to
+    float rounding and the subset order. No step size: at fine binning (alumina, 0.5 deg x 0.25 deg) 20 epochs of EM beat 20 of SPDHG with
+    its automatic rho (held-out 5.79 vs 6.69 per point).
+
+    Memory: per cell with counts its index and b (8 bytes) and one subset's ratio (4 bytes); one subset's compact
+    data array; x, the back projection and the M subset sensitivities (stored when they fit, else recomputed)."""
+
+    def __init__(self, operator, *, subsets=8, lam=0.0, support="fov", eps_counts=1e-3, seed=0):
+        super().__init__(operator, subsets=subsets, lam=lam, support=support, eps_counts=eps_counts, seed=seed)
+        self.compact, self.data_storage = True, "float32"          # for OSEM.resolved
+        prg = cl.Program(operator.ctx, EM_KERNELS).build()
+        self.k.update({n: cl.Kernel(prg, n) for n in ("em_ratio_nz", "em_update")})
+
+    def run(self, x0, b, n_epochs, *, weights=None, gain=None, background=None, start_floor=0.01, verbose=0,
+            callback=None):
+        """x0 (K, Ny, Nx) NumPy or pyopencl; without a positive coefficient: flat, its prediction matching the fitted
+        counts; else every allowed coefficient at least start_floor x the median of the positive ones (EM cannot move
+        a zero). b: SparseCounts (or dense, converted). Returns x like x0; final_f: the deviance on the fitted
+        angles."""
+        t0 = time.perf_counter()
+        op, q, k = self.op, self.queue, self.k
+        cshape, dshape = tuple(op.coeff_shape), tuple(op.data_shape)
+        if not isinstance(b, SparseCounts):
+            b = SparseCounts.from_dense(as_host(b, dshape, "b"))
+        if b.shape[0] != dshape[0] or b.row != int(np.prod(dshape[1:])):
+            raise ValueError(f"b has shape {b.shape}, the operator's data {dshape}")
+        row = self.row = b.row
+        w, pw = _periodic(q, weights, dshape, "weights")
+        g, pg = _periodic(q, gain, dshape, "gain")
+        bg, pbg = _periodic(q, background, dshape, "background")
+        if pw == 0:
+            w, pw = clarray.to_device(q, np.ones(1, np.float32)), 1
+        if pg == 0:
+            g, pg = clarray.to_device(q, np.ones(1, np.float32)), 1
+        per = (w.data, np.uint64(pw), g.data, np.uint64(pg), bg.data, np.uint64(pbg))
+        eps = np.float32(self.eps_counts)
+        on_gpu = isinstance(x0, clarray.Array)
+        ents = [b.subset_entries(s_) for s_ in self.subsets]
+        nnz = [len(e[0]) for e in ents]
+        nmax = max(len(s_) for s_ in self.subsets)
+        n = int(np.prod(cshape))
+        gb = 1024 ** 3
+        dev = q.device
+        free = dev.global_mem_size - op.device_bytes()
+        nv = free_device_bytes(dev)
+        if nv is not None:
+            free = min(free, nv)
+        free -= int(MARGIN_GB * gb)
+        base = 8 * sum(nnz) + 4 * max(nnz + [1]) + 4 * nmax * row + 3 * 4 * n      # x, back, a spare sensitivity
+        n_keep = int(max(0, min(self.M, (free - base) // (4 * n))))
+        self.memory_plan = {"need_gb": (base + n_keep * 4 * n) / gb, "free_gb": free / gb, "nnz": int(sum(nnz)),
+                            "sensitivities_stored": n_keep}
+        if base > free:
+            raise MemoryError(f"SparseOSEM needs {base / gb:.2f} GB, {free / gb:.2f} GB free after a {MARGIN_GB} GB "
+                              f"margin")
+        ci = [clarray.to_device(q, e[0] if len(e[0]) else np.zeros(1, np.int32)) for e in ents]
+        bv = [clarray.to_device(q, e[1] if len(e[1]) else np.zeros(1, np.float32)) for e in ents]
+        rr = clarray.empty(q, max(nnz + [1]), np.float32)
+        dbuf = clarray.empty(q, nmax * row, np.float32)
+        sub = lambda m: dbuf[:len(self.subsets[m]) * row].reshape(op.subset_data_shape(m))
+        gx, nx = elementwise(n)
+        x = check_device(x0, cshape, "x0") if on_gpu else clarray.to_device(q, as_host(x0, cshape, "x0"))
+        back = clarray.empty(q, cshape, np.float32)
+        spare = clarray.empty(q, cshape, np.float32)
+        supp = self.support_gpu.data if self.support_gpu is not None else clarray.zeros(q, 1, np.uint8).data
+        npx = np.uint64(op.Nx * op.Ny if self.support_gpu is not None and len(cshape) == 3 else 0)
+
+        def sensitivity(m, out):
+            d = sub(m)
+            gd, nd = elementwise(d.size)
+            k["sp_fill"](q, gd, None, d.data, *per[:4], np.int32(0), np.uint64(row), nd)
+            op.adjoint_cl(d, out, subset=m)
+            return out
+        sens = [sensitivity(m, clarray.empty(q, cshape, np.float32)) for m in range(n_keep)]
+        sens_m = lambda m: sens[m] if m < n_keep else sensitivity(m, spare)
+
+        # start
+        nfit = sum(len(s_) for s_ in self.subsets)
+        gh = np.resize(g.get().astype(np.float64), row)
+        wg = np.resize(w.get().astype(np.float64), row) / gh
+        bgh = np.resize(bg.get().astype(np.float64), row) if pbg else np.zeros(row)
+        k["sp_ones"](q, gx, None, back.data, supp, npx, nx)              # 1_S
+        xh = x.get().ravel()
+        inside = back.get().ravel() > 0
+        xh = np.where(inside, np.maximum(xh, 0), 0).astype(np.float32)
+        self.flat_start = None
+        if not (xh > 0).any():
+            num = sum(float((wg[e[0] % row] * e[1]).sum()) for e in ents) - nfit * float((wg * bgh).sum())
+            den = sum(float(clarray.dot(sens_m(m), back, dtype=np.float64).get()) for m in range(self.M))
+            if num > 0 and den > 0:
+                self.flat_start = num / den
+                xh = np.where(inside, np.float32(self.flat_start), 0).astype(np.float32)
+        elif start_floor:
+            fl = float(start_floor) * float(np.median(xh[xh > 0]))
+            xh = np.where(inside, np.maximum(xh, fl), 0).astype(np.float32)
+        x.set(xh.reshape(cshape))
+        lam = np.float32(self.lam / self.M)
+        self.iter_stats = []
+        for ep in range(int(n_epochs)):
+            for m in (self.rng.permutation(self.M) if self.M > 1 else [0]):
+                m = int(m)
+                d = sub(m)
+                op.direct_cl(x, d, subset=m)
+                if nnz[m]:
+                    g1, n1 = elementwise(nnz[m])
+                    k["em_ratio_nz"](q, g1, None, rr.data, bv[m].data, ci[m].data, d.data, *per, eps,
+                                     np.uint64(row), n1)
+                d.fill(0.0)
+                if nnz[m]:
+                    k["sp_scatter"](q, g1, None, d.data, rr.data, ci[m].data, n1)
+                op.adjoint_cl(d, back, subset=m)
+                k["em_update"](q, gx, None, x.data, back.data, sens_m(m).data, supp, npx, lam, nx)
+            q.finish()
+            st = {"epoch": ep + 1, "time": time.perf_counter() - t0}
+            self.iter_stats.append(st)
+            if verbose:
+                print(f"[sparse osem epoch {ep + 1}] {st['time']:.1f} s", flush=True)
+            if callback is not None and callback(ep + 1, x, st):
+                break
+        # final deviance: <s, x> + const + the cells with counts (as SparseSPDHG)
+        s = clarray.zeros(q, cshape, np.float32)
+        for m in range(self.M):
+            s += sens_m(m)
+        self._s, self._ents = s, (ci, bv, None, per, eps, sub, lambda a, m_: a[m_])
+        self._off = np.concatenate([[0], np.cumsum(nnz)])
+        self._const = nfit * float((wg * (bgh + self.eps_counts * gh)).sum())
+        self.final_f = float(clarray.dot(s, x, dtype=np.float64).get()) + self._const + self._nz_part_em(x)
+        self.timing = {"total_s": time.perf_counter() - t0}
+        self._s = self._ents = None
+        return x if on_gpu else x.get()
+
+    def _nz_part_em(self, x):
+        q, op, k = self.queue, self.op, self.k
+        ci, bv, _, per, eps, sub, _ = self._ents
+        tot = 0.0
+        for m in range(self.M):
+            nm = int(self._off[m + 1] - self._off[m])
+            if not nm:
+                continue
+            d = sub(m)
+            op.direct_cl(x, d, subset=m)
+            rg, rl, rn, ng = reduction(nm)
+            part = clarray.empty(q, ng, np.float64)
+            k["sp_dev"](q, rg, rl, bv[m].data, ci[m].data, d.data, *per, eps, np.uint64(self.row), rn,
+                        part.data, cl.LocalMemory(8 * rl[0]))
+            tot += float(part.get().sum())
+        return tot

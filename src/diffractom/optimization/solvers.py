@@ -423,6 +423,19 @@ class OSEM(_Solver):
         l1, tv, _ = _weights(self.regularizers, "OSEM")
         from .osem_poisson import OSEMPoisson
         self._mlem = subsets is None
+        from .sparse_counts import SparseCounts
+        if isinstance(loss, Poisson) and isinstance(loss.b, SparseCounts):
+            # counts stored sparsely: EM on the cells with counts (optimization.spdhg_sparse.SparseOSEM); MLEM =
+            # one subset of the fitted angles
+            if tv:
+                raise NotImplementedError("OSEM with sparse counts (SparseCounts): no TV yet; give b dense")
+            from .spdhg_sparse import SparseOSEM
+            subs = _subsets(loss, subsets) if subsets is not None else \
+                [loss.fitted_rows() if loss.rows is not None else np.arange(operator.N_Omega)]
+            opts = {k: v for k, v in options.items() if k == "seed"}
+            self.engine = SparseOSEM(operator, subsets=subs, lam=l1, support=support, eps_counts=loss.eps_counts,
+                                     **opts)
+            return
         extra = {"eps_counts": loss.eps_counts} if isinstance(loss, Poisson) else \
             {"loss": _loss_kind(loss), "huber_delta": loss.huber_delta}
         self.engine = OSEMPoisson(operator, subsets=_subsets(loss, subsets), lam=l1, support=support, tv=tv,
@@ -460,6 +473,12 @@ class OSEM(_Solver):
         w = self.loss.solver_weights() if self._mlem else self.loss.weights
         self._run = {"n_epochs": n_epochs, "verbose": run_options.get("verbose", 0),
                      "diagnostics_interval": run_options.get("diagnostics_interval")}
+        if type(self.engine).__name__ == "SparseOSEM":
+            self._x_last = self.engine.run(x0, self.loss.b, n_epochs, weights=self.loss.weights, gain=self.loss.gain,
+                                           background=self.loss.background,
+                                           start_floor=run_options.get("start_floor", 0.01),
+                                           verbose=run_options.get("verbose", 0), callback=run_options.get("callback"))
+            return self._x_last
         if run_options.get("diagnostics_interval") is None:          # as SPDHG: per epoch only when verbose
             run_options["diagnostics_interval"] = 1 if run_options.get("verbose") else 0
         self._x_last = self.engine.run(x0, self.loss.b, n_epochs, weights=w, gain=getattr(self.loss, "gain", None),
