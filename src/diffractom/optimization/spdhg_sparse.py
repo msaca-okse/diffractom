@@ -475,8 +475,9 @@ class SparseOSEM(SparseSPDHG):
         per = (w.data, np.uint64(pw), g.data, np.uint64(pg), bg.data, np.uint64(pbg))
         eps = np.float32(self.eps_counts)
         on_gpu = isinstance(x0, clarray.Array)
-        ents = [b.subset_entries(s_) for s_ in self.subsets]
-        nnz = [len(e[0]) for e in ents]
+        key = (int(op.ctx.int_ptr), tuple(np.asarray(s_, np.int64).tobytes() for s_ in self.subsets))
+        cache = b.__dict__.setdefault("_device_entries", {})
+        nnz = [int(sum(b.indptr[a + 1] - b.indptr[a] for a in s_)) for s_ in self.subsets]
         nmax = max(len(s_) for s_ in self.subsets)
         n = int(np.prod(cshape))
         gb = 1024 ** 3
@@ -486,15 +487,23 @@ class SparseOSEM(SparseSPDHG):
         if nv is not None:
             free = min(free, nv)
         free -= int(MARGIN_GB * gb)
-        base = 8 * sum(nnz) + 4 * max(nnz + [1]) + 4 * nmax * row + 3 * 4 * n      # x, back, a spare sensitivity
+        base = (0 if key in cache else 8 * sum(nnz)) + 4 * max(nnz + [1]) + 4 * nmax * row + 3 * 4 * n   # x, back, spare
         n_keep = int(max(0, min(self.M, (free - base) // (4 * n))))
         self.memory_plan = {"need_gb": (base + n_keep * 4 * n) / gb, "free_gb": free / gb, "nnz": int(sum(nnz)),
                             "sensitivities_stored": n_keep}
         if base > free:
             raise MemoryError(f"SparseOSEM needs {base / gb:.2f} GB, {free / gb:.2f} GB free after a {MARGIN_GB} GB "
                               f"margin")
-        ci = [clarray.to_device(q, e[0] if len(e[0]) else np.zeros(1, np.int32)) for e in ents]
-        bv = [clarray.to_device(q, e[1] if len(e[1]) else np.zeros(1, np.float32)) for e in ents]
+        # the cells with counts of each subset on the device, kept on b for later runs with the same subsets (the
+        # refits of a refinement: the upload and the host gather cost more than an EM epoch at fine binning)
+        if key not in cache:
+            cache.clear()                       # one set per SparseCounts (device memory)
+            ents = [b.subset_entries(s_) for s_ in self.subsets]
+            cache[key] = ([len(e[0]) for e in ents],
+                          [clarray.to_device(q, e[0] if len(e[0]) else np.zeros(1, np.int32)) for e in ents],
+                          [clarray.to_device(q, e[1] if len(e[1]) else np.zeros(1, np.float32)) for e in ents])
+            del ents
+        _, ci, bv = cache[key]
         rr = clarray.empty(q, max(nnz + [1]), np.float32)
         dbuf = clarray.empty(q, nmax * row, np.float32)
         sub = lambda m: dbuf[:len(self.subsets[m]) * row].reshape(op.subset_data_shape(m))
@@ -525,7 +534,8 @@ class SparseOSEM(SparseSPDHG):
         xh = np.where(inside, np.maximum(xh, 0), 0).astype(np.float32)
         self.flat_start = None
         if not (xh > 0).any():
-            num = sum(float((wg[e[0] % row] * e[1]).sum()) for e in ents) - nfit * float((wg * bgh).sum())
+            num = sum(float((wg[b.subset_entries(s_)[0] % row] * b.subset_entries(s_)[1]).sum()) for s_ in self.subsets) \
+                - nfit * float((wg * bgh).sum())
             den = sum(float(clarray.dot(sens_m(m), back, dtype=np.float64).get()) for m in range(self.M))
             if num > 0 and den > 0:
                 self.flat_start = num / den

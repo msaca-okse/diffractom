@@ -142,26 +142,34 @@ def poisson_best_scale(b, mu, gain=None, weights=None, background=None, rows=Non
     else:
         r = np.asarray(rows)
         idx = np.flatnonzero(r) if r.dtype == bool else r.astype(np.int64)
-    terms = []
-    for a in idx:      # per angle: (w/g, p, c, b) of the counted points, float64
-        ga = np.asarray(1.0 if g is None else (g[a] if g.ndim == 3 else g), np.float64)
-        wa = np.asarray(1.0 if w is None else (w[a] if w.ndim == 3 else w), np.float64)
-        ba = np.asarray(0.0 if bg is None else (bg[a] if bg.ndim == 3 else bg), np.float64)
+    # f(s) = s sum (w/g) p - sum_{b > 0} (w/g) b log(s p + c) + const: the cells without counts enter through one
+    # sum, so only the cells with counts are kept (float32 copies: memory ~ 12 bytes per nonzero cell)
+    terms, s1, any_p = [], 0.0, False
+    for a in idx:
         shp = mu[a].shape
-        wg = np.broadcast_to(wa / ga, shp)
-        keep = wg != 0
-        terms.append((wg[keep], np.maximum(mu[a].astype(np.float64), 0.0)[keep],
-                      (np.broadcast_to(ba, shp) + eps_counts * np.broadcast_to(ga, shp))[keep],
-                      b[a].astype(np.float64)[keep]))
-    if not any(t[1].any() for t in terms):
+        ga = np.broadcast_to(np.asarray(1.0 if g is None else (g[a] if g.ndim == 3 else g), np.float64), shp)
+        wa = np.broadcast_to(np.asarray(1.0 if w is None else (w[a] if w.ndim == 3 else w), np.float64), shp)
+        wg = wa / ga
+        p = np.maximum(mu[a], 0.0)
+        any_p = any_p or bool((p[wg != 0] > 0).any())
+        s1 += float((wg * p).sum(dtype=np.float64))
+        nz = (b[a] != 0) & (wg != 0)
+        if not nz.any():
+            continue
+        ba = np.asarray(0.0 if bg is None else (bg[a] if bg.ndim == 3 else bg), np.float64)
+        c = np.broadcast_to(ba, shp)[nz] + eps_counts * ga[nz]
+        terms.append((p[nz].astype(np.float32), c.astype(np.float32), (wg[nz] * b[a][nz]).astype(np.float32)))
+    if not any_p:
         return 1.0
     s = 1.0
     for _ in range(int(max_iter)):
-        d1 = d2 = 0.0
-        for wg, p, c, bb in terms:
-            m = s * p + c
-            d1 += float((wg * p * (1.0 - bb / m)).sum())
-            d2 += float((wg * p * p * bb / (m * m)).sum())
+        d1, d2 = s1, 0.0
+        for p, c, wb in terms:
+            p64 = p.astype(np.float64)
+            m = s * p64 + c
+            q = wb * p64 / m
+            d1 -= float(q.sum())
+            d2 += float((q * p64 / m).sum())
         if d2 <= 0.0:
             break
         step = d1 / d2

@@ -89,5 +89,9 @@ class SparseCounts:
             raise ValueError("a subset's compact array has more than 2^31 cells; use more subsets")
         return tt.astype(np.int32), (np.concatenate(v) if v else np.zeros(0, np.float32))
 
+    def release_device(self):
+        """Free the device copies that SparseOSEM keeps on this object for later runs with the same subsets."""
+        self.__dict__.pop("_device_entries", None)
+
     def __repr__(self):
         return f"SparseCounts(shape={self.shape}, nnz={self.nnz}, zero share {100 * self.zero_share():.1f} %)"
