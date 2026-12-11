@@ -22,8 +22,12 @@ output (5 arrays). Weights, gain and background: scalars or arrays that repeat a
 part of it, e.g. per (eta, ring)), as the dense solvers' broadcast forms; a full data-sized array would defeat the
 purpose and is refused.
 
-Start: y = -w / g on the cells with counts (the dense y = 0 there), z = A^T y. Iterates: not those of the dense
-SPDHG (that one also starts with y = 0 on the empty cells); the same optimum.
+Start: x0 as given, or, without a positive coefficient, flat on the support with its prediction matching the fitted
+counts (as OSEM); the dual of the cells with counts: the dense solver's first dual step from y = 0 at that x, for
+every subset at once (the prox bounds it by the step size; the dual optimum -(w/g) b / mu(x) itself is unbounded where
+the prediction is near 0 and made a refinement's refits diverge); z = A^T y. From x = 0 the empty cells' constant
+gradient would pin x at 0 (measured, alumina at 0.5 deg x 0.25 deg). Iterates: not those of the dense SPDHG; the
+same optimum.
 """
 import time
 
@@ -311,13 +315,34 @@ class SparseSPDHG:
             op.adjoint_cl(d, dz, subset=m)
             k["sp_tmin"](q, gx, None, T.data, dz.data, supp, npx, np.float32(p / gamma), np.int32(m == 0), nx)
         k["sp_tfinal"](q, gx, None, T.data, x.data, supp, npx, nx)
-        for m in range(self.M):            # y0 = -w/g on the cells with counts, z = A^T y0
+        # the start. x0 without a positive coefficient: x flat on the support, its prediction matching the fitted
+        # counts, sum (w/g)(A x) = sum (w/g)(b - bg) (as OSEM's flat start; from x = 0 the empty cells' constant
+        # gradient would pin x at 0 while the dual of the cells with counts builds up). The dual of the cells with
+        # counts: one dual step from the dense solver's y = 0 at x (shifted: -w/g), every subset at once; z = A^T y0.
+        self.flat_start = None
+        if not float(clarray.max(x).get()) > 0.0:
+            gh_ = np.resize(g.get().astype(np.float64), row)
+            wg_ = np.resize(w.get().astype(np.float64), row) / gh_
+            bg_ = np.resize(bg.get().astype(np.float64), row) if pbg else np.zeros(row)
+            num = sum(float((wg_[e[0] % row] * e[1]).sum()) for e in ents) - nfit * float((wg_ * bg_).sum())
+            k["sp_ones"](q, gx, None, dz.data, supp, npx, nx)
+            den = float(clarray.dot(s, dz, dtype=np.float64).get())
+            if num > 0 and den > 0:
+                self.flat_start = num / den
+                x.set((dz.get() * np.float32(self.flat_start)).reshape(cshape))
+        warm = bool(float(clarray.max(x).get()) > 0.0)
+        self.warm_start = warm
+        for m in range(self.M):
             nm = int(off[m + 1] - off[m])
             if not nm:
                 continue
             g1, n1 = elementwise(nm)
-            k["sp_yinit"](q, g1, None, y[m].data, ci[m].data, *per[:4], np.uint64(row), n1)
             d = sub(m)
+            k["sp_yinit"](q, g1, None, y[m].data, ci[m].data, *per[:4], np.uint64(row), n1)
+            if warm:     # the dense solver's first dual step from y = 0, for every subset at once (bounded by S)
+                op.direct_cl(x, d, subset=m)
+                k["sp_dual"](q, g1, None, y[m].data, dy.data, S[m].data, bv[m].data, ci[m].data, d.data, *per, eps,
+                             np.uint64(row), n1)
             d.fill(0.0)
             k["sp_scatter"](q, g1, None, d.data, y[m].data, ci[m].data, n1)
             op.adjoint_cl(d, dz, subset=m)
@@ -354,7 +379,8 @@ class SparseSPDHG:
         self._const = nfit * float((wh.astype(np.float64) / gh * (bgh + self.eps_counts * gh)).sum())
         self.final_f = self._deviance(x)
         self.timing = {"setup_s": t_setup, "total_s": time.perf_counter() - t0}
-        self.state = {"y": y, "z": z}
+        self._s = self._ents = None        # free the device buffers (the solver object may live on)
+        self.state = None
         return x if on_gpu else x.get()
 
     def _deviance(self, x):
