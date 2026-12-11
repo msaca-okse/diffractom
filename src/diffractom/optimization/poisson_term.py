@@ -233,3 +233,120 @@ class PoissonTerm:
             self._gc_m(r, c, pred, np.float32(floor_counts), rows, *self._args())
             return
         self._gc(r, c, pred, np.float32(floor_counts), *self._args())
+
+
+_SPARSE_PRE = r"""
+#define PER(a, p, i) ((p) ? (a)[(i) % (p)] : 0.0f)
+inline long find_sub(__global const long *off, const long n, const long i)
+{   // the largest s with off[s] <= i (off increasing, off[0] = 0, i < off[n])
+    long lo = 0, hi = n;
+    while (hi - lo > 1) { const long mid = (lo + hi) >> 1; if (off[mid] <= i) lo = mid; else hi = mid; }
+    return lo;
+}
+"""
+_SP_ARGS = ("const float *w, unsigned long pw, const float *g, unsigned long pg, const float *bg, unsigned long pbg, "
+            "const unsigned char *fit, unsigned long row, float eps")
+_SP_ENT = ("const long s = find_sub(off, nr, (long)i); const long a = rows[s]; "
+           "const long e = indptr[a] + ((long)i - off[s]); const long cell = idx[e]; "
+           "const long t = s * (long)row + cell; const long j = a * (long)row + cell; "
+           "const float wi = fit[a] ? PER(w, pw, j) : 0.0f; const float gi = PER(g, pg, j); "
+           "const float mu = fmax(pred[t], 0.0f) + PER(bg, pbg, j) + eps * gi; const float bi = val[e]; ")
+_SP_DENSE = ("const long t = i; const long a = rows[t / row]; const long j = a * (long)row + t % row; "
+             "const float wi = fit[a] ? PER(w, pw, j) : 0.0f; const float gi = PER(g, pg, j); "
+             "const float mu = fmax(pred[t], 0.0f) + PER(bg, pbg, j) + eps * gi; ")
+
+
+class SparsePoissonTerm:
+    """PoissonTerm's compact-row methods (deviance, grad_curv with rows=) on SparseCounts data, without a dense copy:
+    every cell of the rows gets the b = 0 part (w/g mu; r = w/g, c as PoissonTerm), then the cells with counts add
+    their b terms (- b + b log(b / mu); r -= w/g b / mu), read from the angle-ordered device copy
+    (sparse_counts.device_copy, shared by every subset split). The same values as PoissonTerm up to float rounding."""
+
+    storage = "sparse"
+
+    def __init__(self, queue, data_shape, b, weights=None, gain=None, background=None, fit_rows=None,
+                 eps_counts=1e-3):
+        from .sparse_counts import device_copy
+        self.queue = q = queue
+        ctx = q.context
+        self.dshape = dshape = tuple(int(d) for d in data_shape)
+        if b.shape[0] != dshape[0] or b.row != int(np.prod(dshape[1:])):
+            raise ValueError(f"b has shape {b.shape}, the operator's data {dshape}")
+        self.b = b
+        self._up = []
+        one = np.ones(1, np.float32)
+        self.w, self.pw = _periodic(q, weights if weights is not None else one, dshape, "weights", self._up)
+        self.g, self.pg = _periodic(q, gain if gain is not None else one, dshape, "gain", self._up)
+        self.bg, self.pbg = _periodic(q, background, dshape, "background", self._up)
+        if self.bg is None:
+            self.bg = clarray.zeros(q, (1,), np.float32)
+        self.row = int(np.prod(dshape[1:]))
+        fit = np.ones(dshape[0], np.uint8)
+        if fit_rows is not None:
+            r = np.asarray(fit_rows)
+            fit[:] = 0
+            fit[np.flatnonzero(r) if r.dtype == bool else r.astype(np.int64)] = 1
+        self.fit_host = fit.astype(bool)
+        self.fit = clarray.to_device(q, fit)
+        self.eps = np.float32(eps_counts)
+        self.indptr, self.idx, self.val = device_copy(b, q)
+        self._offs = {}
+        ent = "const long *off, const long nr, const int *rows, const long *indptr, const int *idx, const float *val, "
+        self._dev0 = ReductionKernel(ctx, np.float64, neutral="0", reduce_expr="a+b",
+                                     map_expr="pt_sp_dev0(i, pred, rows, w, pw, g, pg, bg, pbg, fit, row, eps)",
+                                     arguments="const float *pred, const int *rows, " + _SP_ARGS,
+                                     preamble=_SPARSE_PRE + r"""
+double pt_sp_dev0(long i, __global const float *pred, __global const int *rows, __global const float *w,
+                  unsigned long pw, __global const float *g, unsigned long pg, __global const float *bg,
+                  unsigned long pbg, __global const unsigned char *fit, unsigned long row, float eps)
+{ """ + _SP_DENSE + " return wi == 0.0f ? 0.0 : (double)wi / gi * mu; }")
+        self._dev1 = ReductionKernel(ctx, np.float64, neutral="0", reduce_expr="a+b",
+                                     map_expr="pt_sp_dev1(i, off, nr, rows, indptr, idx, val, pred, w, pw, g, pg, bg, "
+                                              "pbg, fit, row, eps)",
+                                     arguments=ent + "const float *pred, " + _SP_ARGS,
+                                     preamble=_SPARSE_PRE + r"""
+double pt_sp_dev1(long i, __global const long *off, const long nr, __global const int *rows,
+                  __global const long *indptr, __global const int *idx, __global const float *val,
+                  __global const float *pred, __global const float *w, unsigned long pw, __global const float *g,
+                  unsigned long pg, __global const float *bg, unsigned long pbg, __global const unsigned char *fit,
+                  unsigned long row, float eps)
+{ """ + _SP_ENT + " return wi == 0.0f ? 0.0 : (double)wi / gi * (-(double)bi + (double)bi * log((double)bi / (double)mu)); }")
+        self._gc0 = ElementwiseKernel(ctx, "float *r, float *c, const float *pred, float floor, const int *rows, "
+                                      + _SP_ARGS, _SP_DENSE + "r[t] = wi / gi; c[t] = wi / (gi * fmax(mu, floor * gi))",
+                                      "pt_sp_gc0", preamble=_SPARSE_PRE)
+        self._gc1 = ElementwiseKernel(ctx, ent + "float *r, const float *pred, " + _SP_ARGS,
+                                      _SP_ENT + "r[t] -= wi / gi * bi / mu", "pt_sp_gc1", preamble=_SPARSE_PRE)
+
+    def _sub(self, rows):
+        """(device offsets, n rows, nnz) of the subset whose angles are the device array rows (cached)."""
+        k = int(rows.data.int_ptr)
+        if k not in self._offs:
+            from .sparse_counts import subset_offsets
+            o = subset_offsets(self.b, rows.get())
+            self._offs[k] = (clarray.to_device(self.queue, o), np.int64(len(o) - 1), int(o[-1]), rows)
+        return self._offs[k][:3]
+
+    def _args(self):
+        return (self.w, np.uint64(self.pw), self.g, np.uint64(self.pg), self.bg, np.uint64(self.pbg), self.fit,
+                np.uint64(self.row), self.eps)
+
+    def _ent(self, rows):
+        off, nr, nnz = self._sub(rows)
+        return (off, nr, rows, self.indptr, self.idx, self.val), nnz
+
+    def deviance(self, pred, rows=None):
+        if rows is None:
+            raise ValueError("SparsePoissonTerm works on compact rows only (rows=)")
+        f = float(self._dev0(pred, rows, *self._args(), queue=self.queue).get())
+        ent, nnz = self._ent(rows)
+        if nnz:
+            f += float(self._dev1(*ent, pred, *self._args(), range=slice(nnz), queue=self.queue).get())
+        return f
+
+    def grad_curv(self, pred, r, c, floor_counts=0.25, rows=None):
+        if rows is None:
+            raise ValueError("SparsePoissonTerm works on compact rows only (rows=)")
+        self._gc0(r, c, pred, np.float32(floor_counts), rows, *self._args())
+        ent, nnz = self._ent(rows)
+        if nnz:
+            self._gc1(*ent, r, pred, *self._args(), range=slice(nnz))

@@ -26,7 +26,7 @@ import pyopencl.array as clarray
 
 from .gradients import PFGradient
 from .update import rotate_orientations, set_pf_parameters, set_quadrature
-from ..optimization.poisson_term import PoissonTerm
+from ..optimization.poisson_term import PoissonTerm, SparsePoissonTerm
 from ..utils.angles import check_radians, renamed_degree_keywords
 from ..utils.arrays import as_host
 
@@ -74,9 +74,14 @@ def _memory_plan(op, b, weights, gain, background, buffer_rows=None):
     from ..optimization.spdhg_poisson import MARGIN_GB
     from ..utils.device_memory import free_device_bytes
     gb = 1024 ** 3
+    from ..optimization.sparse_counts import SparseCounts
     n = int(np.prod(op.data_shape))
     nb = n if buffer_rows is None else int(buffer_rows) * int(np.prod(op.data_shape[1:]))   # subsets: compact buffers
-    need = (0 if isinstance(b, clarray.Array) else 4 * n) + 3 * 4 * nb
+    if isinstance(b, SparseCounts):     # the angle-ordered device copy of the cells with counts (if not there yet)
+        data = 0 if "_device_by_angle" in b.__dict__ else 16 * (b.shape[0] + 1) + 8 * b.nnz
+    else:
+        data = 0 if isinstance(b, clarray.Array) else 4 * n
+    need = data + 3 * 4 * nb
     for a in (weights, gain, background):
         if a is not None and not isinstance(a, clarray.Array):
             need += 4 * int(np.size(a))
@@ -113,7 +118,9 @@ class OrientationRefiner:
         subsets: None (default: the prediction, gradient and curvature as data-sized GPU arrays) or M: computed over
         M interleaved subsets of the fitted angles in turn, in arrays of one subset's rows (1 / M of the memory; the
         same steps up to float rounding). The default refit then cannot borrow them; give the data as
-        SparseCounts (optimization.sparse_counts) for a refit that keeps only the cells with counts."""
+        SparseCounts (optimization.sparse_counts) for a refit that keeps only the cells with counts.
+        SparseCounts data (in the Poisson loss) stay sparse on the GPU: one angle-ordered copy of the cells with
+        counts (8 bytes each), shared with the refits; subsets=None then means one subset of all fitted angles."""
         from ..optimization.losses import Poisson
         from ..optimization.sparse_counts import SparseCounts
         self.poisson_loss = loss if isinstance(loss, Poisson) else None   # run()'s default refit
@@ -133,8 +140,9 @@ class OrientationRefiner:
             self.sig_lo = float(check_radians(sigma_min, "sigma_min"))
         self.op = op
         self.q = op.queue
-        if isinstance(b, SparseCounts):
-            b = b.to_dense()
+        sparse = isinstance(b, SparseCounts)
+        if sparse and subsets is None:
+            subsets = 1        # SparseCounts: compact rows (all fitted angles in one subset), the data stay sparse
         self._subs = None
         n_rows = None
         if subsets is not None:
@@ -143,7 +151,10 @@ class OrientationRefiner:
             self._subs = op.set_omega_subsets(interleaved_subsets(fit, int(subsets)))
             n_rows = max(len(v) for v in self._subs)
         self.memory_plan = _memory_plan(op, b, weights, gain, background, n_rows)
-        self.pt = PoissonTerm(self.q, op.data_shape, b, weights, gain, background, fit_rows, eps_counts)
+        if sparse:     # no dense copy of the data: the cells with counts on the GPU, by angle (SparsePoissonTerm)
+            self.pt = SparsePoissonTerm(self.q, op.data_shape, b, weights, gain, background, fit_rows, eps_counts)
+        else:
+            self.pt = PoissonTerm(self.q, op.data_shape, b, weights, gain, background, fit_rows, eps_counts)
         self.grad = PFGradient(op, hessian=True)
         self.max_rot = float(check_radians(max_rot, "max_rot"))
         self.max_dsigma = float(max_dsigma)

@@ -90,8 +90,28 @@ class SparseCounts:
         return tt.astype(np.int32), (np.concatenate(v) if v else np.zeros(0, np.float32))
 
     def release_device(self):
-        """Free the device copies that SparseOSEM keeps on this object for later runs with the same subsets."""
+        """Free the device copies kept on this object (SparseOSEM's per-subset entries, device_copy)."""
         self.__dict__.pop("_device_entries", None)
+        self.__dict__.pop("_device_by_angle", None)
 
     def __repr__(self):
         return f"SparseCounts(shape={self.shape}, nnz={self.nnz}, zero share {100 * self.zero_share():.1f} %)"
+
+
+def device_copy(b, queue):
+    """The device copy of b's cells with counts, by angle (indptr int64, indices int32, values float32), kept on b
+    per OpenCL context: one copy for every subset split of the angles (refiner, refits), 16 bytes per angle plus 8
+    per nonzero cell. Freed by b.release_device()."""
+    import pyopencl.array as clarray
+    cache = b.__dict__.setdefault("_device_by_angle", {})
+    key = int(queue.context.int_ptr)
+    if key not in cache:
+        one = lambda a, dt: clarray.to_device(queue, a if a.size else np.zeros(1, dt))
+        cache[key] = (one(b.indptr, np.int64), one(b.indices, np.int32), one(b.values, np.float32))
+    return cache[key]
+
+
+def subset_offsets(b, omegas):
+    """(n + 1,) int64: the running count of b's nonzero cells over the angles omegas (in that order)."""
+    o = np.asarray(omegas, np.int64)
+    return np.concatenate([[0], np.cumsum(b.indptr[o + 1] - b.indptr[o])]).astype(np.int64)
