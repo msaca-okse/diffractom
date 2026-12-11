@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.5.0: pip install diffractom, sparse counts, OSEM refits
+
+### Install from PyPI
+- `pip install diffractom` (wheel and sdist on PyPI; `pip install -U diffractom` updates). The conda environment
+  stays the tested setup; `pip install "git+https://github.com/msaca-okse/diffractom.git"` gives main between
+  releases. Releases are published by the GitHub workflow `publish` (trusted publishing) when a GitHub release is
+  made.
+- No dependency needs a compiler any more (pyclblast is gone, see below).
+- gemmi is a dependency (it was only in the conda environment): `Material.from_cif` needs it for CIFs that give
+  only the space group, and the structure-factor ring intensities use it.
+- psutil is a dependency (it was only in the conda environment): the memory plans read the available host memory
+  with it (without it only on Linux).
 
 ### Changed: the refiner's refit is OSEM
 - `OrientationRefiner.run(x)` refits the coefficients between Gauss-Newton steps with `epochs` OSEM epochs over 2
@@ -27,19 +38,6 @@
 ### Memory and speed
 - Refinement: the SPDHG refit shares the refiner's data and buffers; memory plans raise MemoryError before a run;
   `detector_coordinates` 2x faster (bitwise); `poisson_best_scale` over the counted cells only.
-
-## 0.5.0: pip install diffractom
-
-### Install from PyPI
-- `pip install diffractom` (wheel and sdist on PyPI; `pip install -U diffractom` updates). The conda environment
-  stays the tested setup; `pip install "git+https://github.com/msaca-okse/diffractom.git"` gives main between
-  releases. Releases are published by the GitHub workflow `publish` (trusted publishing) when a GitHub release is
-  made.
-- No dependency needs a compiler any more (pyclblast is gone, see below).
-- gemmi is a dependency (it was only in the conda environment): `Material.from_cif` needs it for CIFs that give
-  only the space group, and the structure-factor ring intensities use it.
-- psutil is a dependency (it was only in the conda environment): the memory plans read the available host memory
-  with it (without it only on Linux).
 
 ### Fix: large images in the local-basis operator
 - `LocalSinglePhaseForwardOperator` no longer applies the 2^31-element check of the (Nx, Ny, K_batch) image and
