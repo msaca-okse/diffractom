@@ -161,7 +161,7 @@ def set_quadrature(op, sigma_min=None, quadrature="auto"):
     op.quad_weights_gpu.base_data.release()
     op.quad_weights_gpu = clarray.to_device(
         op.queue, op.quad_weights_cpu if op.quad_weights_cpu is not None else np.ones(1, np.float32))
-    op.pf_prg = build_pf_program(op.ctx, op.pf_cut_options + op.quad_options)
+    op.pf_prg = build_pf_program(op.ctx, op.pf_cut_options + op.quad_options + op.coords_options)
     op.pfpoles_kernel = cl.Kernel(op.pf_prg, "pfmatrix_eval_poles")
     _rebuild(op, pf_changed=True, geo_changed=True)
 

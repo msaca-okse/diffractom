@@ -40,8 +40,10 @@ class PFGradient:
         nh = 10 if self.hessian else 0
         self.q_eta, self.q_tilt, self.q_tth = 4 + nh, 5 + nh, 7 + nh
         self.NQ = self.q_tth + self.P
-        src = Path(__file__).with_name("pf_grad.cl").read_text()
-        opts = list(op.pf_cut_options) + list(op.quad_options) + list(getattr(op, "wp_options", [])) + [
+        src = (Path(__file__).parents[1] / "operators" / "coords_macro.cl").read_text() + \
+            Path(__file__).with_name("pf_grad.cl").read_text()
+        opts = list(op.pf_cut_options) + list(op.quad_options) + list(getattr(op, "wp_options", [])) + \
+            list(op.coords_options) + [
             f"-DPMAX={self.P}", f"-DHESS={int(self.hessian)}", f"-DLS={self.ls}"]
         prg = cl.Program(op.ctx, src).build(options=opts)
         self.k_vjp = cl.Kernel(prg, "pf_param_vjp")

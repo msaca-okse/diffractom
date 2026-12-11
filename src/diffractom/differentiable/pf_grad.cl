@@ -102,11 +102,21 @@ __kernel void pf_param_vjp(
 #ifdef AXIS_THETA
                 const size_t cb = (((size_t)(r * S + s) * C + c) * S_eta + se) * 3;   // coords = u, no ring index
                 const size_t wb = (size_t)(r * S + s) * 3;
+#ifdef COORDS_FACTORED
+                float ux, uy, uz;
+                COORD_F(coords, r * S + s, (long)c * S_eta + se, ux, uy, uz)
+#else
                 const float ux = coords[cb], uy = coords[cb + 1], uz = coords[cb + 2];
+#endif
                 const float wx = w_rot[wb], wy = w_rot[wb + 1], wz = w_rot[wb + 2];
 #else
                 const size_t cb = ((((size_t)(r * S + s) * C + c) * S_eta + se) * P + p) * 3;
+#ifdef COORDS_FACTORED
+                float vx, vy, vz;
+                COORD_F(coords, r * S + s, ((long)c * S_eta + se) * P + p, vx, vy, vz)
+#else
                 const float vx = coords[cb], vy = coords[cb + 1], vz = coords[cb + 2];
+#endif
 #endif
                 for (int a = a0; a < a1; ++a) {
                     const size_t b = ((size_t)kg * A + a) * 3;

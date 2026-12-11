@@ -69,9 +69,18 @@ __kernel void pfmatrix_eval_poles(
 #else
             long coord_base = ((((long)(r * S + s) * C + c) * S_eta + se) * P + p) * 3;  // 64 bit: many nodes
 #endif
+#ifdef COORDS_FACTORED
+            float vx, vy, vz;
+#ifdef AXIS_THETA
+            COORD_F(coords, r * S + s, (long)c * S_eta + se, vx, vy, vz)
+#else
+            COORD_F(coords, r * S + s, ((long)c * S_eta + se) * P + p, vx, vy, vz)
+#endif
+#else
             float vx = coords[coord_base + 0];
             float vy = coords[coord_base + 1];
             float vz = coords[coord_base + 2];
+#endif
 #ifdef QUAD_WEIGHTED
             float w_node = 0.0f;
 #endif
@@ -113,4 +122,6 @@ import pyopencl as cl
 
 def build_pf_program(ctx: cl.Context, options=()) -> cl.Program:
     """Build the dense PF-matrix evaluation OpenCL program (options: e.g. -DPF_CUT=4.5f)."""
-    return cl.Program(ctx, PF_KERNEL_SRC).build(options=list(options))
+    from pathlib import Path
+    mac = (Path(__file__).parent / "coords_macro.cl").read_text()
+    return cl.Program(ctx, mac + PF_KERNEL_SRC).build(options=list(options))
