@@ -196,9 +196,12 @@ class SparseSPDHG:
     """SPDHG on SparseCounts (module docstring). operator: as SPDHGPoisson's (omega subsets); x on the GPU."""
 
     def __init__(self, operator, *, subsets=8, lam=0.0, support="fov", eps_counts=1e-3, rho="auto", seed=0,
-                 cells="auto"):
+                 cells="auto", tv=0.0):
         self.op = operator
         self.cells = cells    # "auto": cell lists where the operator has them (no data-sized array), False: compact rows
+        self.tv = float(tv)   # TV weight: a TV block (optimization.tv_metric) updated at every subset step
+        if self.tv < 0:
+            raise ValueError("tv must be >= 0")
         self.queue = operator.queue
         self.subsets = operator.set_omega_subsets(subsets)
         self.M = len(self.subsets)
@@ -214,7 +217,6 @@ class SparseSPDHG:
                                                   "sp_tmin", "sp_tfinal", "sp_ones", "sp_dev", "sp_dual_c", "sp_steps_c",
                                                   "sp_dev_c")}
         self.state = None
-        self.tv = 0.0                  # for SPDHG.resolved / provenance (no TV here)
         self.resident_used = ("x", "z", "T")
 
     def _order(self):
@@ -353,6 +355,21 @@ class SparseSPDHG:
                 op.adjoint_cl(d, dz, subset=m)
             k["sp_tmin"](q, gx, None, T.data, dz.data, supp, npx, np.float32(p / gamma), np.int32(m == 0), nx)
         k["sp_tfinal"](q, gx, None, T.data, x.data, supp, npx, nx)
+        tvb = None
+        if getattr(self, "tv", 0.0) > 0:
+            # the TV block in every step: the data blocks keep (1 - TV_SHARE) of the step condition (S scaled), the TV
+            # block TV_SHARE (its dual step s = 0.99 TV_SHARE / (4 max(T_j + T_j')), as PDHGPoisson)
+            from .tv_metric import metric_tv_for, TV_SAFETY
+            from .pdhg_poisson import TV_SHARE
+            tvb = metric_tv_for(op, cshape, self.tv)
+            for m in range(self.M):
+                if int(off[m + 1] - off[m]):
+                    S[m] *= np.float32(1.0 - TV_SHARE)
+            from pyopencl.elementwise import ElementwiseKernel
+            u_old = clarray.zeros(q, cshape, np.float32)
+            s_tv = clarray.empty(q, cshape, np.float32)
+            tv_shift = ElementwiseKernel(q.context, "float *o, const float *s, const float *u, float *uo",
+                                         "o[i] = s[i] + 2.0f * u[i] - uo[i]; uo[i] = u[i]", "sp_tv_shift")
         # the start. x0 without a positive coefficient: x flat on the support, its prediction matching the fitted
         # counts, sum (w/g)(A x) = sum (w/g)(b - bg) (as OSEM's flat start; from x = 0 the empty cells' constant
         # gradient would pin x at 0 while the dual of the cells with counts builds up). The dual of the cells with
@@ -398,7 +415,13 @@ class SparseSPDHG:
                     kc("sp_dual")(q, g1, None, seg(y, m).data, dy.data, seg(S, m).data, seg(bv, m).data,
                                   seg(ci, m).data, d.data, *per, eps, np.uint64(row), n1)
                 back(dy, nm, m, dz)
-                k["sp_update"](q, gx, None, x.data, z.data, T.data, s.data, dz.data, inv_p, lam, nx)
+                if tvb is None:
+                    k["sp_update"](q, gx, None, x.data, z.data, T.data, s.data, dz.data, inv_p, lam, nx)
+                    continue
+                # TV: q <- proj(q + s D x), u = D^T q; the primal step adds u + (u - u_old) (extrapolated, p = 1)
+                tvb.dual_step(x, T, TV_SAFETY * TV_SHARE)
+                tv_shift(s_tv, s, tvb.adjoint(), u_old)          # u_old: D^T q of the previous step (kept)
+                k["sp_update"](q, gx, None, x.data, z.data, T.data, s_tv.data, dz.data, inv_p, lam, nx)
             q.finish()
             st = {"epoch": e + 1, "time": time.perf_counter() - t0}
             self.iter_stats.append(st)
@@ -561,14 +584,38 @@ class SparseOSEM(SparseSPDHG):
     subset split) and one subset's ratio (4 bytes); one subset's compact
     data array; x, the back projection and the M subset sensitivities (stored when they fit, else recomputed)."""
 
-    def __init__(self, operator, *, subsets=8, lam=0.0, support="fov", eps_counts=1e-3, seed=0, cells="auto"):
+    def __init__(self, operator, *, subsets=8, lam=0.0, support="fov", eps_counts=1e-3, seed=0, cells="auto",
+                 tv=0.0, tv_niter=20):
         super().__init__(operator, subsets=subsets, lam=lam, support=support, eps_counts=eps_counts, seed=seed,
                          cells=cells)
+        # TV (EM-TV as OSEMPoisson): after the EM step, the proximal step of tv / M TV in the EM metric
+        self.tv, self.tv_niter = float(tv), int(tv_niter)
+        if self.tv < 0:
+            raise ValueError("tv must be >= 0")
         self.compact, self.data_storage = True, "float32"          # for OSEM.resolved
         prg = cl.Program(operator.ctx, EM_KERNELS_CELLS).build()
         self.k.update({n: cl.Kernel(prg, n) for n in ("em_ratio_nz", "em_update", "em_ratio_sh", "em_scatter_sh",
                                                          "em_dev_sh", "em_ratio_sh_c", "em_dev_sh_c")})
         self.cells = cells    # "auto": cell lists where the operator has them (no data-sized array), False: compact rows
+
+    def _tv_setup(self, cshape):
+        """The TV step of EM-TV (as OSEMPoisson): MetricTV of weight tv / M, buffers x_EM and the metric E, and the
+        kernel that writes both from the EM step."""
+        from pyopencl.elementwise import ElementwiseKernel
+        from .tv_metric import MetricTV
+        q = self.queue
+        if len(cshape) != 3:
+            from .tv_metric import local_metric_tv
+            tvm = local_metric_tv(self.op, self.tv / self.M, self.tv_niter)
+        else:
+            tvm = MetricTV(q, cshape, self.tv / self.M, self.tv_niter)
+        em_metric = ElementwiseKernel(
+            q.context, "float *xem, float *E, const float *x, const float *num, const float *den, "
+                       "const unsigned char *mask, unsigned long pm, float lam, float xmin",
+            "const int ok = pm ? mask[i % pm] : 1; const float d = den[i] + lam; const float xi = x[i]; "
+            "xem[i] = !ok ? 0.0f : (d > 0.0f ? fmax(0.0f, xi * num[i] / d) : xi); "
+            "E[i] = (ok && d > 0.0f) ? fmax(xi, xmin) / d : 0.0f", "sparse_osem_em_metric")
+        return tvm, clarray.empty(q, cshape, np.float32), clarray.empty(q, cshape, np.float32), em_metric
 
     def run(self, x0, b, n_epochs, *, weights=None, gain=None, background=None, start_floor=0.01, verbose=0,
             callback=None):
@@ -611,7 +658,8 @@ class SparseOSEM(SparseSPDHG):
         cp = int(getattr(op, "N_seg", row))
         base = (0 if have_copy else 16 * (b.shape[0] + 1) + 8 * b.nnz) + 4 * max(nnz + [1]) \
             + (4 * max(nnz + [1]) + 8 * (b.shape[0] * (-(-int(op.My) // int(getattr(op, "cell_tile_lines", 8)))) + 1)
-               if use_cells else 4 * nmax * row) + 3 * 4 * n   # ratio, prediction at the cells / one subset's rows; x, back, spare
+               if use_cells else 4 * nmax * row) + 3 * 4 * n \
+            + (6 * 4 * n if self.tv > 0 else 0)   # ratio, prediction at the cells / one subset's rows; x, back, spare; TV: x_EM, metric, dual
         n_keep = int(max(0, min(self.M, (free - base) // (4 * n))))
         self.memory_plan = {"need_gb": (base + n_keep * 4 * n) / gb, "free_gb": free / gb, "nnz": int(sum(nnz)),
                             "sensitivities_stored": n_keep}
@@ -676,6 +724,18 @@ class SparseOSEM(SparseSPDHG):
             xh = np.where(inside, np.maximum(xh, fl), 0).astype(np.float32)
         x.set(xh.reshape(cshape))
         lam = np.float32(self.lam / self.M)
+        tvm = None
+        if self.tv > 0:
+            tvm, xem, E, em_metric = self._tv_setup(cshape)
+            xmin = np.float32(1e-3 * float(xh[inside].mean()) if inside.any() else 0.0)
+            supp_a = self.support_gpu if self.support_gpu is not None else clarray.zeros(q, 1, np.uint8)
+
+        def update(m):
+            if tvm is None:
+                k["em_update"](q, gx, None, x.data, back.data, sens_m(m).data, supp, npx, lam, nx)
+                return
+            em_metric(xem, E, x, back, sens_m(m), supp_a, npx, lam, xmin)
+            tvm.prox(x, xem, None, E, keep=True)
         self.iter_stats = []
         for ep in range(int(n_epochs)):
             for m in (self.rng.permutation(self.M) if self.M > 1 else [0]):
@@ -688,7 +748,7 @@ class SparseOSEM(SparseSPDHG):
                         k["em_ratio_sh_c"](q, g1, None, rr.data, *ent(m), val_d.data, d.data, *per, eps,
                                            np.uint64(row), n1)
                     op.adjoint_cells_cl(rr, cells, back, subset=m)
-                    k["em_update"](q, gx, None, x.data, back.data, sens_m(m).data, supp, npx, lam, nx)
+                    update(m)
                     continue
                 op.direct_cl(x, d, subset=m)
                 if nnz[m]:
@@ -699,7 +759,7 @@ class SparseOSEM(SparseSPDHG):
                 if nnz[m]:
                     k["em_scatter_sh"](q, g1, None, d.data, rr.data, *ent(m), np.uint64(row), n1)
                 op.adjoint_cl(d, back, subset=m)
-                k["em_update"](q, gx, None, x.data, back.data, sens_m(m).data, supp, npx, lam, nx)
+                update(m)
             q.finish()
             st = {"epoch": ep + 1, "time": time.perf_counter() - t0}
             self.iter_stats.append(st)

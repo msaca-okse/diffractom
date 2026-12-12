@@ -367,8 +367,8 @@ class PDHGPoisson:
         self.prg.primal_steps(q, gx, None, T.data, grad.data, supp, npix, np.float32(tau0), nx)
         tvb = None
         if self.tv > 0:
-            from .tv_metric import MetricTV, TV_SAFETY
-            tvb = MetricTV(q, cshape, self.tv)
+            from .tv_metric import metric_tv_for, TV_SAFETY
+            tvb = metric_tv_for(op, cshape, self.tv)
             if state is not None and "qx" in state:
                 set_device(tvb.qx, as_host(state["qx"], cshape, "state['qx']"))
                 set_device(tvb.qy, as_host(state["qy"], cshape, "state['qy']"))

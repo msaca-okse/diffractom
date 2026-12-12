@@ -328,7 +328,7 @@ class SPDHG(_Solver):
     subsets : the number of interleaved angle subsets (of the loss's fitted rows), or a list of angle-index arrays.
     rho : "auto" (as PDHG's) or sigma / tau.
     options : passed to SPDHGPoisson (seed, resident, tv_prob).
-    Poisson loss with b given as SparseCounts: SparseSPDHG on the cells with counts (L1 only, no TV).
+    Poisson loss with b given as SparseCounts: SparseSPDHG on the cells with counts (L1 and / or TV; no TreeTV).
 
     run(n_epochs, x0=None) -> x
     """
@@ -344,12 +344,12 @@ class SPDHG(_Solver):
         from .sparse_counts import SparseCounts
         if isinstance(loss, Poisson) and isinstance(loss.b, SparseCounts):
             # counts stored sparsely: the SPDHG on the cells with counts (optimization.spdhg_sparse)
-            if tv:
-                raise NotImplementedError("SPDHG with sparse counts (SparseCounts): no TV yet; give b dense")
+            if tree is not None:
+                raise NotImplementedError("SPDHG with sparse counts (SparseCounts): TreeTV is not available; use TV")
             from .spdhg_sparse import SparseSPDHG
-            opts = {k: v for k, v in options.items() if k == "seed"}
+            opts = {k: v for k, v in options.items() if k in ("seed", "cells")}
             self.engine = SparseSPDHG(operator, subsets=_subsets(loss, subsets), lam=l1, support=support,
-                                      eps_counts=loss.eps_counts, rho=rho, **opts)
+                                      eps_counts=loss.eps_counts, rho=rho, tv=tv, **opts)
             return
         from .spdhg_poisson import SPDHGPoisson
         extra = {"eps_counts": loss.eps_counts} if isinstance(loss, Poisson) else \
@@ -414,7 +414,7 @@ class OSEM(_Solver):
         the subset sensitivities that fit are stored, x is streamed from host memory when it does not fit on the GPU
         (see optimization.osem_poisson).
     Poisson loss with b given as SparseCounts (optimization.sparse_counts): EM on the cells with counts only
-    (SparseOSEM; L1 only, no TV): the data stay sparse on the GPU, for binnings whose dense arrays do not fit.
+    (SparseOSEM; L1 and / or TV): the data stay sparse on the GPU, for binnings whose dense arrays do not fit.
     Measured on ID11 ring data (2026-12-11): at equal epochs OSEM reached 15-26 % lower held-out deviance than SPDHG,
     and M = 1-2 subsets beat M = 8.
 
@@ -434,14 +434,12 @@ class OSEM(_Solver):
         if isinstance(loss, Poisson) and isinstance(loss.b, SparseCounts):
             # counts stored sparsely: EM on the cells with counts (optimization.spdhg_sparse.SparseOSEM); MLEM =
             # one subset of the fitted angles
-            if tv:
-                raise NotImplementedError("OSEM with sparse counts (SparseCounts): no TV yet; give b dense")
             from .spdhg_sparse import SparseOSEM
             subs = _subsets(loss, subsets) if subsets is not None else \
                 [loss.fitted_rows() if loss.rows is not None else np.arange(operator.N_Omega)]
-            opts = {k: v for k, v in options.items() if k == "seed"}
+            opts = {k: v for k, v in options.items() if k in ("seed", "cells", "tv_niter")}
             self.engine = SparseOSEM(operator, subsets=subs, lam=l1, support=support, eps_counts=loss.eps_counts,
-                                     **opts)
+                                     tv=tv, **opts)
             return
         extra = {"eps_counts": loss.eps_counts} if isinstance(loss, Poisson) else \
             {"loss": _loss_kind(loss), "huber_delta": loss.huber_delta}

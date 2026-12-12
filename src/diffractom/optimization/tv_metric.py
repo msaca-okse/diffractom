@@ -89,29 +89,113 @@ __kernel void tvm_norm(__global const float *x, __global const float *E, __globa
         out[i] = sqrt(gx * gx + gy * gy);
     }
 }
+
+// the same on a neighbour graph (the local basis: right, down, left, up index arrays; -1: none)
+__kernel void tvm_dual_g(__global const float *x, __global const float *E, __global float *qx, __global float *qy,
+                         __global const int *right, __global const int *down, const float tv, const float ps,
+                         const float th, const ulong n)
+{
+    for (size_t i = get_global_id(0); i < n; i += get_global_size(0)) {
+        const float ej = E[i];
+        const int r = right[i], d = down[i];
+        const int vr = r >= 0 && tvm_free(ej) && tvm_free(E[r]);
+        const int vd = d >= 0 && tvm_free(ej) && tvm_free(E[d]);
+        float m = 0.0f;
+        if (vr) m = fmax(m, ej + E[r]);
+        if (vd) m = fmax(m, ej + E[d]);
+        float ax = 0.0f, ay = 0.0f;
+        if (m > 0.0f) {
+            const float s = ps / (4.0f * th * m);
+            if (vr) ax = qx[i] + s * (x[r] - x[i]);
+            if (vd) ay = qy[i] + s * (x[d] - x[i]);
+            const float nrm = sqrt(ax * ax + ay * ay);
+            if (nrm > tv) { const float c = tv / nrm; ax *= c; ay *= c; }
+        }
+        qx[i] = ax;
+        qy[i] = ay;
+    }
+}
+
+__kernel void tvm_adjoint_g(__global const float *qx, __global const float *qy, __global float *u,
+                            __global const int *left, __global const int *up, const ulong n)
+{
+    for (size_t i = get_global_id(0); i < n; i += get_global_size(0)) {
+        float v = -qx[i] - qy[i];
+        const int l = left[i], w = up[i];
+        if (l >= 0) v += qx[l];
+        if (w >= 0) v += qy[w];
+        u[i] = v;
+    }
+}
+
+__kernel void tvm_norm_g(__global const float *x, __global const float *E, __global float *out,
+                         __global const int *right, __global const int *down, const ulong n)
+{
+    for (size_t i = get_global_id(0); i < n; i += get_global_size(0)) {
+        const float ej = E[i];
+        const int r = right[i], d = down[i];
+        const float gx = (r >= 0 && tvm_free(ej) && tvm_free(E[r])) ? x[r] - x[i] : 0.0f;
+        const float gy = (d >= 0 && tvm_free(ej) && tvm_free(E[d])) ? x[d] - x[i] : 0.0f;
+        out[i] = sqrt(gx * gx + gy * gy);
+    }
+}
 """
 
 TV_SAFETY = 0.99
+
+
+def local_metric_tv(op, tv, n_inner=20):
+    """MetricTV on a local-basis operator's flat coefficients: the differences between neighbouring allowed voxels
+    of the same orientation within a patch (the TV of SPDHG with the local basis, spdhg_poisson.patch_neighbours)."""
+    from .spdhg_poisson import patch_neighbours
+    return MetricTV(op.queue, (int(op.n_coef),), tv, n_inner, neighbours=patch_neighbours(op))
 
 
 class MetricTV:
     """The TV prox of the module docstring for (K, Ny, Nx) coefficients on the GPU; holds the dual q (warm start)
     and one scratch array (three coefficient-sized arrays)."""
 
-    def __init__(self, queue, cshape, tv, n_inner=20):
-        if len(cshape) != 3:
-            raise ValueError("TV needs (K, Ny, Nx) coefficient images (the dense layout)")
+    def __init__(self, queue, cshape, tv, n_inner=20, neighbours=None):
+        """neighbours: (right, down, left, up) int32 index arrays of flat coefficients (-1: none) instead of the
+        (K, Ny, Nx) image grid (local_metric_tv)."""
+        if neighbours is None and len(cshape) != 3:
+            raise ValueError("TV needs (K, Ny, Nx) coefficient images (the dense layout) or neighbour arrays")
         self.queue = queue
         self.cshape = tuple(int(c) for c in cshape)
         self.tv = float(tv)
         self.n_inner = int(n_inner)
         self.prg = cl.Program(queue.context, KERNELS).build()
-        self.k = {n: cl.Kernel(self.prg, n) for n in ("tvm_primal", "tvm_dual", "tvm_adjoint", "tvm_norm")}
+        self.k = {n: cl.Kernel(self.prg, n) for n in ("tvm_primal", "tvm_dual", "tvm_adjoint", "tvm_norm",
+                                                       "tvm_dual_g", "tvm_adjoint_g", "tvm_norm_g")}
+        self.nb = None if neighbours is None else [clarray.to_device(queue, np.ascontiguousarray(a, np.int32))
+                                                   for a in neighbours]
+        if self.nb is not None:
+            n0 = int(np.prod(self.cshape))
+            if any(v.size != n0 for v in self.nb):
+                raise ValueError("neighbour arrays must have one entry per coefficient")
         self.qx = clarray.zeros(queue, self.cshape, np.float32)
         self.qy = clarray.zeros(queue, self.cshape, np.float32)
         self.u = clarray.zeros(queue, self.cshape, np.float32)
         self.gx, self.nx = elementwise(int(np.prod(self.cshape)))
-        self.Nx, self.Ny = np.uint64(self.cshape[2]), np.uint64(self.cshape[1])
+        if self.nb is None:
+            self.Nx, self.Ny = np.uint64(self.cshape[2]), np.uint64(self.cshape[1])
+
+    def _adj(self):
+        q = self.queue
+        if self.nb is None:
+            self.k["tvm_adjoint"](q, self.gx, None, self.qx.data, self.qy.data, self.u.data, self.Nx, self.Ny, self.nx)
+        else:
+            self.k["tvm_adjoint_g"](q, self.gx, None, self.qx.data, self.qy.data, self.u.data, self.nb[2].data,
+                                    self.nb[3].data, self.nx)
+
+    def _dual(self, x, E, ps, th):
+        q = self.queue
+        if self.nb is None:
+            self.k["tvm_dual"](q, self.gx, None, x.data, E.data, self.qx.data, self.qy.data, self.Nx, self.Ny,
+                               np.float32(self.tv), np.float32(ps), np.float32(th), self.nx)
+        else:
+            self.k["tvm_dual_g"](q, self.gx, None, x.data, E.data, self.qx.data, self.qy.data, self.nb[0].data,
+                                 self.nb[1].data, np.float32(self.tv), np.float32(ps), np.float32(th), self.nx)
 
     def prox(self, x, y, g, E, th=1.0, lam=0.0, n_inner=None, keep=False):
         """x <- the prox of the module docstring (x: output; y, E: coefficient arrays; g: a coefficient array or
@@ -123,29 +207,30 @@ class MetricTV:
         gd = g.data if g is not None else y.data
         th, lam = np.float32(th), np.float32(lam)
         for _ in range(self.n_inner if n_inner is None else int(n_inner)):
-            k["tvm_adjoint"](q, self.gx, None, self.qx.data, self.qy.data, self.u.data, self.Nx, self.Ny, self.nx)
+            self._adj()
             k["tvm_primal"](q, self.gx, None, x.data, y.data, gd, use_g, E.data, self.u.data, th, lam, kp, self.nx)
-            k["tvm_dual"](q, self.gx, None, x.data, E.data, self.qx.data, self.qy.data, self.Nx, self.Ny,
-                          np.float32(self.tv), np.float32(TV_SAFETY), th, self.nx)
-        k["tvm_adjoint"](q, self.gx, None, self.qx.data, self.qy.data, self.u.data, self.Nx, self.Ny, self.nx)
+            self._dual(x, E, TV_SAFETY, th)
+        self._adj()
         k["tvm_primal"](q, self.gx, None, x.data, y.data, gd, use_g, E.data, self.u.data, th, lam, kp, self.nx)
         return x
 
     def dual_step(self, x, E, ps, th=1.0):
         """One dual step q <- proj(q + s D x) with s = ps / (4 th max(E_j + E_j')) (a TV block of a primal-dual
         method: E = its primal steps T, ps = the block's share of the step condition)."""
-        self.k["tvm_dual"](self.queue, self.gx, None, x.data, E.data, self.qx.data, self.qy.data, self.Nx, self.Ny,
-                           np.float32(self.tv), np.float32(ps), np.float32(th), self.nx)
+        self._dual(x, E, ps, th)
 
     def adjoint(self):
         """u = D^T q (returned: the scratch array, valid until the next call)."""
-        self.k["tvm_adjoint"](self.queue, self.gx, None, self.qx.data, self.qy.data, self.u.data, self.Nx, self.Ny,
-                              self.nx)
+        self._adj()
         return self.u
 
     def value(self, x, E):
         """TV(x) (without the weight), on the free coefficients (E > 0)."""
-        self.k["tvm_norm"](self.queue, self.gx, None, x.data, E.data, self.u.data, self.Nx, self.Ny, self.nx)
+        if self.nb is None:
+            self.k["tvm_norm"](self.queue, self.gx, None, x.data, E.data, self.u.data, self.Nx, self.Ny, self.nx)
+        else:
+            self.k["tvm_norm_g"](self.queue, self.gx, None, x.data, E.data, self.u.data, self.nb[0].data,
+                                 self.nb[1].data, self.nx)
         return float(clarray.sum(self.u, dtype=np.float64).get())
 
     def reset(self):
@@ -153,5 +238,13 @@ class MetricTV:
         self.qy.fill(0.0)
 
     def free(self):
-        for a in (self.qx, self.qy, self.u):
+        for a in (self.qx, self.qy, self.u, *(self.nb or [])):
             a.base_data.release()
+
+
+def metric_tv_for(op, cshape, tv, n_inner=20):
+    """MetricTV for the operator's coefficients: the image grid (K, Ny, Nx) or, for a local-basis operator, the
+    neighbour graph of its flat coefficients."""
+    if getattr(op, "coefficient_layout", "dense") == "local":
+        return local_metric_tv(op, tv, n_inner)
+    return MetricTV(op.queue, cshape, tv, n_inner)
