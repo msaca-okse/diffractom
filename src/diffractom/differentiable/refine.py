@@ -65,42 +65,45 @@ def quadrature_sigma_min(op):
 
 
 
-def _memory_plan(op, b, weights, gain, background, buffer_rows=None, cell_rows=None, cells=None):
+def _memory_plan(op, b, weights, gain, background, buffer_rows=None, cell_rows=None, cells=None, device=None):
     """The GPU memory a refinement needs beyond the operator, checked before anything is allocated: the data (unless
-    given on the GPU) and the host weights, gain and background (PoissonTerm's copies), the prediction and the
-    gradient and curvature buffers (lent to the default refit), and two coefficient arrays (x on the GPU and the
-    refit's z). Raises MemoryError when that does not fit in the free memory (NVML, else the device size minus the
-    operator's buffers) after the solvers' margin. Returns {"data_gb", "coefficient_gb", "free_gb"}."""
+    given on the GPU; SparseCounts: the angle-ordered device copy of the counted cells, unless already there) and the
+    host weights, gain and background (PoissonTerm's copies), the prediction and the gradient and curvature buffers
+    (lent to the default refit; with cell lists one subset's cells, the tile ranges and the column view), and two
+    coefficient arrays (x on the GPU and the refit's z). Raises MemoryError when that does not fit in the free memory
+    (NVML, else the device size minus the operator's buffers) after the solvers' margin, or when one buffer exceeds
+    the device's largest. Returns a diffractom.memory.MemoryPlan ({"data_gb", "coefficient_gb", "free_gb"} with the
+    buffers). device: plan for another GPU (diffractom.memory.Device or a name)."""
+    from ..memory import MemoryPlan, device_for, fail, operator_bytes
     from ..optimization.spdhg_poisson import MARGIN_GB
-    from ..utils.device_memory import free_device_bytes
-    gb = 1024 ** 3
     from ..optimization.sparse_counts import SparseCounts
+    gb = 1024 ** 3
+    plan = MemoryPlan("OrientationRefiner", device_for(op.queue, device), held=operator_bytes(op), margin_gb=MARGIN_GB)
     n = int(np.prod(op.data_shape))
     nb = n if buffer_rows is None else int(buffer_rows) * int(np.prod(op.data_shape[1:]))   # subsets: compact buffers
-    if isinstance(b, SparseCounts):     # the angle-ordered device copy of the cells with counts (if not there yet)
-        data = 0 if "_device_by_angle" in b.__dict__ else 16 * (b.shape[0] + 1) + 8 * b.nnz
-    else:
-        data = 0 if isinstance(b, clarray.Array) else 4 * n
+    ncoef = int(np.prod(op.coeff_shape))
     if cell_rows is not None:          # cell lists: one subset's cells, the tile ranges and the column view
         nb = int(cell_rows)
-        data = 16 * (b.shape[0] + 1) + 8 * b.nnz + 8 * (int(op.N_Omega) * int(op.N_seg) + 1) + 6 * int(b.nnz) + int(cells.ctile_d.nbytes) \
-            + 4 * int(np.prod(op.coeff_shape))
-    need = data + 3 * 4 * nb
-    for a in (weights, gain, background):
+        plan.add("counted cells by angle (indptr, cells)", 16 * (b.shape[0] + 1) + 8 * b.nnz)
+        plan.add("cell lists (row ranges, column view)", 8 * (int(op.N_Omega) * int(op.N_seg) + 1) + 6 * int(b.nnz))
+        plan.add("cell tiles", int(cells.ctile_d.nbytes))
+        plan.add("coefficient scratch of the cell products", 4 * ncoef)
+    elif isinstance(b, SparseCounts):  # the angle-ordered device copy of the cells with counts (if not there yet)
+        if "_device_by_angle" not in b.__dict__:
+            plan.add("counted cells by angle (indptr, cells)", 16 * (b.shape[0] + 1) + 8 * b.nnz)
+    elif not isinstance(b, clarray.Array):
+        plan.add("data b", 4 * n)
+    plan.add("prediction, gradient and curvature buffers", 4 * nb, 3)
+    for nm, a in (("weights", weights), ("gain", gain), ("background", background)):
         if a is not None and not isinstance(a, clarray.Array):
-            need += 4 * int(np.size(a))
-    coef = 2 * 4 * int(np.prod(op.coeff_shape))
-    dev = op.queue.device
-    free = dev.global_mem_size - op.device_bytes()
-    nvml = free_device_bytes(dev)
-    if nvml is not None:
-        free = min(free, nvml)
-    free -= int(MARGIN_GB * gb)
-    plan = {"data_gb": need / gb, "coefficient_gb": coef / gb, "free_gb": free / gb}
-    if need + coef > free:
-        raise MemoryError(f"OrientationRefiner: the data-sized arrays need {need / gb:.2f} GB and two coefficient "
-                          f"arrays {coef / gb:.2f} GB, {free / gb:.2f} GB free after a {MARGIN_GB} GB margin "
-                          f"(the refinement's gradient buffers come on top); bin the data or use a larger GPU")
+            plan.add(nm, 4 * int(np.size(a)))
+    need = plan.need
+    plan.add("coefficient arrays (x, the refit's z)", 4 * ncoef, 2)
+    free = plan.available
+    plan.update({"data_gb": need / gb, "coefficient_gb": 2 * 4 * ncoef / gb, "free_gb": free / gb})
+    if not plan.fits:
+        raise fail(plan, f"OrientationRefiner: {'; '.join(plan.problems())} (the refinement's gradient buffers come "
+                         f"on top); bin the data, refine over angle subsets, or use a larger GPU\n{plan.table()}")
     return plan
 
 class OrientationRefiner:

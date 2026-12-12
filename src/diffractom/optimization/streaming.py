@@ -346,6 +346,15 @@ def fits_next_forward(op, streamer, extra_bytes, margin_gb=1.5):
     return used + data_bytes + margin_gb * 1024**3 <= op.queue.device.global_mem_size
 
 
+def staging_bytes(op):
+    """GPU memory a Streamer of op takes (Streamer.nbytes before it exists): 4 device staging slots and 8 pinned
+    host buffers of one orientation batch each (NVIDIA backs a pinned buffer with device memory of its size)."""
+    st = getattr(op, "_streamer", None)
+    if st is not None and not st.released and st.k_batch_max == op.K_batch_max:
+        return int(st.nbytes())                     # as the solvers counted it before (also when it exists)
+    return 12 * 4 * op.Nx * op.Ny * op.K_batch_max
+
+
 def streamer_for(op, fused_update=None, n_threads=None):
     """The operator's Streamer: created on first use and kept (released by op.release_streamer()
     or op.free_memory()), so that its pinned host buffers and device staging slots are allocated

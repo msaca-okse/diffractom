@@ -32,7 +32,8 @@ def _poisson_data(op, M=4):
 def _free(monkeypatch, nbytes):
     """The device pretends to have nbytes free beyond the plan's margin."""
     import diffractom.optimization.osem_poisson as om
-    monkeypatch.setattr(om, "free_device_bytes", lambda dev: int(nbytes + om.MARGIN_GB * GB))
+    import diffractom.utils.device_memory as dm       # what diffractom.memory.Device.of asks
+    monkeypatch.setattr(dm, "free_device_bytes", lambda dev: int(nbytes + om.MARGIN_GB * GB))
 
 
 def test_osem_sensitivities_stored_or_recomputed(monkeypatch):

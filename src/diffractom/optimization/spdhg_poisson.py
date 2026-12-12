@@ -59,7 +59,6 @@ from .pdhg_poisson import KERNELS as PDHG_KERNELS, RHO_AUTO, rho_least_squares
 from .prox import support_mask_to_gpu
 from .streaming import _Pinned, batch_pass, host_map, streamer_for
 from ..utils.arrays import as_host, check_device, supports_streaming
-from ..utils.device_memory import free_device_bytes
 from ..utils.transfer import set_device, to_device as to_dev, to_host
 
 KERNELS = r"""
@@ -510,59 +509,93 @@ class SPDHGPoisson:
                                self.bg.data, np.uint64(self.pbg), self._dual_scalar,
                                self.op._sub_omegas[m].data, np.uint64(row), np.uint64(n_sub))
 
-    def _data_plan(self, dshape, b, weights, gain, background, workspace, coef_arrays):
-        """The GPU memory of a run's data-sized arrays, checked before anything is allocated (self.memory_plan:
-        {"data_gb", "coefficient_gb", "free_gb"}). Data-sized: b (unless given on the GPU), the weights, gain and
-        background given as host arrays, and the dual variable and the two step-size arrays (unless a workspace
-        is lent). coef_arrays: the number of coefficient values that must be on the GPU in any case. Raises
-        MemoryError when they do not fit in the free memory (NVML, else the device size minus the operator's
-        buffers) after MARGIN_GB, instead of failing in a kernel launch later."""
+    def _data_plan(self, dshape, b, weights, gain, background, workspace, coef_arrays, device=None):
+        """The GPU memory of a run's data-sized arrays, checked before anything is allocated (self.memory_plan: a
+        diffractom.memory.MemoryPlan, {"data_gb", "coefficient_gb", "free_gb"} with the buffers). Data-sized: b
+        (unless given on the GPU), the weights, gain and background given as host arrays, and the dual variable and
+        the two step-size arrays (unless a workspace is lent). coef_arrays: the number of coefficient values that
+        must be on the GPU in any case. Raises MemoryError when they do not fit in the free memory (NVML, else the
+        device size minus the operator's buffers) after MARGIN_GB, instead of failing in a kernel launch later.
+        device: a diffractom.memory.Device (or GPU name) to plan for instead of the queue's device."""
+        from ..memory import MemoryPlan, device_for, fail, operator_bytes
         gb = 1024 ** 3
         n = int(np.prod(dshape))
-        need = 0 if isinstance(b, clarray.Array) else 4 * n
-        for a in (weights, gain, background):
+        dv = device_for(self.queue, device)
+        plan = MemoryPlan("SPDHG", dv, held=operator_bytes(self.op), margin_gb=MARGIN_GB)
+        if not isinstance(b, clarray.Array):
+            plan.add("data b", 4 * n)
+        for nm, a in (("weights", weights), ("gain", gain), ("background", background)):
             if a is not None and not isinstance(a, clarray.Array):
-                need += 4 * int(np.size(a))
+                plan.add(nm, 4 * int(np.size(a)))
         if workspace is None:
-            need += 3 * 4 * n
+            plan.add("dual variable, two step-size arrays", 4 * n, 3)
+        need = plan.need
         coef = 4 * int(coef_arrays)
-        dev = self.queue.device
-        free = dev.global_mem_size - self.op.device_bytes()
-        nvml = free_device_bytes(dev)
-        if nvml is not None:
-            free = min(free, nvml)
-        free -= int(MARGIN_GB * gb)
-        self.memory_plan = {"data_gb": need / gb, "coefficient_gb": coef / gb, "free_gb": free / gb}
-        if 4 * n > dev.max_mem_alloc_size:
-            raise MemoryError(f"SPDHG: a data array ({4 * n / gb:.2f} GB) is larger than the device's largest buffer "
-                              f"({dev.max_mem_alloc_size / gb:.2f} GB); bin the data (fewer angles, eta bins or "
-                              f"translations)")
+        plan.add("coefficient values always on the GPU", coef)
+        free = plan.available
+        plan.update({"data_gb": need / gb, "coefficient_gb": coef / gb, "free_gb": free / gb})
+        self.memory_plan = plan
+        if 4 * n > dv.max_alloc:
+            raise fail(plan, f"SPDHG: a data array ({4 * n / gb:.2f} GB) is larger than the device's largest buffer "
+                             f"({dv.max_alloc / gb:.2f} GB); bin the data (fewer angles, eta bins or "
+                             f"translations)\n{plan.table()}")
         if need + coef > free:
-            raise MemoryError(f"SPDHG: the data-sized arrays need {need / gb:.2f} GB (+ {coef / gb:.2f} GB of "
-                              f"coefficient arrays), {free / gb:.2f} GB free after a {MARGIN_GB} GB margin; give b "
-                              f"on the GPU, lend a workspace (OrientationRefiner does), or bin the data")
-        return self.memory_plan
+            raise fail(plan, f"SPDHG: the data-sized arrays need {need / gb:.2f} GB (+ {coef / gb:.2f} GB of "
+                             f"coefficient arrays), {free / gb:.2f} GB free after a {MARGIN_GB} GB margin; give b "
+                             f"on the GPU, lend a workspace (OrientationRefiner does), or bin the data"
+                             f"\n{plan.table()}")
+        return plan
 
-    def _choose_resident(self, x_on_gpu, cshape):
-        names = self._names
+    def plan_memory(self, x0=None, b=None, weights=None, gain=None, background=None, workspace=None, device=None):
+        """The MemoryPlan of a run with these inputs, without allocating or running anything (diffractom.memory):
+        the data-sized arrays as run checks them, then which coefficient arrays (x, z, T) resident="auto" would keep
+        on the GPU, estimated from the memory left after the data (run decides with the free memory it then sees)
+        and the staging buffers of the streamed ones. b None: a host array of the data shape. device: a
+        diffractom.memory.Device or a GPU name (KNOWN_GPUS). A plan that does not fit is returned (plan.fits False)."""
+        from ..memory import dry
+        op = self.op
+        cshape, dshape = tuple(op.coeff_shape), tuple(op.data_shape)
+        if b is None:
+            b = np.broadcast_to(np.float32(0), dshape)
+        x_on_gpu = isinstance(x0, clarray.Array)
+        nc = int(np.prod(cshape))
+        if getattr(op, "coefficient_layout", "dense") == "local":
+            return dry(lambda: self._data_plan(dshape, b, weights, gain, background, workspace, 4 * nc, device))
+        npix, kmax = op.Nx * op.Ny, op.K_batch_max
+        plan = dry(lambda: self._data_plan(dshape, b, weights, gain, background, workspace,
+                                           npix * kmax + (nc if x_on_gpu else 0), device))
+        if not plan.fits:
+            return plan
+        self._choose_resident(x_on_gpu, cshape, plan)
+        return plan
+
+    def _choose_resident(self, x_on_gpu, cshape, plan=None):
+        """Which coefficient arrays stay on the GPU (resident="auto": as many of x, z, T, in that order, as fit), and
+        their buffers recorded in the plan. The memory left is the plan's: the free memory before the run minus the
+        data-sized arrays and the staging of the streamed ones; not the driver's free memory after the data buffers
+        were created (OpenCL commits a buffer at its first use, so that figure still counted them as free and the
+        run could fail in a kernel launch: MA-4752 full resolution, 2026-12-12)."""
+        plan = self.memory_plan if plan is None else plan
+        names, nbytes = self._names, 4 * int(np.prod(cshape))
+        npix, kmax = self.op.Nx * self.op.Ny, self.op.K_batch_max
+        staging = (16 + (14 if self.tv > 0 else 0)) * 4 * npix * kmax
         if x_on_gpu or not supports_streaming(self.op) or self.resident == "all":
-            return set(names)
-        if self.resident == "none":
-            return set()
-        if self.resident != "auto":
-            return set(self.resident) & set(names)
-        nbytes = 4 * int(np.prod(cshape))
-        if nbytes > self.queue.device.max_mem_alloc_size:   # larger than the device's largest buffer: stream all
-            return set()
-        free = free_device_bytes(self.queue.device)
-        if free is None:
-            free = (self.queue.device.global_mem_size - self.op.device_bytes()
-                    - 5 * 4 * int(np.prod(self.op.data_shape)))
-        # staging: the streamer's 4 slots and 8 pinned buffers, T's 2 + 2, qx's and qy's 6 each, the TV scratch 2
-        # (NVIDIA backs pinned buffers with device memory)
-        staging = (16 + (14 if self.tv > 0 else 0)) * 4 * self.op.Nx * self.op.Ny * self.op.K_batch_max
-        n = int(max(0, free - staging - MARGIN_GB * 1024**3) // nbytes)
-        return set(names[:min(n, len(names))])
+            res = list(names)
+        elif self.resident == "none":
+            res = []
+        elif self.resident != "auto":
+            res = [m for m in names if m in set(self.resident)]
+        elif nbytes > plan.device.max_alloc:            # larger than the device's largest buffer: stream all
+            res = []
+        else:
+            left = plan.available - plan.need - staging
+            res = list(names[:min(max(0, int(left // nbytes)), len(names))])
+        plan["resident"] = tuple(res)
+        plan.add("resident coefficient arrays (" + ", ".join(res) + ")" if res else "resident coefficient arrays",
+                 nbytes, len(res) - (1 if x_on_gpu and "x" in res else 0))
+        if len(res) < len(names):
+            plan.add("streamer staging (+ T, TV slots)", staging)
+        return set(res)
 
     def _pass(self, adj, fwd, tv=False):
         """One pass over the orientation batches. adj (a subset whose dual change is in D, or None): its adjoint,
