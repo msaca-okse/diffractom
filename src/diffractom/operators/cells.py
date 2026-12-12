@@ -175,3 +175,80 @@ def pf_keep_mask(b, n_seg, angles=None):
         keep[r] = 0
         keep[r, np.unique(b.indices[b.indptr[r]:b.indptr[r + 1]] % int(n_seg))] = 1
     return keep.ravel()
+
+
+# ------------------------------------------------------------------ cell products of the (K, Ny, Nx) operator
+_GLOBAL_SRC = r"""
+// sino[(rs * My + y) * Kmax + k]: the batch's projections of the listed angles (row rs = angle om[rs]); the PF CSR of
+// the batch: forward rows (r or rs, j) listing orientations, adjoint rows (r or rs, k) listing segments (cpf: rows
+// of the listed angles only). Column view (CellList.columns): the cells of (angle r, segment j).
+// out[col_c + cdelta[rs]] += sum_k PF[r, j, k] sino[rs, y, k] over the cells of (r, j)
+__kernel void gcells_forward(__global const float *sino, __global const int *row_ptr, __global const ushort *col_k,
+                             __global const float *val, __global const long *colptr, __global const ushort *col_y,
+                             __global const int *col_c, __global const long *cdelta, __global const int *om,
+                             __global float *out, const int Rs, const int CP, const int My, const int Kmax,
+                             const int cpf)
+{
+    const int j = get_global_id(0), rs = get_global_id(1);
+    if (j >= CP || rs >= Rs) return;
+    const int r = om[rs];
+    const long cb = colptr[(size_t)r * CP + j], ce = colptr[(size_t)r * CP + j + 1];
+    if (cb == ce) return;
+    const int pr = (cpf ? rs : r) * CP + j;
+    const int e0 = row_ptr[pr], e1 = row_ptr[pr + 1];
+    if (e0 == e1) return;
+    const long dl = cdelta[rs];
+    for (long c = cb; c < ce; ++c) {
+        __global const float *s = sino + ((size_t)rs * My + col_y[c]) * Kmax;
+        float acc = 0.0f;
+        for (int e = e0; e < e1; ++e) acc += val[e] * s[col_k[e]];
+        out[(long)col_c[c] + dl] += acc;
+    }
+}
+
+// sino[rs, y, k] = alpha sum_j PF[r, j, k] d[r, y, j], d = v at the cells (periodic: d = vp[j] on every line)
+__kernel void gcells_adjoint(__global const float *v, __global const float *vp, const int periodic,
+                             __global const int *row_ptr, __global const ushort *col_j, __global const float *val,
+                             __global const long *colptr, __global const ushort *col_y, __global const int *col_c,
+                             __global const long *cdelta, __global const int *om, __global float *sino,
+                             const int Rs, const int CP, const int My, const int Kmax, const int Kb, const int cpf,
+                             const float alpha)
+{
+    const int k = get_global_id(0), rs = get_global_id(1);
+    if (k >= Kb || rs >= Rs) return;
+    const int r = om[rs];
+    __global float *s = sino + (size_t)rs * My * Kmax + k;
+    for (int y = 0; y < My; ++y) s[(size_t)y * Kmax] = 0.0f;
+    const int pr = (cpf ? rs : r) * Kb + k;
+    const long dl = cdelta[rs];
+    float u = 0.0f;
+    for (int e = row_ptr[pr]; e < row_ptr[pr + 1]; ++e) {
+        const int j = col_j[e];
+        const float a = alpha * val[e];
+        if (periodic) { u += a * vp[j]; continue; }
+        const long cb = colptr[(size_t)r * CP + j], ce = colptr[(size_t)r * CP + j + 1];
+        for (long c = cb; c < ce; ++c) s[(size_t)col_y[c] * Kmax] += a * v[(long)col_c[c] + dl];
+    }
+    if (periodic) for (int y = 0; y < My; ++y) s[(size_t)y * Kmax] = u;
+}
+
+// spots, periodic: row (rs, 0) of sino spread over every line
+__kernel void gcells_spread(__global float *sino, const int Rs, const int My, const int Kmax, const int Kb)
+{
+    const int k = get_global_id(0), rs = get_global_id(1);
+    if (k >= Kb || rs >= Rs) return;
+    __global float *s = sino + (size_t)rs * My * Kmax + k;
+    const float u = s[0];
+    for (int y = 1; y < My; ++y) s[(size_t)y * Kmax] = u;
+}
+"""
+_GLOBAL_PRG = {}
+
+
+def global_cell_kernels(ctx):
+    import pyopencl as cl
+    key = ctx.int_ptr
+    if key not in _GLOBAL_PRG:
+        prg = cl.Program(ctx, _GLOBAL_SRC).build()
+        _GLOBAL_PRG[key] = {n: cl.Kernel(prg, n) for n in ("gcells_forward", "gcells_adjoint", "gcells_spread")}
+    return _GLOBAL_PRG[key]

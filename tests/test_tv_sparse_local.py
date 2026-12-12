@@ -97,3 +97,24 @@ def test_local_basis_tv(algorithm):
     x1 = np.asarray(cls(op, loss, TV(tvw), support=None, **kw).run(n))
     assert tvv(x1) < 0.95 * tvv(x0)
     assert obj(x1) < obj(x0)
+
+
+def test_pdhg_sparse_counts_matches_spdhg_one_subset_and_fista_warns():
+    """PDHG with SparseCounts runs SparseSPDHG with one subset (the same iterates as SPDHG(subsets=[all])); FISTA
+    warns that it expands the counts."""
+    import warnings
+    from diffractom import PDHG, SPDHG, FISTA, Poisson, TV
+    from diffractom.optimization.sparse_counts import SparseCounts
+    ctx, q = _context()
+    op = _operator(ctx, q, "sparse")
+    b, rng = _counts(op)
+    loss = Poisson(SparseCounts.from_dense(b), background=0.05)
+    p = PDHG(op, loss, TV(0.5), support=None)
+    assert type(p.engine).__name__ == "SparseSPDHG"
+    xa = np.asarray(p.run(20))
+    xb = np.asarray(SPDHG(op, loss, TV(0.5), subsets=[np.arange(op.N_Omega)], support=None).run(20))
+    assert np.allclose(xa, xb, rtol=1e-5, atol=1e-6 * np.abs(xb).max())
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        FISTA(op, loss, support=None)
+    assert any("no sparse path" in str(r.message) for r in rec)

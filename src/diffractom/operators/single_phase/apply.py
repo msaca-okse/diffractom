@@ -339,6 +339,146 @@ class ApplyMixin:
         elif sino_m is not None:
             sino_m.base_data.release()
 
+    # ------------------------------------------------------------------ cell lists (operators/cells.py)
+    cell_tile_lines = 8
+
+    def _cell_angles(self, subset):
+        """(device int32 angle list, number of angles, subset index or None)."""
+        if subset is None:
+            if getattr(self, "_cells_all_om", None) is None or self._cells_all_om.size != int(self.N_Omega):
+                self._cells_all_om = clarray.to_device(self.queue, np.arange(int(self.N_Omega), dtype=np.int32))
+            return self._cells_all_om, int(self.N_Omega), None
+        m = self._subset(subset)
+        return self._sub_omegas[m], len(self.omega_subsets[m]), m
+
+    def _cells_project(self, coeffs, ib, m):
+        """The batch's projections of the listed angles into coeffs_sino_C (compact rows for subset m)."""
+        b = self.batches[ib]
+        Kb, Kmax = b["K_batch"], self.K_batch_max
+        if m is not None:
+            if self.projector == "fft":
+                self._sub_radon[m].forward(coeffs, b["k_start"], Kb, self.coeffs_sino_C, Kmax)
+            else:
+                nch = self._radon_channels(Kb)
+                self.radon.gather(coeffs, self._img_k, b["k_start"], Kb, Kmax, nch)
+                self._sub_radon[m].forward(self._img_k, self.coeffs_sino_C, Kmax, nch)
+        elif self.projector == "fft":
+            self.fradon.forward(coeffs, b["k_start"], Kb, self.coeffs_sino_C, Kmax)
+        else:
+            nch = self._radon_channels(Kb)
+            self.radon.gather(coeffs, self._img_k, b["k_start"], Kb, Kmax, nch)
+            self.radon.forward(self._img_k, self.coeffs_sino_C, Kmax, nch)
+
+    def _cells_backproject(self, coeffs, ib, m):
+        b = self.batches[ib]
+        Kb, Kmax = b["K_batch"], self.K_batch_max
+        if m is not None:
+            if self.projector == "fft":
+                self._sub_radon[m].backward(self.coeffs_sino_C, Kmax, coeffs, b["k_start"], Kb)
+            else:
+                nch = self._radon_channels(Kb)
+                self._sub_radon[m].backward(self.coeffs_sino_C, self._img_k, Kmax, nch)
+                self.radon.scatter(self._img_k, coeffs, b["k_start"], Kb, Kmax, nch)
+        elif self.projector == "fft":
+            self.fradon.backward(self.coeffs_sino_C, Kmax, coeffs, b["k_start"], Kb)
+        else:
+            nch = self._radon_channels(Kb)
+            self.radon.backward(self.coeffs_sino_C, self._img_k, Kmax, nch)
+            self.radon.scatter(self._img_k, coeffs, b["k_start"], Kb, Kmax, nch)
+
+    def _cells_pf(self, ib, forward, m, full=False):
+        if m is None:
+            return self._pf_batch(ib, forward=forward, full=full), 0
+        return self._pf_batch_sub(ib, forward, m, full=full)
+
+    def direct_cells_cl(self, coeffs, cells, out, subset=None):
+        """A coeffs at the cells of a CellList only (operators/cells.py): out (device float32) holds one value per
+        cell of the listed angles (all, or those of subset m), in the angle-ordered layout of the counts (subset:
+        compact, the cells of omega_subsets[m] in order). Native or FFT projector; pf_mode sparse, generated or spots."""
+        from ..cells import global_cell_kernels
+        check_device(coeffs, self.coeff_shape, "coeffs")
+        if self.pf_mode not in ("sparse", "generated", "spots"):
+            raise NotImplementedError("cell products need pf_mode 'sparse', 'generated' or 'spots'")
+        om, Rs, m = self._cell_angles(subset)
+        delta, n = cells.delta(None if m is None else self.omega_subsets[m])
+        if out.size < n:
+            raise ValueError(f"out must have at least {n} entries")
+        out.fill(0.0)
+        kk = global_cell_kernels(self.context if hasattr(self, "context") else self.queue.context)
+        colptr, col_y, col_c = cells.columns()
+        CP, My, Kmax = int(self.N_eta * self.N_peaks), int(self.My), int(self.K_batch_max)
+        for ib in range(len(self.batches)):
+            self._cells_project(coeffs, ib, m)
+            if self.pf_mode == "spots":
+                self._spots_cells_global(ib, om, Rs, cells, 0, out=out, delta=delta)
+                continue
+            sb, compact = self._cells_pf(ib, True, m)
+            kk["gcells_forward"](self.queue, (-(-CP // 64) * 64, Rs), (64, 1), self.coeffs_sino_C.data,
+                                 sb["row_ptr_f"].data, sb["col_k"].data, sb["val_f"].data, colptr.data, col_y.data,
+                                 col_c.data, delta.data, om.data, out.data, np.int32(Rs), np.int32(CP), np.int32(My),
+                                 np.int32(Kmax), np.int32(compact))
+        return out
+
+    def adjoint_cells_cl(self, values, cells, coeffs, subset=None, periodic=False):
+        """coeffs = A^T d, d the data that holds `values` at the cells of `cells` (layout of direct_cells_cl) and 0
+        elsewhere; periodic=True: d = values (N_seg,) on every detector line of the listed angles."""
+        from ..cells import global_cell_kernels
+        check_device(coeffs, self.coeff_shape, "coeffs")
+        if self.pf_mode not in ("sparse", "generated", "spots"):
+            raise NotImplementedError("cell products need pf_mode 'sparse', 'generated' or 'spots'")
+        om, Rs, m = self._cell_angles(subset)
+        if periodic:
+            if values.size != int(self.N_eta * self.N_peaks):
+                raise ValueError(f"periodic values must have N_seg = {int(self.N_eta * self.N_peaks)} entries")
+            delta = cells.delta(None)[0]
+        else:
+            delta, n = cells.delta(None if m is None else self.omega_subsets[m])
+            if values.size < n:
+                raise ValueError(f"values must have at least {n} entries")
+        kk = global_cell_kernels(self.queue.context)
+        colptr, col_y, col_c = cells.columns()
+        CP, My, Kmax = int(self.N_eta * self.N_peaks), int(self.My), int(self.K_batch_max)
+        alpha = np.float32(int(self.N_Omega) / np.pi)
+        for ib, b in enumerate(self.batches):
+            Kb = int(b["K_batch"])
+            if self.pf_mode == "spots":
+                self._spots_cells_global(ib, om, Rs, cells, 2 if periodic else 1, values=values,
+                                         delta=None if periodic else delta)
+            else:
+                sb, compact = self._cells_pf(ib, False, m, full=bool(periodic))
+                kk["gcells_adjoint"](self.queue, (-(-Kb // 64) * 64, Rs), (64, 1), values.data, values.data,
+                                     np.int32(bool(periodic)), sb["row_ptr_a"].data, sb["col_j"].data, sb["val_a"].data,
+                                     colptr.data, col_y.data, col_c.data, delta.data, om.data, self.coeffs_sino_C.data,
+                                     np.int32(Rs), np.int32(CP), np.int32(My), np.int32(Kmax), np.int32(Kb),
+                                     np.int32(compact), alpha)
+            self._cells_backproject(coeffs, ib, m)
+        return coeffs
+
+    def _spots_cells_global(self, ib, om, Rs, cells, mode, values=None, out=None, delta=None):
+        """pf_mode spots: the spot cell kernel on coeffs_sino_C (mode 0 forward, 1 adjoint, 2 periodic adjoint)."""
+        from ..cells import global_cell_kernels
+        sp = self.pf_spots
+        b = sp.batches[ib]
+        My, Kmax = int(self.My), int(self.K_batch_max)
+        if mode != 0:
+            cl.enqueue_fill_buffer(self.queue, self.coeffs_sino_C.data, np.float32(0), 0, 4 * Rs * My * Kmax)
+        colptr, col_y, col_c = cells.columns()
+        CP = sp.C * sp.P
+        dummy = cells.ctile_d
+        alpha = np.float32(int(self.N_Omega) / np.pi)
+        sp.k_cells(self.queue, (-(-CP // 64) * 64, Rs), (64, 1), self.coeffs_sino_C.data,
+                   (out if out is not None else dummy).data, (values if values is not None else dummy).data,
+                   b["bptr"].data, b["fk"].data, b["fa"].data, b["fc0"].data, b["fnr"].data, om.data,
+                   np.int32(My), np.int32(sp.C), np.int32(sp.P), np.int32(Kmax), np.int32(b["k0"]), np.int32(sp.nr),
+                   np.int32(b["LC"]), np.float32(sp.e_lo), np.float32(sp.de), np.int32(sp.full),
+                   colptr.data, col_y.data, col_c.data, (delta if delta is not None else dummy).data,
+                   np.int32(mode), alpha, *sp._spot_args())
+        if mode == 2:
+            Kb = int(self.batches[ib]["K_batch"])
+            global_cell_kernels(self.queue.context)["gcells_spread"](
+                self.queue, (-(-Kb // 64) * 64, Rs), (64, 1), self.coeffs_sino_C.data, np.int32(Rs), np.int32(My),
+                np.int32(Kmax), np.int32(Kb))
+
     def _adjoint_batch(self, data, ib, target, k_target, K_target, subset=None):
         """A^T data for orientation batch ib, written to orientations k_target .. k_target+Kb-1
         of target, a (K_target, Ny, Nx) C-order array. subset=m: A_m^T (the rows of the angles of

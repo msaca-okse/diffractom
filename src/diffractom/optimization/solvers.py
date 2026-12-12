@@ -63,6 +63,12 @@ def _weights(regs, algorithm, tree=False):
 def _check_loss(loss, algorithm):
     if not isinstance(loss, Loss):
         raise TypeError(f"{algorithm}: the loss must be Poisson, Huber or LeastSquares, not {type(loss).__name__}")
+    from .sparse_counts import SparseCounts
+    if not isinstance(loss, Poisson) and isinstance(getattr(loss, "b", None), SparseCounts):
+        import warnings
+        warnings.warn(f"{algorithm} with {type(loss).__name__}: least squares and Huber need the residual at every cell, "
+                      "so SparseCounts are expanded to a dense array (only the Poisson loss runs on the counted cells)",
+                      stacklevel=3)
 
 
 def _loss_kind(loss):
@@ -183,6 +189,13 @@ class FISTA(_Solver):
         self.power_iterations = power_iterations
         l1, tv, _ = _weights(self.regularizers, "FISTA")
         self._tv = tv
+        from .sparse_counts import SparseCounts
+        if isinstance(getattr(loss, "b", None), SparseCounts):
+            import warnings
+            warnings.warn("FISTA has no sparse path (its step metric needs the curvature at every cell): the counts "
+                          f"are expanded to a dense {loss.b.shape} array ({4 * np.prod(loss.b.shape) / 1024**3:.2f} GB "
+                          "float32 per data-sized array). OSEM, SPDHG and PDHG work on the counted cells.",
+                          stacklevel=2)
         if isinstance(loss, Poisson):
             from .fista_poisson import FISTAPoisson
             self.engine = FISTAPoisson(operator, prox_kind="nonneg_l1" if l1 else "nonneg", lam=l1, support=support,
@@ -278,6 +291,14 @@ class PDHG(_Solver):
         self._tv = tv
         prox_kind = "nonneg_l1" if l1 else "nonneg"
         from .pdhg_poisson import PDHGPoisson
+        from .sparse_counts import SparseCounts
+        if isinstance(loss, Poisson) and isinstance(loss.b, SparseCounts):
+            # counts stored sparsely: PDHG = SPDHG with one subset (all fitted angles), on the cells with counts
+            from .spdhg_sparse import SparseSPDHG
+            rows = loss.fitted_rows() if loss.rows is not None else np.arange(int(operator.N_Omega))
+            self.engine = SparseSPDHG(operator, subsets=[np.asarray(rows)], lam=l1, support=support,
+                                      eps_counts=loss.eps_counts, rho=rho, tv=tv)
+            return
         if isinstance(loss, Poisson):
             self.engine = PDHGPoisson(operator, prox_kind=prox_kind, lam=l1, support=support,
                                       eps_counts=loss.eps_counts, rho=rho, tv=tv)
@@ -303,6 +324,10 @@ class PDHG(_Solver):
         """n_iter iterations from x0 (default zeros); returns x. run_options: verbose, diagnostics_interval, callback,
         state."""
         x0 = _zeros(self.op) if x0 is None else x0
+        if type(self.engine).__name__ == "SparseSPDHG":
+            return self.engine.run(x0, self.loss.b, n_iter, weights=self.loss.weights, gain=self.loss.gain,
+                                   background=self.loss.background, verbose=run_options.get("verbose", 0),
+                                   callback=run_options.get("callback"))
 
         def run(x):
             return self.engine.run(x, self.loss.b, n_iter, weights=self.loss.solver_weights(),

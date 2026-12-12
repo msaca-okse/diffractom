@@ -567,7 +567,11 @@ def _cells_ok(op, pw, pg, row):
     (period dividing N_seg: one pattern per (eta, ring), as the cell adjoint's periodic form needs)."""
     if not hasattr(op, "direct_cells_cl"):
         return False
-    if getattr(op, "pf_mode", None) == "spots" and not hasattr(op, "_spots_cells"):
+    if getattr(op, "pf_mode", None) not in ("sparse", "generated", "spots"):
+        return False
+    if getattr(op, "pf_mode", None) == "spots" and not (hasattr(op, "_spots_cells") or hasattr(op, "_spots_cells_global")):
+        return False
+    if getattr(op, "projector", "native") not in ("native", "fft") or getattr(op, "multi_phase", False):
         return False
     cp = int(getattr(op, "N_seg", 0))
     return cp > 0 and row % cp == 0 and all(p in (0, 1) or cp % p == 0 for p in (pw, pg))

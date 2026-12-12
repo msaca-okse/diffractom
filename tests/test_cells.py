@@ -312,3 +312,75 @@ def test_pruned_pf_osem_and_refiner_match_full():
     assert ua and ub
     assert np.allclose(xa, xb, rtol=1e-4, atol=1e-6 * np.abs(xa).max())
     assert abs(fa - fb) <= 1e-5 * abs(fa) and abs(ga - gb) <= 1e-4 * abs(ga)
+
+
+@pytest.mark.parametrize("pf_mode", ["sparse", "generated", "spots"])
+def test_global_cells_match_dense(pf_mode):
+    """The (K, Ny, Nx) operator's cell products (all angles and subsets) against its dense forward / adjoint."""
+    import pyopencl.array as clarray
+    from diffractom.evaluation import interleaved_subsets
+    from test_subsets import _operator
+    ctx, queue = _context()
+    op = _operator(ctx, queue, pf_mode)
+    b, cells = _cells(op, fill=0.25, seed=8)
+    rng = np.random.default_rng(9)
+    x = rng.random(op.coeff_shape).astype(np.float32)
+    xd = clarray.to_device(queue, x)
+    dense = op.direct(x)
+    out = clarray.empty(queue, b.nnz, np.float32)
+    op.direct_cells_cl(xd, cells, out)
+    ref = _gather(b, dense)
+    assert np.allclose(out.get(), ref, rtol=1e-5, atol=1e-6 * np.abs(ref).max())
+    v = rng.standard_normal(b.nnz).astype(np.float32)
+    back = clarray.zeros(queue, op.coeff_shape, np.float32)
+    op.adjoint_cells_cl(clarray.to_device(queue, v), cells, back)
+    ref = op.adjoint(_scatter(b, v))
+    assert np.allclose(back.get(), ref, rtol=1e-4, atol=1e-5 * np.abs(ref).max())
+    pat = rng.random(int(op.N_seg)).astype(np.float32)
+    op.adjoint_cells_cl(clarray.to_device(queue, pat), cells, back, periodic=True)
+    full = np.broadcast_to(pat.reshape(1, 1, -1), (op.N_Omega, op.My, op.N_seg)).reshape(tuple(op.data_shape))
+    ref = op.adjoint(np.ascontiguousarray(full, np.float32))
+    assert np.allclose(back.get(), ref, rtol=1e-4, atol=1e-5 * np.abs(ref).max())
+    subs = op.set_omega_subsets(interleaved_subsets(np.ones(op.N_Omega, bool), 3))
+    tot = np.zeros(op.coeff_shape, np.float64)
+    for m, om in enumerate(subs):
+        n = cells.n_cells(om)
+        o = clarray.empty(queue, max(n, 1), np.float32)
+        op.direct_cells_cl(xd, cells, o, subset=m)
+        ref = _gather(b, dense, om)
+        assert np.allclose(o.get()[:n], ref, rtol=1e-5, atol=1e-6 * np.abs(ref).max())
+        op.adjoint_cells_cl(clarray.to_device(queue, _gather(b, _scatter(b, v), om)), cells, back, subset=m)
+        tot += back.get()
+    ref = op.adjoint(_scatter(b, v))
+    assert np.allclose(tot, ref, rtol=1e-4, atol=1e-5 * np.abs(ref).max())
+
+
+def test_global_cells_osem_and_refiner():
+    """SparseOSEM and the refiner use cells with the (K, Ny, Nx) operator: the same iterates / deviance as compact rows."""
+    from diffractom.optimization.spdhg_sparse import SparseOSEM
+    from diffractom.optimization.sparse_counts import SparseCounts
+    from diffractom.optimization.losses import Poisson
+    from diffractom.differentiable import OrientationRefiner
+    from diffractom.evaluation import block_split
+    from test_subsets import _operator
+    ctx, queue = _context()
+    op = _operator(ctx, queue, "sparse")
+    rng = np.random.default_rng(17)
+    xt = (rng.random(op.coeff_shape) * (rng.random(op.coeff_shape) < 0.3)).astype(np.float32)
+    b = SparseCounts.from_dense(rng.poisson(op.direct(xt * 40) + 0.05).astype(np.float32))
+    fit = block_split(op.N_Omega, block=3)
+    res = {}
+    for mode in ("auto", False):
+        s = SparseOSEM(op, subsets=[np.flatnonzero(fit)[i::3] for i in range(3)], support=None, cells=mode)
+        res[mode] = (s.run(np.zeros(op.coeff_shape, np.float32), b, 4, background=0.05), s.used_cells)
+    assert res["auto"][1] and not res[False][1]
+    assert np.allclose(res["auto"][0], res[False][0], rtol=1e-3, atol=1e-5 * np.abs(res[False][0]).max())
+    loss = Poisson(b, background=0.05, rows=fit)
+    x = res["auto"][0]
+    ra = OrientationRefiner(op, loss, subsets=2, cells="auto")
+    rb = OrientationRefiner(op, loss, subsets=2, cells=False)
+    assert ra._cells is not None
+    fa, fb = ra.loss(x), rb.loss(x)
+    assert abs(fa - fb) <= 1e-5 * abs(fb)
+    info = ra.step(x)
+    assert info["f"] <= info["f0"]
