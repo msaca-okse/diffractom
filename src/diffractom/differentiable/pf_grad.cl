@@ -45,7 +45,8 @@ inline float wp_frac(const float4 aw, const float wx, const float wvar, const fl
 // by line. G adds pwg[j] * sum_y S[r, y, k] (a residual that repeats along the lines: the empty cells' w / g).
 #ifdef CELLS
 #define CELLS_DECL , __global const long *colptr, __global const ushort *col_y, __global const int *col_c, \
-                   __global const long *cdelta, __global const float *pwg, const int use_pwg
+                   __global const long *cdelta, __global const float *pwg, const int use_pwg, \
+                   __global const float *pcurv, const int use_pc
 #else
 #define CELLS_DECL
 #endif
@@ -109,6 +110,10 @@ __kernel void pf_param_vjp(
         float G = 0.0f, Hs = 0.0f;
 #ifdef CELLS
         if (use_pwg) G = pwg[j] * ssum;
+#if HESS
+        if (use_pc)         // a curvature on every cell of the lines (one row: (My, N_seg)), corrected at the cells
+            for (int y = 0; y < My; ++y) Hs += pcurv[(size_t)y * CP + j] * lS[y] * lS[y];
+#endif
         for (long cc = colptr[(size_t)r * CP + j]; cc < colptr[(size_t)r * CP + j + 1]; ++cc) {
             const float sv = lS[col_y[cc]];
             const long t = (long)col_c[cc] + cdl;

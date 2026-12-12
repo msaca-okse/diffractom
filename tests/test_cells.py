@@ -155,13 +155,15 @@ def test_pf_gradient_cells_match_dense():
         n = cells.n_cells(om)
         rc = rng.standard_normal(n).astype(np.float32)
         cc = rng.random(n).astype(np.float32)
+        pcv = rng.random(int(op.My) * int(op.N_seg)).astype(np.float32)
         gcell = grad(xd, clarray.to_device(op.queue, rc), curv=clarray.to_device(op.queue, cc), subset=m,
-                     cells=cells, periodic=clarray.to_device(op.queue, pat))
+                     cells=cells, periodic=clarray.to_device(op.queue, pat), periodic_curv=clarray.to_device(op.queue, pcv))
         sh = op.subset_data_shape(m)
         # dense compact arrays of the subset rows: the cell values at their cells, + the pattern on every line
         full_r = _scatter(b, _gather_back(b, rc, om), None)[om].reshape(len(om), -1)
         full_c = _scatter(b, _gather_back(b, cc, om), None)[om].reshape(len(om), -1)
         full_r = full_r + np.tile(pat, op.My)[None]
+        full_c = full_c + pcv[None]
         gd = grad(xd, full_r.reshape(sh).astype(np.float32), curv=full_c.reshape(sh).astype(np.float32), subset=m)
         for k in ("rot", "sigma", "hess"):
             assert np.allclose(gcell[k], gd[k], rtol=2e-3, atol=1e-4 * np.abs(gd[k]).max()), k

@@ -178,7 +178,7 @@ class PFGradient:
                      cl.LocalMemory(4 * My), *(cl.LocalMemory(4 * nch) for _ in range(5)),
                      (self.dummy_i if om is None else om).data, np.int32(om is not None))
 
-    def __call__(self, c, r, groups=PF_GROUPS, curv=None, subset=None, cells=None, periodic=None):
+    def __call__(self, c, r, groups=PF_GROUPS, curv=None, subset=None, cells=None, periodic=None, periodic_curv=None):
         """c: coefficients (K, Ny, Nx), r: dL/d data (N_Omega, My, N_eta, N_rings) (NumPy arrays are uploaded); curv: the
         loss's curvature per data point (data shape) for the Gauss-Newton blocks (hessian=True; default 1).
         subset: m, the gradient of <r, A_m(c)> over the angles of the operator's omega subset m (set_omega_subsets),
@@ -187,7 +187,8 @@ class PFGradient:
         cells: an operators.cells.CellList: r and curv are then values at its cells (device float32, the compact cell
         layout of the subset, as from op.direct_cells_cl), zero at the other cells; periodic: a device float32
         pattern of N_seg values added to r on every line (e.g. the w / g of the empty cells' linear term). The sums
-        over the lines then run over the listed cells only.
+        over the lines then run over the listed cells only. periodic_curv: a device float32 row (My x N_seg values)
+        added to curv on every cell (the curvature of the empty cells; curv then holds the difference at the cells).
         Returns a dict with the requested groups ("rot" (K, 3), "sigma" (K,), "eta_offset", "axis_tilt" (2,),
         "two_theta" (P,)) and "hess" (K, 4, 4) with hessian=True."""
         op, q = self.op, self.q
@@ -221,8 +222,12 @@ class PFGradient:
             cdelta = cells.delta(None if m is None else op.omega_subsets[m])[0]
             if periodic is not None and periodic.size != int(op.N_seg):
                 raise ValueError(f"periodic must hold N_seg = {op.N_seg} values")
+            if periodic_curv is not None and periodic_curv.size != int(op.My) * int(op.N_seg):
+                raise ValueError("periodic_curv must hold My x N_seg values")
             cell_args = (colptr.data, col_y.data, col_c.data, cdelta.data,
-                         (periodic if periodic is not None else self.dummy).data, np.int32(periodic is not None))
+                         (periodic if periodic is not None else self.dummy).data, np.int32(periodic is not None),
+                         (periodic_curv if periodic_curv is not None else self.dummy).data,
+                         np.int32(periodic_curv is not None))
         elif not isinstance(r, clarray.Array):
             r = clarray.to_device(q, as_host(r, dsh, "r"))
             up.append(r)

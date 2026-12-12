@@ -109,7 +109,8 @@ class OrientationRefiner:
     @renamed_degree_keywords(max_rot_deg="max_rot", sigma_min_deg="sigma_min", sigma_max_deg="sigma_max")
     def __init__(self, op, loss, weights=None, gain=None, background=None, fit_rows=None, eps_counts=1e-3,
                  max_rot=np.deg2rad(0.2), max_dsigma=0.3, sigma_min="auto", sigma_max=np.deg2rad(5.0), damping=1e-3,
-                 alphas=(1.0, 0.5, 0.25, 0.1), refine_sigma=True, curv_floor_counts=0.25, subsets=None, cells="auto"):
+                 alphas=(1.0, 0.5, 0.25, 0.1), refine_sigma=True, curv_floor_counts=0.25, subsets=None, cells="auto",
+                 cell_curvature=None):
         """loss: the Poisson loss of the fit (its data, gain, weights, background and fitted rows; the held-out
         rows must not steer the refinement), or the data b, with weights, gain, background as in the Poisson
         solvers and fit_rows (bool (N_Omega,) or indices of the fitted angles; None: all).
@@ -128,9 +129,13 @@ class OrientationRefiner:
         cells: "auto" (default): with SparseCounts data on an operator that evaluates cell lists
         (operators/cells.py: the local-basis operator), weights and gain per (eta, ring), the prediction, gradient
         and curvature exist only at the cells with counts (no data-sized array, PF products of those cells only); the
-        empty cells' part of the deviance is <A^T (w/g), x> + const and of the gradient a periodic pattern; the
-        Gauss-Newton curvature is then the observed one, (w/g) b / mu^2 (zero at empty cells), instead of its
-        expectation w / (g mu). False: compact rows as before."""
+        empty cells' part of the deviance is <A^T (w/g), x> + const and of the gradient a periodic pattern.
+        cell_curvature: the Gauss-Newton curvature in cell mode. "counted" (default; env DIFFRACTOM_CELL_CURVATURE):
+        w / (g mu) at the cells with counts, 0 at empty cells; "observed": (w/g) b / mu^2; "fisher": w / (g mu) with an
+        empty cell's mu taken as its background (one row of My x N_seg values). FeSi 2 um, local basis, 8 steps,
+        held-out per point: compact rows (w / (g mu) on every cell) 4.373, counted 4.369, observed 4.588, fisher
+        7.907 (the background understates mu where the model predicts intensity: steps far too short).
+        cells=False: compact rows as before."""
         from ..optimization.losses import Poisson
         from ..optimization.sparse_counts import SparseCounts
         self.poisson_loss = loss if isinstance(loss, Poisson) else None   # run()'s default refit
@@ -192,6 +197,17 @@ class OrientationRefiner:
             gpat = np.resize(pt.g.get(), cp) if pt.pg else np.ones(cp, np.float32)
             self._wg = clarray.to_device(self.q, (wpat / gpat).astype(np.float32))
             self._lin_const = pt.linear_constant(sum(len(v) for v in self._subs))
+            self._pc = None
+            if cell_curvature is None:
+                import os
+                cell_curvature = os.environ.get("DIFFRACTOM_CELL_CURVATURE", "counted")
+            if cell_curvature == "fisher":
+                pc = pt.periodic_curvature(self.curv_floor if hasattr(self, "curv_floor") else curv_floor_counts)
+                if pc is not None:
+                    self._pc = clarray.to_device(self.q, pc)
+            elif cell_curvature not in ("observed", "counted"):
+                raise ValueError("cell_curvature must be 'fisher', 'counted' or 'observed'")
+            self._cell_curv = cell_curvature
             self._sbuf = clarray.empty(self.q, tuple(op.coeff_shape), np.float32)
         self.pred = clarray.empty(self.q, shp, np.float32)
         self._r = clarray.empty(self.q, shp, np.float32)
@@ -266,9 +282,14 @@ class OrientationRefiner:
             for m in range(len(self._subs)):
                 self.op.direct_cells_cl(xd, self._cells, self.pred, subset=m)
                 f0 += self.pt.deviance_cells(self.pred, self._rows_d[m])
-                self.pt.grad_curv_cells(self.pred, self._r, self._c, self.curv_floor, rows=self._rows_d[m])
+                if self._pc is not None:
+                    self.pt.grad_curv_cells_fisher(self.pred, self._r, self._c, self.curv_floor, rows=self._rows_d[m])
+                elif self._cell_curv == "counted":
+                    self.pt.grad_curv_cells_counted(self.pred, self._r, self._c, self.curv_floor, rows=self._rows_d[m])
+                else:
+                    self.pt.grad_curv_cells(self.pred, self._r, self._c, self.curv_floor, rows=self._rows_d[m])
                 gm = self.grad(xd, self._r, groups=("rot", "sigma"), curv=self._c, subset=m, cells=self._cells,
-                               periodic=self._wg)
+                               periodic=self._wg, periodic_curv=self._pc)
                 g = gm if g is None else {k: g[k] + gm[k] for k in g}
         elif self._subs is not None:
             self._use_subsets()

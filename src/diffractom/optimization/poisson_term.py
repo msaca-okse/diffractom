@@ -332,6 +332,15 @@ double pt_sp_dev1c(long i, __global const long *off, const long nr, __global con
         self._gcc = ElementwiseKernel(ctx, ent + "float *r, float *c, const float *pred, float floor, " + _SP_ARGS,
                                       ent_c + "const float mf = fmax(mu, floor * gi); r[i] = -wi / gi * bi / mu; "
                                       "c[i] = wi / gi * bi / (mf * mf)", "pt_sp_gcc", preamble=_SPARSE_PRE)
+        # Fisher: c = w / (g max(mu, floor g)) at the cells minus the empty-cell value w / (g max(bg + eps g, floor g))
+        # (a row added on every cell by the caller: periodic_curvature)
+        self._gcf = ElementwiseKernel(ctx, ent + "float *r, float *c, const float *pred, float floor, " + _SP_ARGS,
+                                      ent_c + "r[i] = -wi / gi * bi / mu; const float m0 = PER(bg, pbg, j) + eps * gi; "
+                                      "c[i] = wi == 0.0f ? 0.0f : wi / (gi * fmax(mu, floor * gi)) - wi / (gi * fmax(m0, floor * gi))",
+                                      "pt_sp_gcf", preamble=_SPARSE_PRE)
+        self._gcn = ElementwiseKernel(ctx, ent + "float *r, float *c, const float *pred, float floor, " + _SP_ARGS,
+                                      ent_c + "r[i] = -wi / gi * bi / mu; c[i] = wi / (gi * fmax(mu, floor * gi))",
+                                      "pt_sp_gcn", preamble=_SPARSE_PRE)
 
     def _sub(self, rows):
         """(device offsets, n rows, nnz) of the subset whose angles are the device array rows (cached)."""
@@ -367,6 +376,31 @@ double pt_sp_dev1c(long i, __global const long *off, const long nr, __global con
         if not nnz:
             return 0.0
         return float(self._dev1c(*ent, pred, *self._args(), range=slice(nnz), queue=self.queue).get())
+
+    def periodic_curvature(self, floor_counts=0.25):
+        """(My x N_seg) float32 on the host: w / (g max(bg + eps g, floor g)), the Fisher curvature of an empty cell
+        whose prediction is its background (weights, gain and background repeating along the rows); None when the
+        background varies along the angles."""
+        row = self.row
+        if self.pbg and row % self.pbg:
+            return None
+        res = lambda a, p, d: np.resize(a.get().astype(np.float64), row) if p else np.full(row, d)
+        w, g, bg = res(self.w, self.pw, 1.0), res(self.g, self.pg, 1.0), res(self.bg, self.pbg, 0.0)
+        return (w / (g * np.maximum(bg + float(self.eps) * g, floor_counts * g))).astype(np.float32)
+
+    def grad_curv_cells_fisher(self, pred, r, c, floor_counts=0.25, rows=None):
+        """r as grad_curv_cells; c = the Fisher curvature w / (g max(mu, floor g)) at the cells minus that of an empty
+        cell (periodic_curvature), which the caller adds on every cell: the dense Fisher curvature except that an empty
+        cell's prediction counts as its background."""
+        ent, nnz = self._ent(rows)
+        if nnz:
+            self._gcf(*ent, r, c, pred, np.float32(floor_counts), *self._args(), range=slice(nnz))
+
+    def grad_curv_cells_counted(self, pred, r, c, floor_counts=0.25, rows=None):
+        """r as grad_curv_cells; c = w / (g max(mu, floor g)) at the cells with counts (Fisher there; 0 at empty cells)."""
+        ent, nnz = self._ent(rows)
+        if nnz:
+            self._gcn(*ent, r, c, pred, np.float32(floor_counts), *self._args(), range=slice(nnz))
 
     def grad_curv_cells(self, pred, r, c, floor_counts=0.25, rows=None):
         """At the subset's cells with counts: r = -(w/g) b / mu (the derivative of the deviance in the prediction
