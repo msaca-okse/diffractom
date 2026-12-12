@@ -540,10 +540,57 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
     cell_tile_lines = TY
 
     def _cells_check(self, cells):
-        if self.pf_mode == "spots":
-            raise NotImplementedError("cell lists need a CSR PF matrix (pf_mode 'sparse' or 'generated'), not 'spots'")
         if cells.lines != TY or cells.R != int(self.N_Omega) or cells.My != int(self.My) or cells.CP != int(self.N_seg):
             raise ValueError("this CellList was not built for this operator (operators.cells.cell_list(b, op))")
+
+    def _cells_rows(self, subset):
+        """(device angle list, number of angles, device rowmap (N_Omega,): compact row or -1) for all angles or subset m."""
+        om_host = np.arange(int(self.N_Omega)) if subset is None else np.asarray(self.omega_subsets[self._subset(subset)])
+        key = tuple(om_host.tolist())
+        if getattr(self, "_cells_rowmap_key", None) != key:
+            rm = np.full(int(self.N_Omega), -1, np.int32)
+            rm[om_host] = np.arange(len(om_host), dtype=np.int32)
+            self._cells_rowmap_key = key
+            self._cells_rowmap = clarray.to_device(self.queue, rm)
+            self._cells_om = clarray.to_device(self.queue, om_host.astype(np.int32))
+        return self._cells_om, len(om_host), self._cells_rowmap
+
+    def _cells_sino(self, Rs):
+        """The batch projections of Rs angles for the spot cell products: (Rs, My, K_batch_max) float32 (kept)."""
+        n = int(Rs) * int(self.My) * int(self.K_batch_max)
+        if getattr(self, "_csino", None) is None or self._csino.size < n:
+            self._csino = None
+            self._csino = clarray.empty(self.queue, (n,), np.float32)
+        return self._csino
+
+    def _spots_cells(self, ib, lb, cells, subset, mode, values=None, out=None, delta=None):
+        """The spot cell products of batch ib (mode 0: out += forward at the cells from the strips; 1 / 2: the
+        strips = adjoint of the cell values / of a periodic pattern)."""
+        sp = self.pf_spots
+        b = sp.batches[ib]
+        om, Rs, rowmap = self._cells_rows(subset)
+        sino = self._cells_sino(Rs)
+        My, Kmax = int(self.My), int(self.K_batch_max)
+        n_s = lb["n_strip"]
+        g_s = (-(-n_s // 256) * 256,)
+        strip_args = (self._strips.data, sino.data, lb["W"].data, lb["soff"].data, lb["off"].data, lb["pk"].data,
+                      np.int32(lb["n"]), np.int32(self.N_Omega), np.int32(My), np.int32(Kmax), np.int32(n_s),
+                      rowmap.data)
+        cl.enqueue_fill_buffer(self.queue, sino.data, np.float32(0), 0, 4 * Rs * My * Kmax)
+        if mode == 0:
+            sp.k_strips_sino(self.queue, g_s, (256,), *strip_args, np.int32(1), np.int32(0))
+        colptr, col_y, col_c = cells.columns()
+        CP = sp.C * sp.P
+        dummy = cells.ctile_d
+        sp.k_cells(self.queue, (-(-CP // 64) * 64, Rs), (64, 1), sino.data,
+                   (out if out is not None else dummy).data, (values if values is not None else dummy).data,
+                   b["bptr"].data, b["fk"].data, b["fa"].data, b["fc0"].data, b["fnr"].data, om.data,
+                   np.int32(My), np.int32(sp.C), np.int32(sp.P), np.int32(Kmax), np.int32(b["k0"]), np.int32(sp.nr),
+                   np.int32(b["LC"]), np.float32(sp.e_lo), np.float32(sp.de), np.int32(sp.full),
+                   colptr.data, col_y.data, col_c.data, (delta if delta is not None else dummy).data,
+                   np.int32(mode), self._alpha, *sp._spot_args())
+        if mode != 0:
+            sp.k_strips_sino(self.queue, g_s, (256,), *strip_args, np.int32(0), np.int32(mode == 2))
 
     def direct_cells_cl(self, coeffs, cells, out, subset=None):
         """out = (A coeffs) at the cells of `cells` (operators.cells.CellList) in place: the cells of all angles
@@ -562,6 +609,9 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
             if lb is None:
                 continue
             self._radon_forward(coeffs, lb, subset)
+            if self.pf_mode == "spots":
+                self._spots_cells(ib, lb, cells, subset, 0, out=out, delta=delta)
+                continue
             sb, compact = self._pf_batch_for(ib, True, subset)
             Kb = self.batches[ib]["K_batch"]
             self._k_pff_cells(self.queue, (LS_PF * Rs * self._n_tiles,), (LS_PF,), self._strips.data, *self._pf_args(lb),
@@ -592,6 +642,11 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
             if lb is None:
                 continue
             cl.enqueue_fill_buffer(self.queue, self._strips.data, np.float32(0), 0, 4 * lb["n_strip"])
+            if self.pf_mode == "spots":
+                self._spots_cells(ib, lb, cells, subset, 2 if periodic else 1, values=values,
+                                  delta=None if periodic else delta)
+                self._radon_backward(coeffs, lb, subset)
+                continue
             sb, compact = self._pf_batch_for(ib, False, subset)
             Kb = self.batches[ib]["K_batch"]
             self._k_pfa_cells(self.queue, (LS_PA * Rs * self._n_tiles,), (LS_PA,), values.data, *self._pf_args(lb),
@@ -679,7 +734,7 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
         for lb in getattr(self, "local_batches", None) or []:
             if lb is not None:
                 n += sum(v.nbytes for v in lb.values() if isinstance(v, clarray.Array))
-        for name in ("_strips", "_mask"):
+        for name in ("_strips", "_mask", "_csino"):
             a = getattr(self, name, None)
             if a is not None:
                 n += a.nbytes

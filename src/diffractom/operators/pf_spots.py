@@ -161,6 +161,7 @@ class SpotPF:
         src = Path(__file__).with_name("pf_spots.cl").read_text() if source is None else source
         names = ("spots_forward", "spots_adjoint", "spots_forward_tiled", "spots_adjoint_l", "spots_forward_l",
                  "spots_forward_v", "spots_forward_vt", "spots_adjoint_t", "spots_transpose", "spots_forward_vt2", "spots_adjoint_g")
+        names = names + ("spots_cells", "spots_strips_sino")
         if self.local:
             names = names + ("spots_scatter_strips",)
         kern = {}
@@ -182,6 +183,7 @@ class SpotPF:
         kf, ka = kern[int(self.ty)], kern[int(self.ty_a)]
         self.k_adj_g = ka["spots_adjoint_g"]
         self.k_scatter = kf.get("spots_scatter_strips")
+        self.k_cells, self.k_strips_sino = kf["spots_cells"], kf["spots_strips_sino"]
         (self.k_fwd, self.k_fwd_t, self.k_fwd_l, self.k_fwd_v, self.k_fwd_vt, self.k_tr, self.k_fwd_vt2) = (
             kf[n] for n in ("spots_forward", "spots_forward_tiled", "spots_forward_l", "spots_forward_v",
                             "spots_forward_vt", "spots_transpose", "spots_forward_vt2"))

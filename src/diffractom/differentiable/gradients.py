@@ -56,6 +56,7 @@ class PFGradient:
             opts_s = [f"-DSMAX={sp.S}", *op.pf_cut_options, *getattr(op, "wp_options", []), f"-DPMAX={self.P}",
                       f"-DHESS={int(self.hessian)}", f"-DLS={self.ls}"]
             self.k_vjp_s = cl.Kernel(cl.Program(op.ctx, src_s).build(options=opts_s), "spots_param_vjp")
+            self._src_s, self._opts_s, self.k_vjp_s_cells = src_s, opts_s, None
             self.S_spots = sp.S
         if self.local:
             self.k_scatter = cl.Kernel(cl.Program(op.ctx, _STRIP_SCATTER).build(), "strips_to_sino")
@@ -157,7 +158,7 @@ class PFGradient:
         op.radon.forward(op._img_k, op.coeffs_sino_C, Kmax)
         return op.coeffs_sino_C
 
-    def _spots_rows(self, ib, r, curv, sino, flags, dfe, dft1, dft2, om=None, Rs=None):
+    def _spots_rows(self, ib, r, curv, sino, flags, dfe, dft1, dft2, om=None, Rs=None, cell_args=None):
         """pf_mode "spots": the rows (r, k) of batch ib into self.rows (spots_param_vjp); om, Rs: the angles of a
         subset (device int32) and their number (compact rows)."""
         op, sp = self.op, self.op.pf_spots
@@ -169,14 +170,14 @@ class PFGradient:
         lm = 4 * My + 20 * nch + 8 * self.ls
         if lm > self.q.device.local_mem_size:
             raise NotImplementedError(f"PFGradient with spots: {lm} bytes of local memory per row needed")
-        self.k_vjp_s(self.q, (R * Kb * self.ls,), (self.ls,), b["aptr"].data, b["aa"].data, b["ar"].data,
+        (self.k_vjp_s if cell_args is None else self.k_vjp_s_cells)(self.q, (R * Kb * self.ls,), (self.ls,), b["aptr"].data, b["aa"].data, b["ar"].data,
                      b["ac0"].data, b["anr"].data, r.data, (curv if self.hessian else self.dummy).data, sino.data,
                      dfe, dft1, dft2, self.rows.data,
                      np.int32(My), np.int32(Kb), np.int32(op.K_batch_max), np.int32(b["k0"]), np.int32(sp.C),
                      np.int32(sp.P), np.int32(sp.nr), np.int32(b["LC"]), np.float32(sp.e_lo), np.float32(sp.de),
                      np.int32(sp.full), np.int32(flags), *sp._spot_args(),
                      cl.LocalMemory(4 * My), *(cl.LocalMemory(4 * nch) for _ in range(5)),
-                     (self.dummy_i if om is None else om).data, np.int32(om is not None))
+                     (self.dummy_i if om is None else om).data, np.int32(om is not None), *(cell_args or ()))
 
     def __call__(self, c, r, groups=PF_GROUPS, curv=None, subset=None, cells=None, periodic=None, periodic_curv=None):
         """c: coefficients (K, Ny, Nx), r: dL/d data (N_Omega, My, N_eta, N_rings) (NumPy arrays are uploaded); curv: the
@@ -208,14 +209,15 @@ class PFGradient:
             om = op._sub_omegas[m]
             dsh = tuple(op.subset_data_shape(m))
         if cells is not None:
-            if self.spots:
-                raise NotImplementedError("PFGradient with cells needs a CSR PF matrix, not pf_mode 'spots'")
+            if self.spots and self.k_vjp_s_cells is None:
+                self.k_vjp_s_cells = cl.Kernel(cl.Program(op.ctx, self._src_s).build(options=self._opts_s + ["-DCELLS"]),
+                                               "spots_param_vjp")
             n_c = cells.n_cells(None if m is None else op.omega_subsets[m])
             if not isinstance(r, clarray.Array) or r.size < n_c:
                 raise ValueError(f"with cells, r must be a device array of at least {n_c} cell values")
             if self.hessian and (not isinstance(curv, clarray.Array) or curv.size < n_c):
                 raise ValueError(f"with cells and hessian, curv must be a device array of at least {n_c} values")
-            if self.k_vjp_cells is None:
+            if not self.spots and self.k_vjp_cells is None:
                 self.k_vjp_cells = cl.Kernel(cl.Program(op.ctx, self._src).build(options=self._opts + ["-DCELLS"]),
                                              "pf_param_vjp")
             colptr, col_y, col_c = cells.columns()
@@ -259,7 +261,8 @@ class PFGradient:
             k0, Kb = b["k_start"], b["K_batch"]
             sino = self._project(c, ib) if m is None else self._project(c, ib, m)   # _project may be replaced (detector slabs: proj(c, ib, j))
             if self.spots:
-                self._spots_rows(ib, r, curv, sino, flags, dfe, dft1, dft2, om, R if m is not None else None)
+                self._spots_rows(ib, r, curv, sino, flags, dfe, dft1, dft2, om, R if m is not None else None,
+                                 cell_args=cell_args if cells is not None else None)
                 n = Kb * self.NQ
                 self.k_sum(q, (-(-n // 64) * 64,), (64,), self.rows.data, self.per_k.data, np.int32(R), np.int32(Kb))
                 per_k[k0:k0 + Kb] = self.per_k[:n].get().reshape(Kb, self.NQ)

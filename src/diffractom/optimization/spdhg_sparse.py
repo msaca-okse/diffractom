@@ -542,7 +542,9 @@ EM_KERNELS_CELLS = EM_KERNELS + _cell_variant(EM_KERNELS, "em_ratio_sh") + _cell
 def _cells_ok(op, pw, pg, row):
     """Whether op evaluates cell lists (direct_cells_cl) for weights and gain that repeat along every detector line
     (period dividing N_seg: one pattern per (eta, ring), as the cell adjoint's periodic form needs)."""
-    if not hasattr(op, "direct_cells_cl") or getattr(op, "pf_mode", None) == "spots":
+    if not hasattr(op, "direct_cells_cl"):
+        return False
+    if getattr(op, "pf_mode", None) == "spots" and not hasattr(op, "_spots_cells"):
         return False
     cp = int(getattr(op, "N_seg", 0))
     return cp > 0 and row % cp == 0 and all(p in (0, 1) or cp % p == 0 for p in (pw, pg))

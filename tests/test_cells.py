@@ -32,7 +32,7 @@ def _scatter(b, v, omegas=None):
     return out.reshape(b.shape)
 
 
-@pytest.mark.parametrize("pf_mode", ["sparse", "generated"])
+@pytest.mark.parametrize("pf_mode", ["sparse", "generated", "spots"])
 def test_cells_forward_adjoint_match_dense(pf_mode):
     import pyopencl.array as clarray
     ctx, queue = _context()
@@ -59,7 +59,7 @@ def test_cells_forward_adjoint_match_dense(pf_mode):
     assert np.allclose(back.get(), ref, rtol=1e-4, atol=1e-5 * np.abs(ref).max())
 
 
-@pytest.mark.parametrize("pf_mode", ["sparse", "generated"])
+@pytest.mark.parametrize("pf_mode", ["sparse", "generated", "spots"])
 def test_cells_subsets(pf_mode):
     import pyopencl.array as clarray
     from diffractom.evaluation import interleaved_subsets
@@ -120,12 +120,12 @@ def test_sparse_osem_cells_match_compact_rows():
     assert abs(res["auto"][1] - res[False][1]) <= 1e-5 * abs(res[False][1])
 
 
-def _refine_problem(seed=11):
+def _refine_problem(seed=11, pf_mode="sparse"):
     from diffractom.optimization.sparse_counts import SparseCounts
     from diffractom.optimization.losses import Poisson
     from diffractom.evaluation import block_split
     ctx, queue = _context()
-    op = _local_operator(ctx, queue, "sparse")
+    op = _local_operator(ctx, queue, pf_mode)
     rng = np.random.default_rng(seed)
     xt = (rng.random(op.coeff_shape) * (rng.random(op.coeff_shape) < 0.4)).astype(np.float32)
     mu = op.direct(xt * 40) + 0.05
@@ -137,14 +137,15 @@ def _refine_problem(seed=11):
     return op, loss, xt, rng
 
 
-def test_pf_gradient_cells_match_dense():
+@pytest.mark.parametrize("pf_mode", ["sparse", "spots"])
+def test_pf_gradient_cells_match_dense(pf_mode):
     """PFGradient with cells (cell residual + periodic pattern, cell curvature) equals the dense gradient of the same
     residual and curvature arrays."""
     import pyopencl.array as clarray
     from diffractom.differentiable.gradients import PFGradient
     from diffractom.operators.cells import cell_list
     from diffractom.evaluation import interleaved_subsets
-    op, loss, xt, rng = _refine_problem()
+    op, loss, xt, rng = _refine_problem(pf_mode=pf_mode)
     b = loss.b
     cells = cell_list(b, op)
     subs = op.set_omega_subsets(interleaved_subsets(np.ones(op.N_Omega, bool), 2))
@@ -180,11 +181,12 @@ def _gather_back(b, v_sub, om):
     return out
 
 
-def test_refiner_cells_loss_and_steps():
+@pytest.mark.parametrize("pf_mode", ["sparse", "spots"])
+def test_refiner_cells_loss_and_steps(pf_mode):
     """OrientationRefiner on SparseCounts with cells: the same deviance as with compact rows; a refinement step lowers
     it."""
     from diffractom.differentiable import OrientationRefiner
-    op, loss, xt, rng = _refine_problem()
+    op, loss, xt, rng = _refine_problem(pf_mode=pf_mode)
     x = xt * 40
     ra = OrientationRefiner(op, loss, subsets=2, cells="auto")
     assert ra._cells is not None
