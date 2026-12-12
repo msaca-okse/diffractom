@@ -198,3 +198,21 @@ def test_refiner_cells_loss_and_steps():
     f0 = ra.loss(x)
     info = ra.step(x)
     assert info["alpha"] > 0 and info["f"] < f0
+
+
+def test_sparse_spdhg_cells_match_compact_rows():
+    """SparseSPDHG on the local operator: cell lists and compact rows give the same iterates up to float rounding."""
+    from diffractom.optimization.spdhg_sparse import SparseSPDHG
+    op, loss, xt, rng = _refine_problem(seed=13)
+    fit = np.asarray(loss.rows)
+    subs = [np.flatnonzero(fit)[i::3] for i in range(3)]
+    res = {}
+    for mode in ("auto", False):
+        s = SparseSPDHG(op, subsets=subs, support=None, cells=mode, seed=1)
+        x = s.run(np.zeros(op.coeff_shape, np.float32), loss.b, 8, weights=loss.weights, gain=loss.gain,
+                  background=0.05)
+        res[mode] = (x, s.final_f, s.used_cells)
+    assert res["auto"][2] and not res[False][2]
+    xa, xb = res["auto"][0], res[False][0]
+    assert np.allclose(xa, xb, rtol=2e-3, atol=1e-4 * np.abs(xb).max())
+    assert abs(res["auto"][1] - res[False][1]) <= 1e-4 * abs(res[False][1])
