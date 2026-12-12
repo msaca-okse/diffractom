@@ -748,6 +748,9 @@ class SPDHGPoisson:
 
         # the coefficient arrays: on the GPU or in host memory
         res = self._choose_resident(x_on_gpu, cshape)
+        self.memory_plan.check(hint="the streamed coefficient arrays need the staging buffers counted above: build the "
+                                    "operator with a smaller max_gb (smaller orientation batches, less staging), or "
+                                    "bin the data")
         self.resident_used = tuple(n for n in self._names if n in res)
         self.st = streamer_for(op) if len(res) < len(self._names) else None
         extra = []   # T's staging buffers
