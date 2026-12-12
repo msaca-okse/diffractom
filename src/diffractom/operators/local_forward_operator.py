@@ -310,8 +310,9 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
             src = Path(__file__).with_name("local_kernels.cl").read_text()
             prg = cl.Program(self.ctx, src).build(options=options)
             _LOCAL_KERNELS[key] = (prg, prg.local_radon_forward, prg.local_radon_backward, prg.local_pf_forward, prg.local_pf_adjoint,
-                                   prg.local_pf_adjoint_coop)
-        self._lprg, self._k_rf, self._k_rb, self._k_pff, self._k_pfa, self._k_pfa_coop = _LOCAL_KERNELS[key]
+                                   prg.local_pf_adjoint_coop, prg.local_pf_forward_cells, prg.local_pf_adjoint_cells)
+        (self._lprg, self._k_rf, self._k_rb, self._k_pff, self._k_pfa, self._k_pfa_coop, self._k_pff_cells,
+         self._k_pfa_cells) = _LOCAL_KERNELS[key]
         import os as _os
         # adjoint PF kernel: "auto" (cooperative where a tile has few patches, i.e. small orientation batches), "coop",
         # "chunked" (the earlier kernel: a work-item per patch)
@@ -533,6 +534,74 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
                 sb, compact = self._pf_batch_for(ib, False, subset)
                 self._pf_adjoint(lb, sb, self.batches[ib]["K_batch"], data, subset, compact)
             self._radon_backward(coeffs, lb, subset)
+
+    # ------------------------------------------------------------------ cell lists (sparse data)
+
+    cell_tile_lines = TY
+
+    def _cells_check(self, cells):
+        if self.pf_mode == "spots":
+            raise NotImplementedError("cell lists need a CSR PF matrix (pf_mode 'sparse' or 'generated'), not 'spots'")
+        if cells.lines != TY or cells.R != int(self.N_Omega) or cells.My != int(self.My) or cells.CP != int(self.N_seg):
+            raise ValueError("this CellList was not built for this operator (operators.cells.cell_list(b, op))")
+
+    def direct_cells_cl(self, coeffs, cells, out, subset=None):
+        """out = (A coeffs) at the cells of `cells` (operators.cells.CellList) in place: the cells of all angles
+        (b.values' layout) or, subset=m, of the angles of omega subset m (their compact layout, cells.delta). Only
+        the PF products of listed cells are computed; no data-sized array."""
+        check_device(coeffs, self.coeff_shape, "coeffs")
+        self._cells_check(cells)
+        om_host = None if subset is None else self.omega_subsets[self._subset(subset)]
+        delta, n = cells.delta(om_host)
+        if out.size < n or out.dtype != np.float32:
+            raise ValueError(f"out must be float32 with at least {n} entries")
+        out[:n].fill(0.0)
+        R = int(self.N_Omega)
+        om, Rs = self._angles(subset)
+        for ib, lb in enumerate(self.local_batches):
+            if lb is None:
+                continue
+            self._radon_forward(coeffs, lb, subset)
+            sb, compact = self._pf_batch_for(ib, True, subset)
+            Kb = self.batches[ib]["K_batch"]
+            self._k_pff_cells(self.queue, (LS_PF * Rs * self._n_tiles,), (LS_PF,), self._strips.data, *self._pf_args(lb),
+                              sb["row_ptr_f"].data, sb["col_k"].data, sb["val_f"].data, out.data, np.int32(R),
+                              np.int32(self.My), np.int32(self.N_seg), np.int32(Kb), np.int32(self._n_tiles),
+                              cl.LocalMemory(4 * TY * Kb), om.data, np.int32(compact), cells.ctile_d.data,
+                              cells.idx_d.data, delta.data)
+        return out
+
+    def adjoint_cells_cl(self, values, cells, coeffs, subset=None, periodic=False):
+        """coeffs = A^T d in place, d the data array that holds `values` at the cells of `cells` (layout as in
+        direct_cells_cl) and 0 elsewhere. periodic=True: d = values (N_seg,) on every detector line of the angles
+        (all, or those of subset m), e.g. the weight pattern w / g of the Poisson loss's linear term."""
+        check_device(coeffs, self.coeff_shape, "coeffs")
+        self._cells_check(cells)
+        if periodic:
+            if values.size != int(self.N_seg):
+                raise ValueError(f"periodic values must have N_seg = {self.N_seg} entries")
+            delta = cells.delta(None)[0]
+        else:
+            om_host = None if subset is None else self.omega_subsets[self._subset(subset)]
+            delta, n = cells.delta(om_host)
+            if values.size < n:
+                raise ValueError(f"values must have at least {n} entries")
+        R = int(self.N_Omega)
+        om, Rs = self._angles(subset)
+        for ib, lb in enumerate(self.local_batches):
+            if lb is None:
+                continue
+            cl.enqueue_fill_buffer(self.queue, self._strips.data, np.float32(0), 0, 4 * lb["n_strip"])
+            sb, compact = self._pf_batch_for(ib, False, subset)
+            Kb = self.batches[ib]["K_batch"]
+            self._k_pfa_cells(self.queue, (LS_PA * Rs * self._n_tiles,), (LS_PA,), values.data, *self._pf_args(lb),
+                              sb["row_ptr_a"].data, sb["col_j"].data, sb["val_a"].data, self._strips.data, np.int32(R),
+                              np.int32(self.My), np.int32(self.N_seg), np.int32(Kb), np.int32(self._n_tiles), self._alpha,
+                              cl.LocalMemory(4 * TY * LS_PA), om.data, np.int32(compact), np.int32(self._jc_coop),
+                              cl.LocalMemory(4 * TY * self._jc_coop), cells.ctile_d.data, cells.idx_d.data, delta.data,
+                              np.int32(bool(periodic)))
+            self._radon_backward(coeffs, lb, subset)
+        return coeffs
 
     def direct(self, coeffs):
         """The forward operator, allocating its output: NumPy (n_coef,) -> NumPy (N_Omega, My, N_eta, N_rings), or pyopencl

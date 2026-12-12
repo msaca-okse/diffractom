@@ -93,6 +93,7 @@ class SparseCounts:
         """Free the device copies kept on this object (SparseOSEM's per-subset entries, device_copy)."""
         self.__dict__.pop("_device_entries", None)
         self.__dict__.pop("_device_by_angle", None)
+        self.__dict__.pop("_cell_lists", None)
 
     def __repr__(self):
         return f"SparseCounts(shape={self.shape}, nnz={self.nnz}, zero share {100 * self.zero_share():.1f} %)"

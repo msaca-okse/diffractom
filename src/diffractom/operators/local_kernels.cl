@@ -410,3 +410,178 @@ __kernel void local_pf_adjoint_coop(
         barrier(CLK_LOCAL_MEM_FENCE);
     }
 }
+
+
+// ---------------------------------------------------------------------------------------------------------------
+// Cell lists (sparse data): the operator evaluated only at listed cells, and its adjoint from values at listed cells.
+//
+// The cells of angle r: global positions indptr[r] .. indptr[r + 1] - 1, flat index idx[c] = y * CP + j within the
+// angle's row, increasing (SparseCounts' layout); ctile[r * n_tiles + tile] .. ctile[r * n_tiles + tile + 1] - 1:
+// the cells of the tile's lines (TY lines from tile * TY). The value of cell c sits at v[c + delta[rs]] (delta: the
+// compact layout of an angle subset, the cells of the listed angles one after the other; 0 for all angles).
+
+// out[c + delta[rs]] += sum_k pf[r, k, j] * strip_k[r, y - off]   (the cells of the angles omegas[0 .. Rs-1])
+__kernel void local_pf_forward_cells(
+    __global const float *strips,
+    __global const int *tile_ptr,
+    __global const int *tile_patch,
+    __global const int *pk,
+    __global const int *W,
+    __global const int *soff,
+    __global const int *off,
+    __global const int *row_ptr,         // forward CSR of the batch (R * CP + 1), columns k ascending
+    __global const ushort *col_k,
+    __global const float *val,
+    __global float *out,
+    const int R, const int My, const int CP, const int Kb, const int n_tiles,
+    __local float *tab,                  // TY * Kb
+    __global const int *omegas, const int compact,
+    __global const long *ctile, __global const int *idx, __global const long *delta
+){
+    const int lid = get_local_id(0), ls = get_local_size(0);
+    const int rs = get_group_id(0) / n_tiles, tile = get_group_id(0) - rs * n_tiles;
+    const int r = omegas[rs];
+    const int gid = r * n_tiles + tile;
+    const int rr = compact ? rs : r;
+    const int y0 = tile * TY, ny = min(TY, My - y0);
+    const int i0 = tile_ptr[gid], i1 = tile_ptr[gid + 1];
+    const long c0 = ctile[gid], c1 = ctile[gid + 1];
+    if (i0 == i1 || c0 == c1) return;
+    for (int i = lid; i < TY * Kb; i += ls) tab[i] = 0.0f;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (int i = i0 + lid; i < i1; i += ls) {
+        const int k = pk[tile_patch[i]];
+        if (i > i0 && pk[tile_patch[i - 1]] == k) continue;
+        float v[TY];
+        #pragma unroll
+        for (int t = 0; t < TY; ++t) v[t] = 0.0f;
+        for (int ii = i; ii < i1; ++ii) {
+            const int p = tile_patch[ii];
+            if (pk[p] != k) break;
+            const int o = off[(size_t)p * R + r], Wp = W[p];
+            const int tlo = max(0, o - y0), thi = min(ny, o + Wp - y0);
+            __global const float *st = strips + soff[p] + (size_t)r * Wp + (y0 - o);
+            #pragma unroll
+            for (int t = 0; t < TY; ++t)
+                if (t >= tlo && t < thi) v[t] += st[t];
+        }
+        #pragma unroll
+        for (int t = 0; t < TY; ++t)
+            if (t < ny) tab[t * Kb + k] = v[t];
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    const long dl = delta[rs];
+    for (long c = c0 + lid; c < c1; c += ls) {
+        const int f = idx[c];
+        const int t = f / CP - y0, j = f - (f / CP) * CP;
+        float acc = 0.0f;
+        for (int e = row_ptr[rr * CP + j]; e < row_ptr[rr * CP + j + 1]; ++e)
+            acc += val[e] * tab[t * Kb + col_k[e]];
+        if (acc != 0.0f) out[c + dl] += acc;
+    }
+}
+
+// strip_p[r, y - off] = alpha * sum_j pf[r, k_p, j] * d[r, y, j], d: the listed cells' values (0 elsewhere), or,
+// periodic = 1, d[r, y, j] = v[j] on every line (a weight pattern of one row's segments, e.g. A^T (w / g))
+__kernel void local_pf_adjoint_cells(
+    __global const float *v,
+    __global const int *tile_ptr,
+    __global const int *tile_patch,
+    __global const int *pk,
+    __global const int *W,
+    __global const int *soff,
+    __global const int *off,
+    __global const int *row_ptr,
+    __global const ushort *col_j,
+    __global const float *val,
+    __global float *strips,
+    const int R, const int My, const int CP, const int Kb, const int n_tiles, const float alpha,
+    __local float *red,                  // ls * TY
+    __global const int *omegas, const int compact, const int JC,
+    __local float *ld,                   // TY * JC
+    __global const long *ctile, __global const int *idx, __global const long *delta, const int periodic
+){
+    __local int nchunk;
+    const int lid = get_local_id(0), ls = get_local_size(0);
+    const int rs = get_group_id(0) / n_tiles, tile = get_group_id(0) - rs * n_tiles;
+    const int r = omegas[rs];
+    const int gid = r * n_tiles + tile;
+    const int rr = compact ? rs : r;
+    const int y0 = tile * TY, ny = min(TY, My - y0);
+    const int i0 = tile_ptr[gid], i1 = tile_ptr[gid + 1];
+    const int np = i1 - i0;
+    if (np <= 0) return;
+    long c0 = 0, c1 = 0;
+    if (!periodic) { c0 = ctile[gid]; c1 = ctile[gid + 1]; }
+    const long dl = periodic ? 0 : delta[rs];
+    int NP = 1;
+    while (NP < np && NP < ls) NP <<= 1;
+    const int G = ls / NP;
+    const int slot = lid / G, lane = lid - slot * G;
+    const int rounds = (np + NP - 1) / NP;
+    for (int rd = 0; rd < rounds; ++rd) {
+        const int i = i0 + rd * NP + slot;
+        float acc[TY];
+        #pragma unroll
+        for (int t = 0; t < TY; ++t) acc[t] = 0.0f;
+        int tlo = 0, thi = 0, p = -1, e = 0, e1 = 0;
+        if (i < i1) {
+            p = tile_patch[i];
+            const int o = off[(size_t)p * R + r], Wp = W[p];
+            tlo = max(0, o - y0); thi = min(ny, o + Wp - y0);
+            const int row = rr * Kb + pk[p];
+            e = row_ptr[row] + lane; e1 = row_ptr[row + 1];
+        }
+        for (int j0 = 0; j0 < CP; j0 += JC) {
+            const int jn = min(JC, CP - j0);
+            barrier(CLK_LOCAL_MEM_FENCE);
+            if (lid == 0) nchunk = 0;
+            if (periodic) {
+                for (int t = 0; t < ny; ++t)
+                    for (int jj = lid; jj < jn; jj += ls) ld[t * JC + jj] = v[j0 + jj];
+            } else {
+                for (int t = 0; t < ny; ++t)
+                    for (int jj = lid; jj < jn; jj += ls) ld[t * JC + jj] = 0.0f;
+            }
+            barrier(CLK_LOCAL_MEM_FENCE);
+            int mine = 0;
+            for (long c = c0 + lid; c < c1; c += ls) {
+                const int f = idx[c];
+                const int j = f - (f / CP) * CP - j0;
+                if (j >= 0 && j < jn) { ld[(f / CP - y0) * JC + j] = v[c + dl]; mine = 1; }
+            }
+            if (mine) nchunk = 1;            // benign race: any writer sets 1
+            barrier(CLK_LOCAL_MEM_FENCE);
+            if (!periodic && nchunk == 0) {  // no cell in this chunk: skip its PF entries
+                while (e < e1 && (int)col_j[e] < j0 + jn) e += G;
+                continue;
+            }
+            for (; e < e1; e += G) {
+                const int seg = (int)col_j[e] - j0;
+                if (seg >= jn) break;
+                const float pv_ = val[e];
+                #pragma unroll
+                for (int t = 0; t < TY; ++t)
+                    if (t >= tlo && t < thi) acc[t] += pv_ * ld[t * JC + seg];
+            }
+        }
+        #pragma unroll
+        for (int t = 0; t < TY; ++t) red[lid * TY + t] = acc[t];
+        barrier(CLK_LOCAL_MEM_FENCE);
+        for (int s = G >> 1; s > 0; s >>= 1) {
+            if (lane < s) {
+                #pragma unroll
+                for (int t = 0; t < TY; ++t) red[lid * TY + t] += red[(lid + s) * TY + t];
+            }
+            barrier(CLK_LOCAL_MEM_FENCE);
+        }
+        if (lane == 0 && p >= 0) {
+            const int o = off[(size_t)p * R + r], Wp = W[p];
+            __global float *st = strips + soff[p] + (size_t)r * Wp + (y0 - o);
+            #pragma unroll
+            for (int t = 0; t < TY; ++t)
+                if (t >= tlo && t < thi) st[t] = alpha * red[lid * TY + t];
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+}
