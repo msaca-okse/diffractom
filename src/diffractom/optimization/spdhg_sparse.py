@@ -663,8 +663,8 @@ class SparseOSEM(SparseSPDHG):
         xh = np.where(inside, np.maximum(xh, 0), 0).astype(np.float32)
         self.flat_start = None
         if not (xh > 0).any():
-            num = sum(float((wg[b.subset_entries(s_)[0] % row] * b.subset_entries(s_)[1]).sum()) for s_ in self.subsets) \
-                - nfit * float((wg * bgh).sum())
+            num = sum(float((wg[b.indices[b.indptr[a]:b.indptr[a + 1]]] * b.values[b.indptr[a]:b.indptr[a + 1]]).sum())
+                      for s_ in self.subsets for a in s_) - nfit * float((wg * bgh).sum())   # angle by angle (no 2^31 limit)
             den = sum(float(clarray.dot(sens_m(m), back, dtype=np.float64).get()) for m in range(self.M))
             if num > 0 and den > 0:
                 self.flat_start = num / den
