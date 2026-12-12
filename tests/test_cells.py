@@ -220,3 +220,95 @@ def test_sparse_spdhg_cells_match_compact_rows():
     xa, xb = res["auto"][0], res[False][0]
     assert np.allclose(xa, xb, rtol=2e-3, atol=1e-4 * np.abs(xb).max())
     assert abs(res["auto"][1] - res[False][1]) <= 1e-4 * abs(res[False][1])
+
+
+def _column_counts(op, share=0.3, seed=21, empty_angles=(0, 1, 2)):
+    """Counts only in a share of the (angle, segment) columns (spot-like data); some angles without counts."""
+    from diffractom.optimization.sparse_counts import SparseCounts
+    rng = np.random.default_rng(seed)
+    R, My, S = int(op.N_Omega), int(op.My), int(op.N_seg)
+    col = rng.random((R, 1, S)) < share
+    d = col * (rng.random((R, My, S)) < 0.5) * rng.uniform(0.5, 3.0, (R, My, S))
+    d[list(empty_angles)] = 0
+    return SparseCounts.from_dense(d.reshape(tuple(op.data_shape)).astype(np.float32))
+
+
+def _stored_bytes(op):
+    return sum(a.nbytes for sb in op.sparse_batches if sb for a in sb.values())
+
+
+def test_pruned_pf_matches_full():
+    """set_pf_pruning: the cell products, the periodic adjoint and the full products give the same values as the
+    unpruned matrix; less is stored; held-out angles (no counts) keep their columns."""
+    import pyopencl.array as clarray
+    from diffractom.operators.cells import cell_list, pf_keep_mask
+    ctx, queue = _context()
+    op = _local_operator(ctx, queue, "sparse")
+    b = _column_counts(op)
+    rng = np.random.default_rng(22)
+    x = rng.random(op.coeff_shape).astype(np.float32)
+    xd = clarray.to_device(queue, x)
+    v = rng.standard_normal(b.nnz).astype(np.float32)
+    pat = rng.random(int(op.N_seg)).astype(np.float32)
+
+    def products():
+        cells = cell_list(b, op)
+        out = clarray.empty(queue, b.nnz, np.float32)
+        op.direct_cells_cl(xd, cells, out)
+        back = clarray.zeros(queue, op.coeff_shape, np.float32)
+        op.adjoint_cells_cl(clarray.to_device(queue, v), cells, back)
+        pb = clarray.zeros(queue, op.coeff_shape, np.float32)
+        op.adjoint_cells_cl(clarray.to_device(queue, pat), cells, pb, periodic=True)
+        return out.get(), back.get(), pb.get(), op.direct(x)
+
+    ref = products()
+    n_full = _stored_bytes(op)
+    keep = pf_keep_mask(b, op.N_seg)
+    assert keep.reshape(op.N_Omega, -1)[:3].all() and keep.mean() < 0.5
+    op.set_pf_pruning(keep)
+    assert op.pf_pruned and op.pf_prune_ratio < 0.6
+    assert _stored_bytes(op) < 0.7 * n_full
+    got = products()
+    for g, r in zip(got, ref):
+        assert np.allclose(g, r, rtol=1e-5, atol=1e-6 * np.abs(r).max())
+
+
+def test_pruned_pf_osem_and_refiner_match_full():
+    """SparseOSEM (cells) and the refiner's deviance and GN step: the same with the pruned matrix."""
+    from diffractom.optimization.spdhg_sparse import SparseOSEM
+    from diffractom.optimization.sparse_counts import SparseCounts
+    from diffractom.optimization.losses import Poisson
+    from diffractom.operators.cells import pf_keep_mask
+    from diffractom.differentiable import OrientationRefiner
+    from diffractom.differentiable.update import set_pf_parameters
+    from diffractom.differentiable.refine import rotate_orientations
+    from diffractom.evaluation import block_split
+    res = []
+    for prune in (False, True):
+        ctx, queue = _context()
+        op = _local_operator(ctx, queue, "sparse")
+        rng = np.random.default_rng(31)
+        xt = (rng.random(op.coeff_shape) * (rng.random(op.coeff_shape) < 0.3)).astype(np.float32)
+        mu = op.direct(xt * 40) + 0.02
+        cnt = rng.poisson(mu).astype(np.float32)
+        cnt[cnt < 2] = 0                          # thresholded counts: many columns without counts
+        fit = block_split(op.N_Omega, block=3)
+        cnt[~fit] = 0                             # held-out angles: not in the fitted counts
+        b = SparseCounts.from_dense(cnt)
+        if prune:
+            op.set_pf_pruning(pf_keep_mask(b, op.N_seg))
+            assert op.pf_pruned
+        s = SparseOSEM(op, subsets=[np.flatnonzero(fit)[i::2] for i in range(2)], support=None, cells="auto")
+        x = s.run(np.zeros(op.coeff_shape, np.float32), b, 4, background=0.02)
+        loss = Poisson(b, background=0.02, rows=fit)
+        rf = OrientationRefiner(op, loss, subsets=2, cells="auto")
+        f_a = rf.loss(x)
+        U0 = np.asarray(op.grid_rot_cpu, np.float64).copy()
+        set_pf_parameters(op, rotations=rotate_orientations(U0, np.random.default_rng(5).normal(0, np.deg2rad(0.5), (len(U0), 3))))
+        assert op.pf_pruned == prune
+        info = rf.step(x)
+        res.append((x, f_a, info["f"], s.used_cells))
+    (xa, fa, ga, ua), (xb, fb, gb, ub) = res
+    assert ua and ub
+    assert np.allclose(xa, xb, rtol=1e-4, atol=1e-6 * np.abs(xa).max())
+    assert abs(fa - fb) <= 1e-5 * abs(fa) and abs(ga - gb) <= 1e-4 * abs(ga)

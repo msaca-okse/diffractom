@@ -102,3 +102,76 @@ def cell_list(b, op):
             raise ValueError(f"SparseCounts of shape {b.shape} do not match the operator's data {tuple(op.data_shape)}")
         cache[key] = CellList(b, op.queue, lines)
     return cache[key]
+
+
+# ------------------------------------------------------------------ PF pruning
+_PRUNE_SRC = r"""
+// mode 0: adjoint rows (r * Kb + k) listing segments col; mode 1: forward rows (r * CP + j) listing orientations
+inline int kept(const int row, const int col, __global const uchar *keep, const int Kb, const int CP, const int mode) {
+    return mode == 0 ? keep[(size_t)(row / Kb) * CP + col] : keep[row];
+}
+__kernel void csr_prune_count(__global const int *ptr, __global const ushort *col, __global const uchar *keep,
+                              __global int *cnt, const int n_rows, const int Kb, const int CP, const int mode)
+{
+    const int row = get_global_id(0);
+    if (row >= n_rows) return;
+    int n = 0;
+    if (mode == 1) { if (keep[row]) n = ptr[row + 1] - ptr[row]; }
+    else for (int e = ptr[row]; e < ptr[row + 1]; ++e) n += keep[(size_t)(row / Kb) * CP + col[e]] ? 1 : 0;
+    cnt[row + 1] = n;
+    if (row == 0) cnt[0] = 0;
+}
+__kernel void csr_prune_fill(__global const int *ptr, __global const ushort *col, __global const float *val,
+                             __global const uchar *keep, __global const int *nptr, __global ushort *ocol,
+                             __global float *oval, const int n_rows, const int Kb, const int CP, const int mode)
+{
+    const int row = get_global_id(0);
+    if (row >= n_rows) return;
+    int o = nptr[row];
+    if (o == nptr[row + 1]) return;
+    for (int e = ptr[row]; e < ptr[row + 1]; ++e)
+        if (kept(row, col[e], keep, Kb, CP, mode)) { ocol[o] = col[e]; oval[o] = val[e]; ++o; }
+}
+"""
+_PRUNE_PRG = {}
+
+
+def _prune_kernels(ctx):
+    import pyopencl as cl
+    from pyopencl.scan import InclusiveScanKernel
+    key = ctx.int_ptr
+    if key not in _PRUNE_PRG:
+        prg = cl.Program(ctx, _PRUNE_SRC).build()
+        _PRUNE_PRG[key] = (cl.Kernel(prg, "csr_prune_count"), cl.Kernel(prg, "csr_prune_fill"),
+                           InclusiveScanKernel(ctx, np.int32, "a+b", neutral="0"))
+    return _PRUNE_PRG[key]
+
+
+def prune_csr(queue, ptr, col, val, keep, n_rows, Kb, CP, mode):
+    """The CSR (ptr int32, col uint16, val float32) without the entries outside keep (uint8 (R * CP,): the
+    (angle, segment) columns kept). mode 0: adjoint rows (r, k); mode 1: forward rows (r, j). New arrays."""
+    import pyopencl.array as clarray
+    kc, kf, scan = _prune_kernels(queue.context)
+    cnt = clarray.empty(queue, (n_rows + 1,), np.int32)
+    g = (-(-n_rows // 256) * 256,)
+    a = (np.int32(n_rows), np.int32(Kb), np.int32(CP), np.int32(mode))
+    kc(queue, g, (256,), ptr.data, col.data, keep.data, cnt.data, *a)
+    scan(cnt)
+    nnz = int(cnt[n_rows:n_rows + 1].get()[0])
+    ocol = clarray.empty(queue, (max(nnz, 1),), np.uint16)
+    oval = clarray.empty(queue, (max(nnz, 1),), np.float32)
+    kf(queue, g, (256,), ptr.data, col.data, val.data, keep.data, cnt.data, ocol.data, oval.data, *a)
+    return cnt, ocol, oval, nnz
+
+
+def pf_keep_mask(b, n_seg, angles=None):
+    """(N_Omega * n_seg,) uint8: 1 for the (angle, segment) columns to keep in a pruned PF matrix: those with a
+    count at some translation, and every column of the angles not pruned (angles: the pruned angles; default
+    those with any count in b, so the held-out angles of a fit keep their whole PF)."""
+    R = int(b.shape[0])
+    keep = np.ones((R, int(n_seg)), np.uint8)
+    rows = np.flatnonzero(np.diff(b.indptr) > 0) if angles is None else np.asarray(angles)
+    for r in rows:
+        keep[r] = 0
+        keep[r, np.unique(b.indices[b.indptr[r]:b.indptr[r + 1]] % int(n_seg))] = 1
+    return keep.ravel()

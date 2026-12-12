@@ -484,11 +484,11 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
                               local=(lb["kptr"].data, lb["W"].data, lb["soff"].data, lb["off"].data,
                                      np.int32(self.N_Omega)))
 
-    def _pf_batch_for(self, ib, forward, subset):
-        """(CSR, compact) of batch ib for the full operator or subset m."""
+    def _pf_batch_for(self, ib, forward, subset, full=True):
+        """(CSR, compact) of batch ib for the full operator or subset m (full=False: a pruned matrix as stored)."""
         if subset is None:
-            return self._pf_batch(ib, forward=forward), 0
-        return self._pf_batch_sub(ib, forward, self._subset(subset))
+            return self._pf_batch(ib, forward=forward, full=full), 0
+        return self._pf_batch_sub(ib, forward, self._subset(subset), full=full)
 
     def _subset_projectors(self, subsets):
         """No projectors per subset: the strip kernels take the subset's angle list."""
@@ -612,7 +612,7 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
             if self.pf_mode == "spots":
                 self._spots_cells(ib, lb, cells, subset, 0, out=out, delta=delta)
                 continue
-            sb, compact = self._pf_batch_for(ib, True, subset)
+            sb, compact = self._pf_batch_for(ib, True, subset, full=False)
             Kb = self.batches[ib]["K_batch"]
             self._k_pff_cells(self.queue, (LS_PF * Rs * self._n_tiles,), (LS_PF,), self._strips.data, *self._pf_args(lb),
                               sb["row_ptr_f"].data, sb["col_k"].data, sb["val_f"].data, out.data, np.int32(R),
@@ -647,7 +647,7 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
                                   delta=None if periodic else delta)
                 self._radon_backward(coeffs, lb, subset)
                 continue
-            sb, compact = self._pf_batch_for(ib, False, subset)
+            sb, compact = self._pf_batch_for(ib, False, subset, full=bool(periodic))
             Kb = self.batches[ib]["K_batch"]
             self._k_pfa_cells(self.queue, (LS_PA * Rs * self._n_tiles,), (LS_PA,), values.data, *self._pf_args(lb),
                               sb["row_ptr_a"].data, sb["col_j"].data, sb["val_a"].data, self._strips.data, np.int32(R),
