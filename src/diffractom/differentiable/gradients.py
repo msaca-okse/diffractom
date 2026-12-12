@@ -110,11 +110,33 @@ class PFGradient:
         self._dw = (get(("axis_tilt_w", 0)), get(("axis_tilt_w", 1)))
         return get("eta_offset"), get(("axis_tilt", 0)), get(("axis_tilt", 1)), get("two_theta")
 
+    def _rowmap(self, m):
+        """(N_Omega,) int32 on the GPU: the compact row of every angle in omega subset m, -1 for the others."""
+        key = (m, tuple(np.asarray(self.op.omega_subsets[m]).tolist()))
+        if getattr(self, "_rowmap_key", None) != key:
+            rm = np.full(int(self.op.N_Omega), -1, np.int32)
+            rm[np.asarray(self.op.omega_subsets[m])] = np.arange(len(self.op.omega_subsets[m]), dtype=np.int32)
+            self._rowmap_key, self._rowmap_gpu = key, clarray.to_device(self.q, rm)
+        return self._rowmap_gpu
+
     def _project(self, c, ib, m=None):
         """The projections of batch ib's coefficients into op.coeffs_sino_C (R, My, K_batch_max) (local layout: into
         self.sino, the patches' strips added at their detector offsets). m: those of the angles of subset m only
         (compact: row s = angle omega_subsets[m][s])."""
         op = self.op
+        if self.local:
+            lb = op.local_batches[ib]
+            self.sino.fill(np.float32(0.0))
+            if lb is None:
+                return self.sino
+            op._radon_forward(c, lb, m)          # subset m: only the strip rows of its angles are written
+            R = int(op.N_Omega)
+            n = lb["n_strip"]
+            self.k_scatter(self.q, (-(-n // 256) * 256,), (256,), op._strips.data, self.sino.data, lb["W"].data,
+                           lb["soff"].data, lb["off"].data, lb["pk"].data, np.int32(lb["n"]), np.int32(R),
+                           np.int32(op.My), np.int32(op.K_batch_max), np.int32(n),
+                           (self.dummy_i if m is None else self._rowmap(m)).data, np.int32(m is not None))
+            return self.sino
         if m is not None:
             b = op.batches[ib]
             k0, Kb, Kmax = b["k_start"], b["K_batch"], op.K_batch_max
@@ -125,18 +147,6 @@ class PFGradient:
                 op.radon.gather(c, op._img_k, k0, Kb, Kmax, nch)
                 op._sub_radon[m].forward(op._img_k, op.coeffs_sino_C, Kmax, nch)
             return op.coeffs_sino_C
-        if self.local:
-            lb = op.local_batches[ib]
-            self.sino.fill(np.float32(0.0))
-            if lb is None:
-                return self.sino
-            op._radon_forward(c, lb)
-            R = int(op.N_Omega)
-            n = lb["n_strip"]
-            self.k_scatter(self.q, (-(-n // 256) * 256,), (256,), op._strips.data, self.sino.data, lb["W"].data,
-                           lb["soff"].data, lb["off"].data, lb["pk"].data, np.int32(lb["n"]), np.int32(R),
-                           np.int32(op.My), np.int32(op.K_batch_max), np.int32(n))
-            return self.sino
         b = op.batches[ib]
         k0, Kb, Kmax = b["k_start"], b["K_batch"], op.K_batch_max
         if op.projector == "fft":
@@ -188,8 +198,6 @@ class PFGradient:
         m = om = None
         dsh = tuple(op.data_shape)
         if subset is not None:
-            if self.local:
-                raise NotImplementedError("PFGradient(subset=...) needs the (K, Ny, Nx) coefficient layout")
             m = op._subset(subset)
             om = op._sub_omegas[m]
             dsh = tuple(op.subset_data_shape(m))
@@ -273,18 +281,22 @@ inline void atomic_add_f(volatile __global float *p, const float v) {
     union { unsigned int u; float f; } old, nw;
     do { old.f = *p; nw.f = old.f + v; } while (atomic_cmpxchg((volatile __global unsigned int *)p, old.u, nw.u) != old.u);
 }
-// sino[(a * My + s) * Kmax + pk[p]] += strips[soff[p] + a * W[p] + j],  s = off[p * R + a] + j (inside the detector)
+// sino[(a * My + s) * Kmax + pk[p]] += strips[soff[p] + a * W[p] + j],  s = off[p * R + a] + j (inside the detector);
+// use_map: row rowmap[a] instead of a (the compact rows of an omega subset; -1 skips angle a)
 __kernel void strips_to_sino(__global const float *strips, __global float *sino, __global const int *W,
                              __global const int *soff, __global const int *off, __global const int *pk,
-                             const int P, const int R, const int My, const int Kmax, const int n)
+                             const int P, const int R, const int My, const int Kmax, const int n,
+                             __global const int *rowmap, const int use_map)
 {
     const int i = get_global_id(0);
     if (i >= n) return;
     int lo = 0, hi = P - 1;                       // the patch holding strip bin i (soff ascending)
     while (lo < hi) { const int mid = (lo + hi + 1) / 2; if (soff[mid] <= i) lo = mid; else hi = mid - 1; }
     const int p = lo, rem = i - soff[p], a = rem / W[p], j = rem - a * W[p];
+    const int ar = use_map ? rowmap[a] : a;       // subset: compact row of angle a (-1: not in the subset)
+    if (ar < 0) return;
     const int s = off[p * R + a] + j;
-    if (s >= 0 && s < My) atomic_add_f(sino + ((size_t)a * My + s) * Kmax + pk[p], strips[i]);
+    if (s >= 0 && s < My) atomic_add_f(sino + ((size_t)ar * My + s) * Kmax + pk[p], strips[i]);
 }
 """
 

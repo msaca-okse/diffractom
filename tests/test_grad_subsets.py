@@ -91,3 +91,53 @@ def test_refiner_osem_refit():
         with pytest.raises(ValueError):
             ref.run(x1, n_steps=1, solve=lambda x: x, refit="osem")
     set_pf_parameters(op, rotations=U0, sigma=s0)
+
+
+@pytest.mark.parametrize("mode", ["sparse", "spots"])
+def test_local_subset_gradients_sum_to_the_full_one(mode):
+    """PFGradient(subset=m) on the local-basis operator (2026-12-12): the subsets sum to the full gradient, and the
+    full gradient equals the global operator's at the support's orientations."""
+    from diffractom import OrientationSet, SinglePhaseForwardOperator
+    from diffractom.experimental import LocalSinglePhaseForwardOperator, LocalSupport
+    from diffractom.differentiable import PFGradient
+    ctx, queue = _context()
+    g = _operator(ctx, queue, mode, max_gb=1e-4)
+    rng = np.random.default_rng(7)
+    mask = np.zeros((g.K, g.Ny, g.Nx), bool)
+    for k in range(g.K):
+        cy, cx = rng.integers(3, g.Ny - 3), rng.integers(3, g.Nx - 3)
+        mask[k, cy - 2:cy + 3, cx - 2:cx + 2] = True
+    lop = LocalSinglePhaseForwardOperator(g.cfg, g.material,
+                                          OrientationSet(g.grid_rot_cpu.astype(np.float64), g.sigma_cpu.astype(np.float64)),
+                                          1e-4, support=LocalSupport.from_mask(mask), normalized=True, pf_mode=mode,
+                                          sparse_batch_max=8, ctx=ctx, queue=queue)
+    x = rng.random(lop.coeff_shape).astype(np.float32)
+    r = rng.normal(size=lop.data_shape).astype(np.float32)
+    cu = rng.random(lop.data_shape).astype(np.float32)
+    groups = ("rot", "sigma", "eta_offset")
+    pg = PFGradient(lop, hessian=True)
+    full = pg(x, r, groups=groups, curv=cu)
+    gg = PFGradient(g, hessian=True)(lop.to_dense(x).astype(np.float32), r, groups=groups, curv=cu)
+    oi = lop.orientation_index
+    for k in ("rot", "sigma", "hess"):
+        a, b = np.asarray(full[k], np.float64), np.asarray(gg[k], np.float64)[oi]
+        assert np.allclose(a, b, rtol=1e-4, atol=1e-4 * np.abs(b).max()), ("global", k)
+    subs = lop.set_omega_subsets(4)
+    acc = None
+    for m, s in enumerate(subs):
+        gm = pg(x, np.ascontiguousarray(r[s]), groups=groups, curv=np.ascontiguousarray(cu[s]), subset=m)
+        acc = gm if acc is None else {k: acc[k] + gm[k] for k in acc}
+    for k in ("rot", "sigma", "hess", "eta_offset"):
+        a, b = np.asarray(full[k], np.float64), np.asarray(acc[k], np.float64)
+        assert np.allclose(a, b, rtol=1e-4, atol=1e-4 * np.abs(a).max()), ("subsets", k)
+    # the refiner over angle subsets runs on the local basis with SparseCounts data (OSEM refit) and lowers the loss
+    from diffractom import Poisson
+    from diffractom.differentiable import OrientationRefiner
+    from diffractom.evaluation import block_split
+    from diffractom.optimization.sparse_counts import SparseCounts
+    b = rng.poisson(np.maximum(lop.direct(x), 0) * 50).astype(np.float32)
+    loss = Poisson(SparseCounts.from_dense(b), gain=50.0, rows=block_split(lop.N_Omega))
+    ref = OrientationRefiner(lop, loss, subsets=4)
+    x0 = 0.5 * x
+    f0 = ref.loss(x0)
+    assert ref.loss(ref.run(x0, n_steps=1)) < f0
