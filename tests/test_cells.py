@@ -118,3 +118,83 @@ def test_sparse_osem_cells_match_compact_rows():
     xa, xb = res["auto"][0], res[False][0]
     assert np.allclose(xa, xb, rtol=1e-3, atol=1e-5 * np.abs(xb).max())
     assert abs(res["auto"][1] - res[False][1]) <= 1e-5 * abs(res[False][1])
+
+
+def _refine_problem(seed=11):
+    from diffractom.optimization.sparse_counts import SparseCounts
+    from diffractom.optimization.losses import Poisson
+    from diffractom.evaluation import block_split
+    ctx, queue = _context()
+    op = _local_operator(ctx, queue, "sparse")
+    rng = np.random.default_rng(seed)
+    xt = (rng.random(op.coeff_shape) * (rng.random(op.coeff_shape) < 0.4)).astype(np.float32)
+    mu = op.direct(xt * 40) + 0.05
+    b = SparseCounts.from_dense(rng.poisson(mu).astype(np.float32))
+    fit = block_split(op.N_Omega, block=3)
+    gain = rng.uniform(0.8, 1.2, (op.N_eta, op.data_shape[3])).astype(np.float32)
+    w = (rng.random((op.N_eta, op.data_shape[3])) > 0.1).astype(np.float32)
+    loss = Poisson(b, gain=gain, weights=w, background=0.05, rows=fit)
+    return op, loss, xt, rng
+
+
+def test_pf_gradient_cells_match_dense():
+    """PFGradient with cells (cell residual + periodic pattern, cell curvature) equals the dense gradient of the same
+    residual and curvature arrays."""
+    import pyopencl.array as clarray
+    from diffractom.differentiable.gradients import PFGradient
+    from diffractom.operators.cells import cell_list
+    from diffractom.evaluation import interleaved_subsets
+    op, loss, xt, rng = _refine_problem()
+    b = loss.b
+    cells = cell_list(b, op)
+    subs = op.set_omega_subsets(interleaved_subsets(np.ones(op.N_Omega, bool), 2))
+    grad = PFGradient(op, hessian=True)
+    xd = clarray.to_device(op.queue, xt)
+    pat = rng.random(int(op.N_seg)).astype(np.float32)
+    for m, om in enumerate(subs):
+        n = cells.n_cells(om)
+        rc = rng.standard_normal(n).astype(np.float32)
+        cc = rng.random(n).astype(np.float32)
+        gcell = grad(xd, clarray.to_device(op.queue, rc), curv=clarray.to_device(op.queue, cc), subset=m,
+                     cells=cells, periodic=clarray.to_device(op.queue, pat))
+        sh = op.subset_data_shape(m)
+        # dense compact arrays of the subset rows: the cell values at their cells, + the pattern on every line
+        full_r = _scatter(b, _gather_back(b, rc, om), None)[om].reshape(len(om), -1)
+        full_c = _scatter(b, _gather_back(b, cc, om), None)[om].reshape(len(om), -1)
+        full_r = full_r + np.tile(pat, op.My)[None]
+        gd = grad(xd, full_r.reshape(sh).astype(np.float32), curv=full_c.reshape(sh).astype(np.float32), subset=m)
+        for k in ("rot", "sigma", "hess"):
+            assert np.allclose(gcell[k], gd[k], rtol=2e-3, atol=1e-4 * np.abs(gd[k]).max()), k
+
+
+def _gather_back(b, v_sub, om):
+    """Cell values of subset om (compact layout) -> a vector over all cells (zeros at the other angles)."""
+    out = np.zeros(b.nnz, np.float32)
+    p = 0
+    for a in om:
+        lo, hi = b.indptr[a], b.indptr[a + 1]
+        out[lo:hi] = v_sub[p:p + hi - lo]
+        p += hi - lo
+    return out
+
+
+def test_refiner_cells_loss_and_steps():
+    """OrientationRefiner on SparseCounts with cells: the same deviance as with compact rows; a refinement step lowers
+    it."""
+    from diffractom.differentiable import OrientationRefiner
+    op, loss, xt, rng = _refine_problem()
+    x = xt * 40
+    ra = OrientationRefiner(op, loss, subsets=2, cells="auto")
+    assert ra._cells is not None
+    fa = ra.loss(x)
+    rb = OrientationRefiner(op, loss, subsets=2, cells=False)
+    fb = rb.loss(x)
+    assert abs(fa - fb) <= 1e-5 * abs(fb)
+    # perturb the orientations a little, then a GN step must lower the deviance
+    from diffractom.differentiable.update import set_pf_parameters
+    from diffractom.differentiable.refine import rotate_orientations
+    U0 = np.asarray(op.grid_rot_cpu, np.float64).copy()
+    set_pf_parameters(op, rotations=rotate_orientations(U0, rng.normal(0, np.deg2rad(0.5), (len(U0), 3))))
+    f0 = ra.loss(x)
+    info = ra.step(x)
+    assert info["alpha"] > 0 and info["f"] < f0

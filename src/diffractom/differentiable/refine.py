@@ -65,7 +65,7 @@ def quadrature_sigma_min(op):
 
 
 
-def _memory_plan(op, b, weights, gain, background, buffer_rows=None):
+def _memory_plan(op, b, weights, gain, background, buffer_rows=None, cell_rows=None, cells=None):
     """The GPU memory a refinement needs beyond the operator, checked before anything is allocated: the data (unless
     given on the GPU) and the host weights, gain and background (PoissonTerm's copies), the prediction and the
     gradient and curvature buffers (lent to the default refit), and two coefficient arrays (x on the GPU and the
@@ -81,6 +81,10 @@ def _memory_plan(op, b, weights, gain, background, buffer_rows=None):
         data = 0 if "_device_by_angle" in b.__dict__ else 16 * (b.shape[0] + 1) + 8 * b.nnz
     else:
         data = 0 if isinstance(b, clarray.Array) else 4 * n
+    if cell_rows is not None:          # cell lists: one subset's cells, the tile ranges and the column view
+        nb = int(cell_rows)
+        data = 16 * (b.shape[0] + 1) + 8 * b.nnz + 8 * (int(op.N_Omega) * int(op.N_seg) + 1) + 6 * int(b.nnz) + int(cells.ctile_d.nbytes) \
+            + 4 * int(np.prod(op.coeff_shape))
     need = data + 3 * 4 * nb
     for a in (weights, gain, background):
         if a is not None and not isinstance(a, clarray.Array):
@@ -105,7 +109,7 @@ class OrientationRefiner:
     @renamed_degree_keywords(max_rot_deg="max_rot", sigma_min_deg="sigma_min", sigma_max_deg="sigma_max")
     def __init__(self, op, loss, weights=None, gain=None, background=None, fit_rows=None, eps_counts=1e-3,
                  max_rot=np.deg2rad(0.2), max_dsigma=0.3, sigma_min="auto", sigma_max=np.deg2rad(5.0), damping=1e-3,
-                 alphas=(1.0, 0.5, 0.25, 0.1), refine_sigma=True, curv_floor_counts=0.25, subsets=None):
+                 alphas=(1.0, 0.5, 0.25, 0.1), refine_sigma=True, curv_floor_counts=0.25, subsets=None, cells="auto"):
         """loss: the Poisson loss of the fit (its data, gain, weights, background and fitted rows; the held-out
         rows must not steer the refinement), or the data b, with weights, gain, background as in the Poisson
         solvers and fit_rows (bool (N_Omega,) or indices of the fitted angles; None: all).
@@ -120,7 +124,13 @@ class OrientationRefiner:
         same steps up to float rounding). The default refit then cannot borrow them; give the data as
         SparseCounts (optimization.sparse_counts) for a refit that keeps only the cells with counts.
         SparseCounts data (in the Poisson loss) stay sparse on the GPU: one angle-ordered copy of the cells with
-        counts (8 bytes each), shared with the refits; subsets=None then means one subset of all fitted angles."""
+        counts (8 bytes each), shared with the refits; subsets=None then means one subset of all fitted angles.
+        cells: "auto" (default): with SparseCounts data on an operator that evaluates cell lists
+        (operators/cells.py: the local-basis operator), weights and gain per (eta, ring), the prediction, gradient
+        and curvature exist only at the cells with counts (no data-sized array, PF products of those cells only); the
+        empty cells' part of the deviance is <A^T (w/g), x> + const and of the gradient a periodic pattern; the
+        Gauss-Newton curvature is then the observed one, (w/g) b / mu^2 (zero at empty cells), instead of its
+        expectation w / (g mu). False: compact rows as before."""
         from ..optimization.losses import Poisson
         from ..optimization.sparse_counts import SparseCounts
         self.poisson_loss = loss if isinstance(loss, Poisson) else None   # run()'s default refit
@@ -150,10 +160,17 @@ class OrientationRefiner:
             fit = np.ones(op.N_Omega, bool) if fit_rows is None else fit_rows
             self._subs = op.set_omega_subsets(interleaved_subsets(fit, int(subsets)))
             n_rows = max(len(v) for v in self._subs)
-        self.memory_plan = _memory_plan(op, b, weights, gain, background, n_rows)
+        self._cells = None
         if sparse:     # no dense copy of the data: the cells with counts on the GPU, by angle (SparsePoissonTerm)
             self.pt = SparsePoissonTerm(self.q, op.data_shape, b, weights, gain, background, fit_rows, eps_counts)
-        else:
+            from ..optimization.spdhg_sparse import _cells_ok
+            if cells == "auto" and _cells_ok(op, self.pt.pw, self.pt.pg, self.pt.row):
+                from ..operators.cells import cell_list
+                self._cells = cell_list(b, op)
+        self.memory_plan = _memory_plan(op, b, weights, gain, background, n_rows,
+                                        cell_rows=None if self._cells is None else
+                                        max(self._cells.n_cells(v) for v in self._subs), cells=self._cells)
+        if not sparse:
             self.pt = PoissonTerm(self.q, op.data_shape, b, weights, gain, background, fit_rows, eps_counts)
         self.grad = PFGradient(op, hessian=True)
         self.max_rot = float(check_radians(max_rot, "max_rot"))
@@ -167,6 +184,15 @@ class OrientationRefiner:
         # the prediction, df/dpred and the curvature, allocated once (data-sized, or one subset's rows: a new set
         # every step fragments the GPU memory while the sparse PF matrix grows with the widths)
         shp = tuple(op.data_shape) if self._subs is None else (n_rows * int(np.prod(op.data_shape[1:])),)
+        if self._cells is not None:   # one subset's cells with counts
+            shp = (max(1, max(self._cells.n_cells(v) for v in self._subs)),)
+            cp = int(op.N_seg)
+            pt = self.pt
+            wpat = np.resize(pt.w.get(), cp) if pt.pw else np.ones(cp, np.float32)
+            gpat = np.resize(pt.g.get(), cp) if pt.pg else np.ones(cp, np.float32)
+            self._wg = clarray.to_device(self.q, (wpat / gpat).astype(np.float32))
+            self._lin_const = pt.linear_constant(sum(len(v) for v in self._subs))
+            self._sbuf = clarray.empty(self.q, tuple(op.coeff_shape), np.float32)
         self.pred = clarray.empty(self.q, shp, np.float32)
         self._r = clarray.empty(self.q, shp, np.float32)
         self._c = clarray.empty(self.q, shp, np.float32)
@@ -202,9 +228,24 @@ class OrientationRefiner:
     def _use_subsets(self):
         self.op.set_omega_subsets(self._subs)     # a refit may have set its own
 
+    def _linear(self, xd):
+        """The empty cells' part of the deviance at x: <A^T (w/g) on the fitted angles, x> + const (cell mode)."""
+        f = self._lin_const
+        for m in range(len(self._subs)):
+            self.op.adjoint_cells_cl(self._wg, self._cells, self._sbuf, subset=m, periodic=True)
+            f += float(clarray.dot(self._sbuf, xd, dtype=np.float64).get())
+        return f
+
     def loss(self, x):
         """The deviance of A x on the fitted angles (x NumPy or pyopencl)."""
         xd, _ = self._dev(x)
+        if self._cells is not None:
+            self._use_subsets()
+            f = self._linear(xd)
+            for m in range(len(self._subs)):
+                self.op.direct_cells_cl(xd, self._cells, self.pred, subset=m)
+                f += self.pt.deviance_cells(self.pred, self._rows_d[m])
+            return f
         if self._subs is not None:
             self._use_subsets()
             f = 0.0
@@ -219,7 +260,17 @@ class OrientationRefiner:
     def newton_steps(self, x):
         """(K, 4) steps (rotation increment in radians, width change in radians) at x, before limits; and f(x)."""
         xd, _ = self._dev(x)
-        if self._subs is not None:
+        if self._cells is not None:
+            self._use_subsets()
+            f0, g = self._linear(xd), None
+            for m in range(len(self._subs)):
+                self.op.direct_cells_cl(xd, self._cells, self.pred, subset=m)
+                f0 += self.pt.deviance_cells(self.pred, self._rows_d[m])
+                self.pt.grad_curv_cells(self.pred, self._r, self._c, self.curv_floor, rows=self._rows_d[m])
+                gm = self.grad(xd, self._r, groups=("rot", "sigma"), curv=self._c, subset=m, cells=self._cells,
+                               periodic=self._wg)
+                g = gm if g is None else {k: g[k] + gm[k] for k in g}
+        elif self._subs is not None:
             self._use_subsets()
             f0, g = 0.0, None
             for m in range(len(self._subs)):

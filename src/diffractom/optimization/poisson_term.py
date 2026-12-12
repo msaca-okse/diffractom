@@ -316,6 +316,22 @@ double pt_sp_dev1(long i, __global const long *off, const long nr, __global cons
                                       "pt_sp_gc0", preamble=_SPARSE_PRE)
         self._gc1 = ElementwiseKernel(ctx, ent + "float *r, const float *pred, " + _SP_ARGS,
                                       _SP_ENT + "r[t] -= wi / gi * bi / mu", "pt_sp_gc1", preamble=_SPARSE_PRE)
+        # cell vectors (operators/cells.py: pred, r, c at the subset's cells with counts, entry i)
+        ent_c = _SP_ENT.replace("fmax(pred[t], 0.0f)", "fmax(pred[i], 0.0f)")
+        self._dev1c = ReductionKernel(ctx, np.float64, neutral="0", reduce_expr="a+b",
+                                      map_expr="pt_sp_dev1c(i, off, nr, rows, indptr, idx, val, pred, w, pw, g, pg, bg, "
+                                               "pbg, fit, row, eps)",
+                                      arguments=ent + "const float *pred, " + _SP_ARGS,
+                                      preamble=_SPARSE_PRE + r"""
+double pt_sp_dev1c(long i, __global const long *off, const long nr, __global const int *rows,
+                   __global const long *indptr, __global const int *idx, __global const float *val,
+                   __global const float *pred, __global const float *w, unsigned long pw, __global const float *g,
+                   unsigned long pg, __global const float *bg, unsigned long pbg, __global const unsigned char *fit,
+                   unsigned long row, float eps)
+{ """ + ent_c + " return wi == 0.0f ? 0.0 : (double)wi / gi * (-(double)bi + (double)bi * log((double)bi / (double)mu)); }")
+        self._gcc = ElementwiseKernel(ctx, ent + "float *r, float *c, const float *pred, float floor, " + _SP_ARGS,
+                                      ent_c + "const float mf = fmax(mu, floor * gi); r[i] = -wi / gi * bi / mu; "
+                                      "c[i] = wi / gi * bi / (mf * mf)", "pt_sp_gcc", preamble=_SPARSE_PRE)
 
     def _sub(self, rows):
         """(device offsets, n rows, nnz) of the subset whose angles are the device array rows (cached)."""
@@ -342,6 +358,33 @@ double pt_sp_dev1(long i, __global const long *off, const long nr, __global cons
         if nnz:
             f += float(self._dev1(*ent, pred, *self._args(), range=slice(nnz), queue=self.queue).get())
         return f
+
+    def deviance_cells(self, pred, rows):
+        """The cells-with-counts part of the deviance, sum (w/g)(-b + b log(b / mu)), from the prediction at the cells
+        of the subset whose angles are rows (pred: a cell vector, operator.direct_cells_cl). The rest of the deviance
+        is linear in the coefficients: <A^T (w/g), x> + linear_constant."""
+        ent, nnz = self._ent(rows)
+        if not nnz:
+            return 0.0
+        return float(self._dev1c(*ent, pred, *self._args(), range=slice(nnz), queue=self.queue).get())
+
+    def grad_curv_cells(self, pred, r, c, floor_counts=0.25, rows=None):
+        """At the subset's cells with counts: r = -(w/g) b / mu (the derivative of the deviance in the prediction
+        without the constant w/g of every cell, which a caller adds as a periodic pattern), c = (w/g) b / max(mu,
+        floor g)^2, the observed second derivative (zero at the empty cells; its expectation is PoissonTerm's
+        w / (g mu))."""
+        ent, nnz = self._ent(rows)
+        if nnz:
+            self._gcc(*ent, r, c, pred, np.float32(floor_counts), *self._args(), range=slice(nnz))
+
+    def linear_constant(self, n_angles):
+        """sum over the rows of n_angles fitted angles of (w/g)(bg + eps g), the constant of the empty cells' part
+        (weights and gain per (eta, ring), background per line or per (eta, ring))."""
+        row = self.row
+        res = lambda a, p: np.resize(a.get().astype(np.float64), row) if p else np.zeros(row)
+        w = res(self.w, self.pw) if self.pw else np.ones(row)
+        g = res(self.g, self.pg) if self.pg else np.ones(row)
+        return float(n_angles) * float((w / g * (res(self.bg, self.pbg) + float(self.eps) * g)).sum())
 
     def grad_curv(self, pred, r, c, floor_counts=0.25, rows=None):
         if rows is None:

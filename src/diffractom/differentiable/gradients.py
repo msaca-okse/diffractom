@@ -47,6 +47,7 @@ class PFGradient:
             f"-DPMAX={self.P}", f"-DHESS={int(self.hessian)}", f"-DLS={self.ls}"]
         prg = cl.Program(op.ctx, src).build(options=opts)
         self.k_vjp = cl.Kernel(prg, "pf_param_vjp")
+        self._src, self._opts, self.k_vjp_cells = src, opts, None
         self.k_sum = cl.Kernel(prg, "rows_to_orientations")
         if self.spots:
             sp = op.pf_spots
@@ -177,12 +178,16 @@ class PFGradient:
                      cl.LocalMemory(4 * My), *(cl.LocalMemory(4 * nch) for _ in range(5)),
                      (self.dummy_i if om is None else om).data, np.int32(om is not None))
 
-    def __call__(self, c, r, groups=PF_GROUPS, curv=None, subset=None):
+    def __call__(self, c, r, groups=PF_GROUPS, curv=None, subset=None, cells=None, periodic=None):
         """c: coefficients (K, Ny, Nx), r: dL/d data (N_Omega, My, N_eta, N_rings) (NumPy arrays are uploaded); curv: the
         loss's curvature per data point (data shape) for the Gauss-Newton blocks (hessian=True; default 1).
         subset: m, the gradient of <r, A_m(c)> over the angles of the operator's omega subset m (set_omega_subsets),
         with r and curv compact arrays of those angles' rows (op.subset_data_shape(m)): the sum over a partition of
         the angles is the full gradient, and the data-sized temporaries of a caller shrink to one subset's rows.
+        cells: an operators.cells.CellList: r and curv are then values at its cells (device float32, the compact cell
+        layout of the subset, as from op.direct_cells_cl), zero at the other cells; periodic: a device float32
+        pattern of N_seg values added to r on every line (e.g. the w / g of the empty cells' linear term). The sums
+        over the lines then run over the listed cells only.
         Returns a dict with the requested groups ("rot" (K, 3), "sigma" (K,), "eta_offset", "axis_tilt" (2,),
         "two_theta" (P,)) and "hess" (K, 4, 4) with hessian=True."""
         op, q = self.op, self.q
@@ -201,12 +206,31 @@ class PFGradient:
             m = op._subset(subset)
             om = op._sub_omegas[m]
             dsh = tuple(op.subset_data_shape(m))
-        if not isinstance(r, clarray.Array):
+        if cells is not None:
+            if self.spots:
+                raise NotImplementedError("PFGradient with cells needs a CSR PF matrix, not pf_mode 'spots'")
+            n_c = cells.n_cells(None if m is None else op.omega_subsets[m])
+            if not isinstance(r, clarray.Array) or r.size < n_c:
+                raise ValueError(f"with cells, r must be a device array of at least {n_c} cell values")
+            if self.hessian and (not isinstance(curv, clarray.Array) or curv.size < n_c):
+                raise ValueError(f"with cells and hessian, curv must be a device array of at least {n_c} values")
+            if self.k_vjp_cells is None:
+                self.k_vjp_cells = cl.Kernel(cl.Program(op.ctx, self._src).build(options=self._opts + ["-DCELLS"]),
+                                             "pf_param_vjp")
+            colptr, col_y, col_c = cells.columns()
+            cdelta = cells.delta(None if m is None else op.omega_subsets[m])[0]
+            if periodic is not None and periodic.size != int(op.N_seg):
+                raise ValueError(f"periodic must hold N_seg = {op.N_seg} values")
+            cell_args = (colptr.data, col_y.data, col_c.data, cdelta.data,
+                         (periodic if periodic is not None else self.dummy).data, np.int32(periodic is not None))
+        elif not isinstance(r, clarray.Array):
             r = clarray.to_device(q, as_host(r, dsh, "r"))
             up.append(r)
         else:
             r = check_device(r, dsh, "r")
-        if self.hessian:
+        if cells is not None:
+            pass
+        elif self.hessian:
             if curv is None:
                 curv = clarray.empty(q, dsh, np.float32)
                 curv.fill(np.float32(1.0))
@@ -236,7 +260,7 @@ class PFGradient:
                 per_k[k0:k0 + Kb] = self.per_k[:n].get().reshape(Kb, self.NQ)
                 continue
             sb = op._pf_batch(ib, forward=False)
-            self.k_vjp(q, (R * Kb * self.ls,), (self.ls,), sb["row_ptr_a"].data, sb["col_j"].data, r.data,
+            (self.k_vjp if cells is None else self.k_vjp_cells)(q, (R * Kb * self.ls,), (self.ls,), sb["row_ptr_a"].data, sb["col_j"].data, r.data,
                        (curv if self.hessian else self.dummy).data, sino.data, op.coords_gpu.data,
                        dv_eta, dv_t1, dv_t2, dv_tth, op.poles_gpu.data, op.axis_start_gpu.data,
                        op.axis_count_gpu.data, op.inv_sigma2_gpu.data, op.norm_factor_gpu.data,
@@ -251,7 +275,7 @@ class PFGradient:
                        (op.axis_sin_gpu if getattr(op, "reflection_two_theta", False) else self.dummy).data,
                        (op.axis_cos_gpu if getattr(op, "reflection_two_theta", False) else self.dummy).data,
                        (self.dummy_i if om is None else om).data, np.int32(om is not None),
-                       *(op.wp_args() if hasattr(op, "wp_args") else []))
+                       *(op.wp_args() if hasattr(op, "wp_args") else []), *(cell_args if cells is not None else ()))
             n = Kb * self.NQ
             self.k_sum(q, (-(-n // 64) * 64,), (64,), self.rows.data, self.per_k.data, np.int32(R), np.int32(Kb))
             per_k[k0:k0 + Kb] = self.per_k[:n].get().reshape(Kb, self.NQ)
