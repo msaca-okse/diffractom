@@ -222,8 +222,8 @@ class FISTAHuber:
         self.k_huber_loss = cl.Kernel(self.fista_prg, "huber_loss")
 
         self.prox_kernels = ProxKernels(self.ctx)
-        if prox_kind in ("nonneg_tv", "tv_metric") and getattr(operator, "coefficient_layout", "dense") != "dense":
-            raise ValueError(f"prox_kind {prox_kind!r} needs (K, Ny, Nx) coefficient images")
+        if prox_kind == "nonneg_tv" and getattr(operator, "coefficient_layout", "dense") != "dense":
+            raise ValueError(f"prox_kind {prox_kind!r} needs (K, Ny, Nx) coefficient images (use 'tv_metric')")
         self.l1 = float(l1)
         if self.l1 and prox_kind != "tv_metric":
             raise ValueError("l1 is the L1 weight next to TV (prox_kind 'tv_metric'); use prox_kind 'nonneg_l1' and lam")
@@ -378,13 +378,13 @@ class FISTAHuber:
 
         # TV buffers: allocate once per run, reuse each iter
         if self.prox_kind == "tv_metric":
-            from .tv_metric import MetricTV
+            from .tv_metric import metric_tv_for
             E = clarray.empty(q, x.shape, np.float32)
             E.fill(1.0)
             if self.support_gpu is not None:
                 apply_support(q, self.prox_kernels, E, self.support_gpu)
             self._tv_buffers = {"z": clarray.empty(q, x.shape, np.float32), "E": E,
-                                "tvm": MetricTV(q, x.shape, self.lam, self.tv_niter)}
+                                "tvm": metric_tv_for(self.op, x.shape, self.lam, self.tv_niter)}
         if self.prox_kind == "nonneg_tv":
             self._tv_buffers = {
                 "y":  clarray.empty(q, x.shape, np.float32),

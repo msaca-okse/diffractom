@@ -537,8 +537,8 @@ class FISTAPoisson:
 
         tvp = None
         if self.tv > 0:
-            from .tv_metric import MetricTV
-            tvp = MetricTV(q, cshape, self.tv, self.tv_niter)
+            from .tv_metric import metric_tv_for
+            tvp = metric_tv_for(op, cshape, self.tv, self.tv_niter)
             if state is not None and "qx" in state:
                 set_device(tvp.qx, as_host(state["qx"], cshape, "state['qx']"))
                 set_device(tvp.qy, as_host(state["qy"], cshape, "state['qy']"))

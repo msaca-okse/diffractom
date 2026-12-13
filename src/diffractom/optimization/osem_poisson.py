@@ -98,8 +98,6 @@ class OSEMPoisson:
         self.tv_niter = int(tv_niter)
         if self.tv < 0:
             raise ValueError("tv must be >= 0")
-        if self.tv > 0 and getattr(operator, "coefficient_layout", "dense") == "local":
-            raise NotImplementedError("OSEM with TV needs (K, Ny, Nx) coefficient images (the dense layout)")
         self.op = operator
         self.ctx, self.queue = operator.ctx, operator.queue
         if subsets is None:
@@ -449,8 +447,8 @@ class OSEMPoisson:
 
         tvm = None
         if self.tv > 0:
-            from .tv_metric import MetricTV
-            tvm = MetricTV(q, cshape, self.tv / self.M, self.tv_niter)
+            from .tv_metric import metric_tv_for
+            tvm = metric_tv_for(self.op, cshape, self.tv / self.M, self.tv_niter)
             xem = clarray.empty(q, cshape, np.float32)
             E = clarray.empty(q, cshape, np.float32)
 

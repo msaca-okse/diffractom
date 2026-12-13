@@ -59,12 +59,13 @@ class SparsePFGenerator:
         maxwc = -(-C // 32)
         self.ppw = max(1 << (P - 1).bit_length(), maxwc)
         self.rpg = max(1, 128 // self.ppw)
-        src = Path(__file__).with_name("pf_generate.cl").read_text()
+        src = Path(__file__).with_name("coords_macro.cl").read_text() + Path(__file__).with_name("pf_generate.cl").read_text()
         quad = list(op.quad_options)
         if op.quad_weights_cpu is not None:     # the span of the nodes in an eta bin, for the candidate search
             x, _ = nodes_weights(op.quadrature.p_eta, op.quadrature.k_eta)
             quad += [f"-DQX_LO={float(x.min())!r}f", f"-DQX_HI={float(x.max())!r}f"]
         options = [f"-DMAXWC={maxwc}", f"-DPPW={self.ppw}", f"-DRPG={self.rpg}", *op.pf_cut_options, *quad,
+                   *op.coords_options,
                    *getattr(op, "wp_options", [])]
         key = (op.ctx.int_ptr, tuple(options))
         if key not in _KERNELS:      # one build (and one set of kernel objects) per context and options and process

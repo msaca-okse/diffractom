@@ -195,8 +195,13 @@ def _periodic(q, a, dshape, name):
 class SparseSPDHG:
     """SPDHG on SparseCounts (module docstring). operator: as SPDHGPoisson's (omega subsets); x on the GPU."""
 
-    def __init__(self, operator, *, subsets=8, lam=0.0, support="fov", eps_counts=1e-3, rho="auto", seed=0):
+    def __init__(self, operator, *, subsets=8, lam=0.0, support="fov", eps_counts=1e-3, rho="auto", seed=0,
+                 cells="auto", tv=0.0):
         self.op = operator
+        self.cells = cells    # "auto": cell lists where the operator has them (no data-sized array), False: compact rows
+        self.tv = float(tv)   # TV weight: a TV block (optimization.tv_metric) updated at every subset step
+        if self.tv < 0:
+            raise ValueError("tv must be >= 0")
         self.queue = operator.queue
         self.subsets = operator.set_omega_subsets(subsets)
         self.M = len(self.subsets)
@@ -206,11 +211,12 @@ class SparseSPDHG:
         self.rng = np.random.default_rng(seed)
         self._last = None
         self.support_gpu = support_mask_to_gpu(self.queue, operator, support)
-        prg = cl.Program(operator.ctx, KERNELS).build()
+        src = KERNELS + "".join(_cell_variant(KERNELS, n, "d[ci[t]]") for n in ("sp_dual", "sp_steps", "sp_dev"))
+        prg = cl.Program(operator.ctx, src).build()
         self.k = {n: cl.Kernel(prg, n) for n in ("sp_dual", "sp_yinit", "sp_scatter", "sp_steps", "sp_fill", "sp_update",
-                                                  "sp_tmin", "sp_tfinal", "sp_ones", "sp_dev")}
+                                                  "sp_tmin", "sp_tfinal", "sp_ones", "sp_dev", "sp_dual_c", "sp_steps_c",
+                                                  "sp_dev_c")}
         self.state = None
-        self.tv = 0.0                  # for SPDHG.resolved / provenance (no TV here)
         self.resident_used = ("x", "z", "T")
 
     def _order(self):
@@ -220,10 +226,12 @@ class SparseSPDHG:
         self._last = int(perm[-1])
         return [int(m) for m in perm]
 
-    def _plan(self, nnz_tot, nnz_max, nmax_rows):
+    def _plan(self, nnz_tot, nnz_max, nmax_rows, cells=False):
         gb = 1024 ** 3
         op = self.op
-        need = 16 * nnz_tot + 4 * nnz_max + 4 * nmax_rows * self.row + 5 * 4 * int(np.prod(op.coeff_shape))
+        work = 4 * nnz_max + 8 * (int(op.N_Omega) * (-(-int(op.My) // int(getattr(op, "cell_tile_lines", 8)))) + 1) \
+            if cells else 4 * nmax_rows * self.row        # the prediction at one subset's cells / its compact rows
+        need = 16 * nnz_tot + 4 * nnz_max + work + 5 * 4 * int(np.prod(op.coeff_shape))
         dev = self.queue.device
         free = dev.global_mem_size - op.device_bytes()
         nv = free_device_bytes(dev)
@@ -265,16 +273,43 @@ class SparseSPDHG:
         off = np.concatenate([[0], np.cumsum([len(e[0]) for e in ents])]).astype(np.int64)
         nnz_max = max(1, int(max(len(e[0]) for e in ents)))
         nmax = max(len(s_) for s_ in self.subsets)
-        self._plan(int(off[-1]), nnz_max, nmax)
+        use_cells = self.cells == "auto" and _cells_ok(op, pw, pg, row)
+        self.used_cells = use_cells
+        self._plan(int(off[-1]), nnz_max, nmax, use_cells)
         # per subset: compact indices, counts, dual variable, dual steps (separate buffers: kernels take no offsets)
         ci = [clarray.to_device(q, e[0] if len(e[0]) else np.zeros(1, np.int32)) for e in ents]
         bv = [clarray.to_device(q, e[1] if len(e[1]) else np.zeros(1, np.float32)) for e in ents]
         y = [clarray.zeros(q, max(1, len(e[0])), np.float32) for e in ents]
         S = [clarray.empty(q, max(1, len(e[0])), np.float32) for e in ents]
         dy = clarray.empty(q, nnz_max, np.float32)
-        dbuf = clarray.empty(q, nmax * row, np.float32)
-        sub = lambda m: dbuf[:len(self.subsets[m]) * row].reshape(op.subset_data_shape(m))
+        if use_cells:             # the prediction at the cells with counts only (b.subset_entries' order = the cells')
+            from ..operators.cells import cell_list
+            cells = cell_list(b, op)
+            dbuf = clarray.empty(q, nnz_max, np.float32)
+            sub = lambda m: dbuf
+            cp = int(op.N_seg)
+            wpat, gpat = np.resize(w.get(), cp), np.resize(g.get(), cp)
+            wg_d = clarray.to_device(q, (wpat / gpat).astype(np.float32))
+            one_d = clarray.to_device(q, (wpat != 0).astype(np.float32))
+            fwd = lambda xx, d, m: op.direct_cells_cl(xx, cells, d, subset=m)
+            kc = lambda name: k[name + "_c"]
+        else:
+            dbuf = clarray.empty(q, nmax * row, np.float32)
+            sub = lambda m: dbuf[:len(self.subsets[m]) * row].reshape(op.subset_data_shape(m))
+            fwd = lambda xx, d, m: op.direct_cl(xx, d, subset=m)
+            kc = lambda name: k[name]
         seg = lambda a, m: a[m]
+
+        def back(v, nm, m, out):
+            """out = A_m^T (v at the subset's cells with counts)."""
+            if use_cells:
+                return op.adjoint_cells_cl(v, cells, out, subset=m)
+            d = sub(m)
+            d.fill(0.0)
+            if nm:
+                g1, n1 = elementwise(nm)
+                k["sp_scatter"](q, g1, None, d.data, v.data, ci[m].data, n1)
+            return op.adjoint_cl(d, out, subset=m)
 
         n = int(np.prod(cshape))
         gx, nx = elementwise(n)
@@ -299,22 +334,42 @@ class SparseSPDHG:
         k["sp_ones"](q, gx, None, dz.data, supp, npx, nx)          # dz = 1_S
         for m in range(self.M):
             d = sub(m)
-            op.direct_cl(dz, d, subset=m)
+            fwd(dz, d, m)
             nm = int(off[m + 1] - off[m])
             if nm:
                 g1, n1 = elementwise(nm)
-                k["sp_steps"](q, g1, None, seg(S, m).data, d.data, seg(ci, m).data, w.data, np.uint64(pw), gamma,
-                              np.uint64(row), n1)
+                kc("sp_steps")(q, g1, None, seg(S, m).data, d.data, seg(ci, m).data, w.data, np.uint64(pw), gamma,
+                               np.uint64(row), n1)
         for m in range(self.M):
-            d = sub(m)
-            gd, nd = elementwise(d.size)
-            k["sp_fill"](q, gd, None, d.data, *per[:4], np.int32(0), np.uint64(row), nd)       # w / g
-            op.adjoint_cl(d, dz, subset=m)
-            s += dz
-            k["sp_fill"](q, gd, None, d.data, *per[:4], np.int32(1), np.uint64(row), nd)       # 1 counted
-            op.adjoint_cl(d, dz, subset=m)
+            if use_cells:
+                op.adjoint_cells_cl(wg_d, cells, dz, subset=m, periodic=True)                    # w / g
+                s += dz
+                op.adjoint_cells_cl(one_d, cells, dz, subset=m, periodic=True)                   # 1 counted
+            else:
+                d = sub(m)
+                gd, nd = elementwise(d.size)
+                k["sp_fill"](q, gd, None, d.data, *per[:4], np.int32(0), np.uint64(row), nd)       # w / g
+                op.adjoint_cl(d, dz, subset=m)
+                s += dz
+                k["sp_fill"](q, gd, None, d.data, *per[:4], np.int32(1), np.uint64(row), nd)       # 1 counted
+                op.adjoint_cl(d, dz, subset=m)
             k["sp_tmin"](q, gx, None, T.data, dz.data, supp, npx, np.float32(p / gamma), np.int32(m == 0), nx)
         k["sp_tfinal"](q, gx, None, T.data, x.data, supp, npx, nx)
+        tvb = None
+        if getattr(self, "tv", 0.0) > 0:
+            # the TV block in every step: the data blocks keep (1 - TV_SHARE) of the step condition (S scaled), the TV
+            # block TV_SHARE (its dual step s = 0.99 TV_SHARE / (4 max(T_j + T_j')), as PDHGPoisson)
+            from .tv_metric import metric_tv_for, TV_SAFETY
+            from .pdhg_poisson import TV_SHARE
+            tvb = metric_tv_for(op, cshape, self.tv)
+            for m in range(self.M):
+                if int(off[m + 1] - off[m]):
+                    S[m] *= np.float32(1.0 - TV_SHARE)
+            from pyopencl.elementwise import ElementwiseKernel
+            u_old = clarray.zeros(q, cshape, np.float32)
+            s_tv = clarray.empty(q, cshape, np.float32)
+            tv_shift = ElementwiseKernel(q.context, "float *o, const float *s, const float *u, float *uo",
+                                         "o[i] = s[i] + 2.0f * u[i] - uo[i]; uo[i] = u[i]", "sp_tv_shift")
         # the start. x0 without a positive coefficient: x flat on the support, its prediction matching the fitted
         # counts, sum (w/g)(A x) = sum (w/g)(b - bg) (as OSEM's flat start; from x = 0 the empty cells' constant
         # gradient would pin x at 0 while the dual of the cells with counts builds up). The dual of the cells with
@@ -340,12 +395,10 @@ class SparseSPDHG:
             d = sub(m)
             k["sp_yinit"](q, g1, None, y[m].data, ci[m].data, *per[:4], np.uint64(row), n1)
             if warm:     # the dense solver's first dual step from y = 0, for every subset at once (bounded by S)
-                op.direct_cl(x, d, subset=m)
-                k["sp_dual"](q, g1, None, y[m].data, dy.data, S[m].data, bv[m].data, ci[m].data, d.data, *per, eps,
-                             np.uint64(row), n1)
-            d.fill(0.0)
-            k["sp_scatter"](q, g1, None, d.data, y[m].data, ci[m].data, n1)
-            op.adjoint_cl(d, dz, subset=m)
+                fwd(x, d, m)
+                kc("sp_dual")(q, g1, None, y[m].data, dy.data, S[m].data, bv[m].data, ci[m].data, d.data, *per, eps,
+                              np.uint64(row), n1)
+            back(y[m], nm, m, dz)
             z += dz
         t_setup = time.perf_counter() - t0
 
@@ -355,17 +408,20 @@ class SparseSPDHG:
         for e in range(int(n_epochs)):
             for m in self._order():
                 d = sub(m)
-                op.direct_cl(x, d, subset=m)
+                fwd(x, d, m)
                 nm = int(off[m + 1] - off[m])
                 if nm:
                     g1, n1 = elementwise(nm)
-                    k["sp_dual"](q, g1, None, seg(y, m).data, dy.data, seg(S, m).data, seg(bv, m).data,
-                                 seg(ci, m).data, d.data, *per, eps, np.uint64(row), n1)
-                d.fill(0.0)
-                if nm:
-                    k["sp_scatter"](q, g1, None, d.data, dy.data, seg(ci, m).data, n1)
-                op.adjoint_cl(d, dz, subset=m)
-                k["sp_update"](q, gx, None, x.data, z.data, T.data, s.data, dz.data, inv_p, lam, nx)
+                    kc("sp_dual")(q, g1, None, seg(y, m).data, dy.data, seg(S, m).data, seg(bv, m).data,
+                                  seg(ci, m).data, d.data, *per, eps, np.uint64(row), n1)
+                back(dy, nm, m, dz)
+                if tvb is None:
+                    k["sp_update"](q, gx, None, x.data, z.data, T.data, s.data, dz.data, inv_p, lam, nx)
+                    continue
+                # TV: q <- proj(q + s D x), u = D^T q; the primal step adds u + (u - u_old) (extrapolated, p = 1)
+                tvb.dual_step(x, T, TV_SAFETY * TV_SHARE)
+                tv_shift(s_tv, s, tvb.adjoint(), u_old)          # u_old: D^T q of the previous step (kept)
+                k["sp_update"](q, gx, None, x.data, z.data, T.data, s_tv.data, dz.data, inv_p, lam, nx)
             q.finish()
             st = {"epoch": e + 1, "time": time.perf_counter() - t0}
             self.iter_stats.append(st)
@@ -373,7 +429,7 @@ class SparseSPDHG:
                 print(f"[sparse spdhg epoch {e + 1}] {st['time']:.1f} s", flush=True)
             if callback is not None and callback(e + 1, x, st):
                 break
-        self._s, self._ents = s, (ci, bv, off, per, eps, sub, seg)
+        self._s, self._ents = s, (ci, bv, off, per, eps, sub, seg, fwd, kc)
         gh, bgh = np.resize(g.get().astype(np.float64), row), (np.resize(bg.get().astype(np.float64), row) if pbg
                                                                 else np.zeros(row))
         self._const = nfit * float((wh.astype(np.float64) / gh * (bgh + self.eps_counts * gh)).sum())
@@ -390,17 +446,17 @@ class SparseSPDHG:
 
     def _nz_part(self, x):
         q, op, k = self.queue, self.op, self.k
-        ci, bv, off, per, eps, sub, seg = self._ents
+        ci, bv, off, per, eps, sub, seg, fwd, kc = self._ents
         tot = 0.0
         for m in range(self.M):
             nm = int(off[m + 1] - off[m])
             if not nm:
                 continue
             d = sub(m)
-            op.direct_cl(x, d, subset=m)
+            fwd(x, d, m)
             rg, rl, rn, ng = reduction(nm)
             part = clarray.empty(q, ng, np.float64)
-            k["sp_dev"](q, rg, rl, seg(bv, m).data, seg(ci, m).data, d.data, *per, eps, np.uint64(self.row), rn,
+            kc("sp_dev")(q, rg, rl, seg(bv, m).data, seg(ci, m).data, d.data, *per, eps, np.uint64(self.row), rn,
                         part.data, cl.LocalMemory(8 * rl[0]))
             tot += float(part.get().sum())
         return tot
@@ -422,6 +478,66 @@ __kernel void em_ratio_nz(__global float *r, __global const float *bv, __global 
         r[t] = pv(w, pw, k, 1.0f) / gi * bv[t] / mu;
     }
 }
+// the same on the angle-ordered device copy of the cells with counts (sparse_counts.device_copy), shared by every
+// subset split: entry t of subset m (angles rows[0..nr-1], running counts off) -> its b and compact index
+inline long sh_ent(__global const long *off, const long nr, __global const int *rows, __global const long *indptr,
+                   __global const int *idx, const long t, const ulong row, long *e_out, ulong *k_out)
+{
+    long lo = 0, hi = nr;
+    while (hi - lo > 1) { const long mid = (lo + hi) >> 1; if (off[mid] <= t) lo = mid; else hi = mid; }
+    const long e = indptr[rows[lo]] + (t - off[lo]);
+    *e_out = e; *k_out = (ulong)idx[e];
+    return lo * (long)row + (long)idx[e];
+}
+__kernel void em_ratio_sh(__global float *r, __global const long *off, const long nr, __global const int *rows,
+                          __global const long *indptr, __global const int *idx, __global const float *val,
+                          __global const float *d, __global const float *w, const ulong pw, __global const float *g,
+                          const ulong pg, __global const float *bg, const ulong pbg, const float eps, const ulong row,
+                          const ulong n)
+{
+    for (size_t t = get_global_id(0); t < n; t += get_global_size(0)) {
+        long e; ulong k;
+        const long ct = sh_ent(off, nr, rows, indptr, idx, (long)t, row, &e, &k);
+        const float gi = pv(g, pg, k, 1.0f);
+        const float mu = fmax(d[ct], 0.0f) + pv(bg, pbg, k, 0.0f) + eps * gi;
+        r[t] = pv(w, pw, k, 1.0f) / gi * val[e] / mu;
+    }
+}
+__kernel void em_scatter_sh(__global float *d, __global const float *r, __global const long *off, const long nr,
+                            __global const int *rows, __global const long *indptr, __global const int *idx,
+                            const ulong row, const ulong n)
+{
+    for (size_t t = get_global_id(0); t < n; t += get_global_size(0)) {
+        long e; ulong k;
+        d[sh_ent(off, nr, rows, indptr, idx, (long)t, row, &e, &k)] = r[t];
+    }
+}
+__kernel void em_dev_sh(__global const long *off, const long nr, __global const int *rows,
+                        __global const long *indptr, __global const int *idx, __global const float *val,
+                        __global const float *d, __global const float *w, const ulong pw, __global const float *g,
+                        const ulong pg, __global const float *bg, const ulong pbg, const float eps, const ulong row,
+                        const ulong n, __global double *part, __local double *loc)
+{
+    double acc = 0.0;
+    for (size_t t = get_global_id(0); t < n; t += get_global_size(0)) {
+        long e; ulong k;
+        const long ct = sh_ent(off, nr, rows, indptr, idx, (long)t, row, &e, &k);
+        const float wi = pv(w, pw, k, 1.0f);
+        if (wi == 0.0f) continue;
+        const float gi = pv(g, pg, k, 1.0f);
+        const double mu = (double)fmax(d[ct], 0.0f) + (double)pv(bg, pbg, k, 0.0f) + (double)eps * gi;
+        const double b = val[e];
+        acc += (double)wi / gi * (-b + b * log(b / mu));
+    }
+    const size_t l = get_local_id(0);
+    loc[l] = acc;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (size_t s = get_local_size(0) / 2; s > 0; s >>= 1) {
+        if (l < s) loc[l] += loc[l + s];
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    if (l == 0) part[get_group_id(0)] = loc[0];
+}
 // x = x back / (sens + lam) where sens > 0, x unchanged where sens = 0 (as OSEM), 0 outside the support
 __kernel void em_update(__global float *x, __global const float *back, __global const float *sens,
                         __global const uchar *supp, const ulong npix, const float lam, const ulong n)
@@ -435,6 +551,32 @@ __kernel void em_update(__global float *x, __global const float *back, __global 
 """
 
 
+def _cell_variant(src, name, pattern="d[ct]"):
+    """The kernel `name` of src with the prediction read at the entry t (a cell vector: operator.direct_cells_cl) instead
+    of at the compact data index; named name + "_c"."""
+    i = src.index("__kernel void " + name + "(")
+    j = src.index("\n}\n", i) + 3
+    return src[i:j].replace(name + "(", name + "_c(", 1).replace(pattern, "d[t]")
+
+
+EM_KERNELS_CELLS = EM_KERNELS + _cell_variant(EM_KERNELS, "em_ratio_sh") + _cell_variant(EM_KERNELS, "em_dev_sh")
+
+
+def _cells_ok(op, pw, pg, row):
+    """Whether op evaluates cell lists (direct_cells_cl) for weights and gain that repeat along every detector line
+    (period dividing N_seg: one pattern per (eta, ring), as the cell adjoint's periodic form needs)."""
+    if not hasattr(op, "direct_cells_cl"):
+        return False
+    if getattr(op, "pf_mode", None) not in ("sparse", "generated", "spots"):
+        return False
+    if getattr(op, "pf_mode", None) == "spots" and not (hasattr(op, "_spots_cells") or hasattr(op, "_spots_cells_global")):
+        return False
+    if getattr(op, "projector", "native") not in ("native", "fft") or getattr(op, "multi_phase", False):
+        return False
+    cp = int(getattr(op, "N_seg", 0))
+    return cp > 0 and row % cp == 0 and all(p in (0, 1) or cp % p == 0 for p in (pw, pg))
+
+
 class SparseOSEM(SparseSPDHG):
     """Ordered-subsets EM (Poisson; MLEM with one subset) on SparseCounts: x <- x A_m^T(r) / (A_m^T(w/g) + lam / M),
     r = (w/g) b / mu on the cells with counts of subset m (zero elsewhere: EM needs nothing from the empty cells but
@@ -442,14 +584,42 @@ class SparseOSEM(SparseSPDHG):
     float rounding and the subset order. No step size: at fine binning (alumina, 0.5 deg x 0.25 deg) 20 epochs of EM beat 20 of SPDHG with
     its automatic rho (held-out 5.79 vs 6.69 per point).
 
-    Memory: per cell with counts its index and b (8 bytes) and one subset's ratio (4 bytes); one subset's compact
+    Memory: per cell with counts its index and b (8 bytes, the angle-ordered copy shared with the refiner and every
+    subset split) and one subset's ratio (4 bytes); one subset's compact
     data array; x, the back projection and the M subset sensitivities (stored when they fit, else recomputed)."""
 
-    def __init__(self, operator, *, subsets=8, lam=0.0, support="fov", eps_counts=1e-3, seed=0):
-        super().__init__(operator, subsets=subsets, lam=lam, support=support, eps_counts=eps_counts, seed=seed)
+    def __init__(self, operator, *, subsets=8, lam=0.0, support="fov", eps_counts=1e-3, seed=0, cells="auto",
+                 tv=0.0, tv_niter=20):
+        super().__init__(operator, subsets=subsets, lam=lam, support=support, eps_counts=eps_counts, seed=seed,
+                         cells=cells)
+        # TV (EM-TV as OSEMPoisson): after the EM step, the proximal step of tv / M TV in the EM metric
+        self.tv, self.tv_niter = float(tv), int(tv_niter)
+        if self.tv < 0:
+            raise ValueError("tv must be >= 0")
         self.compact, self.data_storage = True, "float32"          # for OSEM.resolved
-        prg = cl.Program(operator.ctx, EM_KERNELS).build()
-        self.k.update({n: cl.Kernel(prg, n) for n in ("em_ratio_nz", "em_update")})
+        prg = cl.Program(operator.ctx, EM_KERNELS_CELLS).build()
+        self.k.update({n: cl.Kernel(prg, n) for n in ("em_ratio_nz", "em_update", "em_ratio_sh", "em_scatter_sh",
+                                                         "em_dev_sh", "em_ratio_sh_c", "em_dev_sh_c")})
+        self.cells = cells    # "auto": cell lists where the operator has them (no data-sized array), False: compact rows
+
+    def _tv_setup(self, cshape):
+        """The TV step of EM-TV (as OSEMPoisson): MetricTV of weight tv / M, buffers x_EM and the metric E, and the
+        kernel that writes both from the EM step."""
+        from pyopencl.elementwise import ElementwiseKernel
+        from .tv_metric import MetricTV
+        q = self.queue
+        if len(cshape) != 3:
+            from .tv_metric import local_metric_tv
+            tvm = local_metric_tv(self.op, self.tv / self.M, self.tv_niter)
+        else:
+            tvm = MetricTV(q, cshape, self.tv / self.M, self.tv_niter)
+        em_metric = ElementwiseKernel(
+            q.context, "float *xem, float *E, const float *x, const float *num, const float *den, "
+                       "const unsigned char *mask, unsigned long pm, float lam, float xmin",
+            "const int ok = pm ? mask[i % pm] : 1; const float d = den[i] + lam; const float xi = x[i]; "
+            "xem[i] = !ok ? 0.0f : (d > 0.0f ? fmax(0.0f, xi * num[i] / d) : xi); "
+            "E[i] = (ok && d > 0.0f) ? fmax(xi, xmin) / d : 0.0f", "sparse_osem_em_metric")
+        return tvm, clarray.empty(q, cshape, np.float32), clarray.empty(q, cshape, np.float32), em_metric
 
     def run(self, x0, b, n_epochs, *, weights=None, gain=None, background=None, start_floor=0.01, verbose=0,
             callback=None):
@@ -475,8 +645,8 @@ class SparseOSEM(SparseSPDHG):
         per = (w.data, np.uint64(pw), g.data, np.uint64(pg), bg.data, np.uint64(pbg))
         eps = np.float32(self.eps_counts)
         on_gpu = isinstance(x0, clarray.Array)
-        key = (int(op.ctx.int_ptr), tuple(np.asarray(s_, np.int64).tobytes() for s_ in self.subsets))
-        cache = b.__dict__.setdefault("_device_entries", {})
+        from .sparse_counts import device_copy, subset_offsets
+        have_copy = int(q.context.int_ptr) in b.__dict__.get("_device_by_angle", {})
         nnz = [int(sum(b.indptr[a + 1] - b.indptr[a] for a in s_)) for s_ in self.subsets]
         nmax = max(len(s_) for s_ in self.subsets)
         n = int(np.prod(cshape))
@@ -487,26 +657,37 @@ class SparseOSEM(SparseSPDHG):
         if nv is not None:
             free = min(free, nv)
         free -= int(MARGIN_GB * gb)
-        base = (0 if key in cache else 8 * sum(nnz)) + 4 * max(nnz + [1]) + 4 * nmax * row + 3 * 4 * n   # x, back, spare
+        use_cells = self.cells == "auto" and _cells_ok(op, pw, pg, row)
+        self.used_cells = use_cells
+        cp = int(getattr(op, "N_seg", row))
+        base = (0 if have_copy else 16 * (b.shape[0] + 1) + 8 * b.nnz) + 4 * max(nnz + [1]) \
+            + (4 * max(nnz + [1]) + 8 * (b.shape[0] * (-(-int(op.My) // int(getattr(op, "cell_tile_lines", 8)))) + 1)
+               if use_cells else 4 * nmax * row) + 3 * 4 * n \
+            + (6 * 4 * n if self.tv > 0 else 0)   # ratio, prediction at the cells / one subset's rows; x, back, spare; TV: x_EM, metric, dual
         n_keep = int(max(0, min(self.M, (free - base) // (4 * n))))
         self.memory_plan = {"need_gb": (base + n_keep * 4 * n) / gb, "free_gb": free / gb, "nnz": int(sum(nnz)),
                             "sensitivities_stored": n_keep}
         if base > free:
             raise MemoryError(f"SparseOSEM needs {base / gb:.2f} GB, {free / gb:.2f} GB free after a {MARGIN_GB} GB "
                               f"margin")
-        # the cells with counts of each subset on the device, kept on b for later runs with the same subsets (the
-        # refits of a refinement: the upload and the host gather cost more than an EM epoch at fine binning)
-        if key not in cache:
-            cache.clear()                       # one set per SparseCounts (device memory)
-            ents = [b.subset_entries(s_) for s_ in self.subsets]
-            cache[key] = ([len(e[0]) for e in ents],
-                          [clarray.to_device(q, e[0] if len(e[0]) else np.zeros(1, np.int32)) for e in ents],
-                          [clarray.to_device(q, e[1] if len(e[1]) else np.zeros(1, np.float32)) for e in ents])
-            del ents
-        _, ci, bv = cache[key]
+        # the cells with counts on the device: ONE angle-ordered copy kept on b (sparse_counts.device_copy), shared
+        # with the refiner and every subset split (the refits of a refinement reuse it: no upload per run); per
+        # subset only its angles and the running counts of their cells
+        indptr_d, idx_d, val_d = device_copy(b, q)
+        ents = [(clarray.to_device(q, subset_offsets(b, s_)), np.int64(len(s_)),
+                 clarray.to_device(q, np.asarray(s_, np.int32))) for s_ in self.subsets]
+        ent = lambda m: (ents[m][0].data, ents[m][1], ents[m][2].data, indptr_d.data, idx_d.data)
         rr = clarray.empty(q, max(nnz + [1]), np.float32)
-        dbuf = clarray.empty(q, nmax * row, np.float32)
-        sub = lambda m: dbuf[:len(self.subsets[m]) * row].reshape(op.subset_data_shape(m))
+        if use_cells:             # the prediction at the cells with counts only: no data-sized array
+            from ..operators.cells import cell_list
+            cells = cell_list(b, op)
+            dbuf = clarray.empty(q, max(nnz + [1]), np.float32)
+            sub = lambda m: dbuf
+            wg_pat = (np.resize(w.get(), cp) / np.resize(g.get(), cp)).astype(np.float32)
+            wg_d = clarray.to_device(q, wg_pat)
+        else:
+            dbuf = clarray.empty(q, nmax * row, np.float32)
+            sub = lambda m: dbuf[:len(self.subsets[m]) * row].reshape(op.subset_data_shape(m))
         gx, nx = elementwise(n)
         x = check_device(x0, cshape, "x0") if on_gpu else clarray.to_device(q, as_host(x0, cshape, "x0"))
         back = clarray.empty(q, cshape, np.float32)
@@ -515,6 +696,8 @@ class SparseOSEM(SparseSPDHG):
         npx = np.uint64(op.Nx * op.Ny if self.support_gpu is not None and len(cshape) == 3 else 0)
 
         def sensitivity(m, out):
+            if use_cells:
+                return op.adjoint_cells_cl(wg_d, cells, out, subset=m, periodic=True)
             d = sub(m)
             gd, nd = elementwise(d.size)
             k["sp_fill"](q, gd, None, d.data, *per[:4], np.int32(0), np.uint64(row), nd)
@@ -534,8 +717,8 @@ class SparseOSEM(SparseSPDHG):
         xh = np.where(inside, np.maximum(xh, 0), 0).astype(np.float32)
         self.flat_start = None
         if not (xh > 0).any():
-            num = sum(float((wg[b.subset_entries(s_)[0] % row] * b.subset_entries(s_)[1]).sum()) for s_ in self.subsets) \
-                - nfit * float((wg * bgh).sum())
+            num = sum(float((wg[b.indices[b.indptr[a]:b.indptr[a + 1]]] * b.values[b.indptr[a]:b.indptr[a + 1]]).sum())
+                      for s_ in self.subsets for a in s_) - nfit * float((wg * bgh).sum())   # angle by angle (no 2^31 limit)
             den = sum(float(clarray.dot(sens_m(m), back, dtype=np.float64).get()) for m in range(self.M))
             if num > 0 and den > 0:
                 self.flat_start = num / den
@@ -545,21 +728,42 @@ class SparseOSEM(SparseSPDHG):
             xh = np.where(inside, np.maximum(xh, fl), 0).astype(np.float32)
         x.set(xh.reshape(cshape))
         lam = np.float32(self.lam / self.M)
+        tvm = None
+        if self.tv > 0:
+            tvm, xem, E, em_metric = self._tv_setup(cshape)
+            xmin = np.float32(1e-3 * float(xh[inside].mean()) if inside.any() else 0.0)
+            supp_a = self.support_gpu if self.support_gpu is not None else clarray.zeros(q, 1, np.uint8)
+
+        def update(m):
+            if tvm is None:
+                k["em_update"](q, gx, None, x.data, back.data, sens_m(m).data, supp, npx, lam, nx)
+                return
+            em_metric(xem, E, x, back, sens_m(m), supp_a, npx, lam, xmin)
+            tvm.prox(x, xem, None, E, keep=True)
         self.iter_stats = []
         for ep in range(int(n_epochs)):
             for m in (self.rng.permutation(self.M) if self.M > 1 else [0]):
                 m = int(m)
                 d = sub(m)
+                if use_cells:
+                    op.direct_cells_cl(x, cells, d, subset=m)
+                    if nnz[m]:
+                        g1, n1 = elementwise(nnz[m])
+                        k["em_ratio_sh_c"](q, g1, None, rr.data, *ent(m), val_d.data, d.data, *per, eps,
+                                           np.uint64(row), n1)
+                    op.adjoint_cells_cl(rr, cells, back, subset=m)
+                    update(m)
+                    continue
                 op.direct_cl(x, d, subset=m)
                 if nnz[m]:
                     g1, n1 = elementwise(nnz[m])
-                    k["em_ratio_nz"](q, g1, None, rr.data, bv[m].data, ci[m].data, d.data, *per, eps,
+                    k["em_ratio_sh"](q, g1, None, rr.data, *ent(m), val_d.data, d.data, *per, eps,
                                      np.uint64(row), n1)
                 d.fill(0.0)
                 if nnz[m]:
-                    k["sp_scatter"](q, g1, None, d.data, rr.data, ci[m].data, n1)
+                    k["em_scatter_sh"](q, g1, None, d.data, rr.data, *ent(m), np.uint64(row), n1)
                 op.adjoint_cl(d, back, subset=m)
-                k["em_update"](q, gx, None, x.data, back.data, sens_m(m).data, supp, npx, lam, nx)
+                update(m)
             q.finish()
             st = {"epoch": ep + 1, "time": time.perf_counter() - t0}
             self.iter_stats.append(st)
@@ -571,7 +775,7 @@ class SparseOSEM(SparseSPDHG):
         s = clarray.zeros(q, cshape, np.float32)
         for m in range(self.M):
             s += sens_m(m)
-        self._s, self._ents = s, (ci, bv, None, per, eps, sub, lambda a, m_: a[m_])
+        self._s, self._ents = s, (ent, val_d, None, per, eps, sub, cells if use_cells else None)
         self._off = np.concatenate([[0], np.cumsum(nnz)])
         self._const = nfit * float((wg * (bgh + self.eps_counts * gh)).sum())
         self.final_f = float(clarray.dot(s, x, dtype=np.float64).get()) + self._const + self._nz_part_em(x)
@@ -581,17 +785,20 @@ class SparseOSEM(SparseSPDHG):
 
     def _nz_part_em(self, x):
         q, op, k = self.queue, self.op, self.k
-        ci, bv, _, per, eps, sub, _ = self._ents
+        ent, val_d, _, per, eps, sub, cells = self._ents
         tot = 0.0
         for m in range(self.M):
             nm = int(self._off[m + 1] - self._off[m])
             if not nm:
                 continue
             d = sub(m)
-            op.direct_cl(x, d, subset=m)
+            if cells is not None:
+                op.direct_cells_cl(x, cells, d, subset=m)
+            else:
+                op.direct_cl(x, d, subset=m)
             rg, rl, rn, ng = reduction(nm)
             part = clarray.empty(q, ng, np.float64)
-            k["sp_dev"](q, rg, rl, bv[m].data, ci[m].data, d.data, *per, eps, np.uint64(self.row), rn,
-                        part.data, cl.LocalMemory(8 * rl[0]))
+            k["em_dev_sh_c" if cells is not None else "em_dev_sh"](q, rg, rl, *ent(m), val_d.data, d.data, *per, eps, np.uint64(self.row), rn,
+                           part.data, cl.LocalMemory(8 * rl[0]))
             tot += float(part.get().sum())
         return tot

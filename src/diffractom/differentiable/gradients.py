@@ -40,11 +40,14 @@ class PFGradient:
         nh = 10 if self.hessian else 0
         self.q_eta, self.q_tilt, self.q_tth = 4 + nh, 5 + nh, 7 + nh
         self.NQ = self.q_tth + self.P
-        src = Path(__file__).with_name("pf_grad.cl").read_text()
-        opts = list(op.pf_cut_options) + list(op.quad_options) + list(getattr(op, "wp_options", [])) + [
+        src = (Path(__file__).parents[1] / "operators" / "coords_macro.cl").read_text() + \
+            Path(__file__).with_name("pf_grad.cl").read_text()
+        opts = list(op.pf_cut_options) + list(op.quad_options) + list(getattr(op, "wp_options", [])) + \
+            list(op.coords_options) + [
             f"-DPMAX={self.P}", f"-DHESS={int(self.hessian)}", f"-DLS={self.ls}"]
         prg = cl.Program(op.ctx, src).build(options=opts)
         self.k_vjp = cl.Kernel(prg, "pf_param_vjp")
+        self._src, self._opts, self.k_vjp_cells = src, opts, None
         self.k_sum = cl.Kernel(prg, "rows_to_orientations")
         if self.spots:
             sp = op.pf_spots
@@ -53,6 +56,7 @@ class PFGradient:
             opts_s = [f"-DSMAX={sp.S}", *op.pf_cut_options, *getattr(op, "wp_options", []), f"-DPMAX={self.P}",
                       f"-DHESS={int(self.hessian)}", f"-DLS={self.ls}"]
             self.k_vjp_s = cl.Kernel(cl.Program(op.ctx, src_s).build(options=opts_s), "spots_param_vjp")
+            self._src_s, self._opts_s, self.k_vjp_s_cells = src_s, opts_s, None
             self.S_spots = sp.S
         if self.local:
             self.k_scatter = cl.Kernel(cl.Program(op.ctx, _STRIP_SCATTER).build(), "strips_to_sino")
@@ -108,11 +112,33 @@ class PFGradient:
         self._dw = (get(("axis_tilt_w", 0)), get(("axis_tilt_w", 1)))
         return get("eta_offset"), get(("axis_tilt", 0)), get(("axis_tilt", 1)), get("two_theta")
 
+    def _rowmap(self, m):
+        """(N_Omega,) int32 on the GPU: the compact row of every angle in omega subset m, -1 for the others."""
+        key = (m, tuple(np.asarray(self.op.omega_subsets[m]).tolist()))
+        if getattr(self, "_rowmap_key", None) != key:
+            rm = np.full(int(self.op.N_Omega), -1, np.int32)
+            rm[np.asarray(self.op.omega_subsets[m])] = np.arange(len(self.op.omega_subsets[m]), dtype=np.int32)
+            self._rowmap_key, self._rowmap_gpu = key, clarray.to_device(self.q, rm)
+        return self._rowmap_gpu
+
     def _project(self, c, ib, m=None):
         """The projections of batch ib's coefficients into op.coeffs_sino_C (R, My, K_batch_max) (local layout: into
         self.sino, the patches' strips added at their detector offsets). m: those of the angles of subset m only
         (compact: row s = angle omega_subsets[m][s])."""
         op = self.op
+        if self.local:
+            lb = op.local_batches[ib]
+            self.sino.fill(np.float32(0.0))
+            if lb is None:
+                return self.sino
+            op._radon_forward(c, lb, m)          # subset m: only the strip rows of its angles are written
+            R = int(op.N_Omega)
+            n = lb["n_strip"]
+            self.k_scatter(self.q, (-(-n // 256) * 256,), (256,), op._strips.data, self.sino.data, lb["W"].data,
+                           lb["soff"].data, lb["off"].data, lb["pk"].data, np.int32(lb["n"]), np.int32(R),
+                           np.int32(op.My), np.int32(op.K_batch_max), np.int32(n),
+                           (self.dummy_i if m is None else self._rowmap(m)).data, np.int32(m is not None))
+            return self.sino
         if m is not None:
             b = op.batches[ib]
             k0, Kb, Kmax = b["k_start"], b["K_batch"], op.K_batch_max
@@ -123,18 +149,6 @@ class PFGradient:
                 op.radon.gather(c, op._img_k, k0, Kb, Kmax, nch)
                 op._sub_radon[m].forward(op._img_k, op.coeffs_sino_C, Kmax, nch)
             return op.coeffs_sino_C
-        if self.local:
-            lb = op.local_batches[ib]
-            self.sino.fill(np.float32(0.0))
-            if lb is None:
-                return self.sino
-            op._radon_forward(c, lb)
-            R = int(op.N_Omega)
-            n = lb["n_strip"]
-            self.k_scatter(self.q, (-(-n // 256) * 256,), (256,), op._strips.data, self.sino.data, lb["W"].data,
-                           lb["soff"].data, lb["off"].data, lb["pk"].data, np.int32(lb["n"]), np.int32(R),
-                           np.int32(op.My), np.int32(op.K_batch_max), np.int32(n))
-            return self.sino
         b = op.batches[ib]
         k0, Kb, Kmax = b["k_start"], b["K_batch"], op.K_batch_max
         if op.projector == "fft":
@@ -144,7 +158,7 @@ class PFGradient:
         op.radon.forward(op._img_k, op.coeffs_sino_C, Kmax)
         return op.coeffs_sino_C
 
-    def _spots_rows(self, ib, r, curv, sino, flags, dfe, dft1, dft2, om=None, Rs=None):
+    def _spots_rows(self, ib, r, curv, sino, flags, dfe, dft1, dft2, om=None, Rs=None, cell_args=None):
         """pf_mode "spots": the rows (r, k) of batch ib into self.rows (spots_param_vjp); om, Rs: the angles of a
         subset (device int32) and their number (compact rows)."""
         op, sp = self.op, self.op.pf_spots
@@ -156,21 +170,26 @@ class PFGradient:
         lm = 4 * My + 20 * nch + 8 * self.ls
         if lm > self.q.device.local_mem_size:
             raise NotImplementedError(f"PFGradient with spots: {lm} bytes of local memory per row needed")
-        self.k_vjp_s(self.q, (R * Kb * self.ls,), (self.ls,), b["aptr"].data, b["aa"].data, b["ar"].data,
+        (self.k_vjp_s if cell_args is None else self.k_vjp_s_cells)(self.q, (R * Kb * self.ls,), (self.ls,), b["aptr"].data, b["aa"].data, b["ar"].data,
                      b["ac0"].data, b["anr"].data, r.data, (curv if self.hessian else self.dummy).data, sino.data,
                      dfe, dft1, dft2, self.rows.data,
                      np.int32(My), np.int32(Kb), np.int32(op.K_batch_max), np.int32(b["k0"]), np.int32(sp.C),
                      np.int32(sp.P), np.int32(sp.nr), np.int32(b["LC"]), np.float32(sp.e_lo), np.float32(sp.de),
                      np.int32(sp.full), np.int32(flags), *sp._spot_args(),
                      cl.LocalMemory(4 * My), *(cl.LocalMemory(4 * nch) for _ in range(5)),
-                     (self.dummy_i if om is None else om).data, np.int32(om is not None))
+                     (self.dummy_i if om is None else om).data, np.int32(om is not None), *(cell_args or ()))
 
-    def __call__(self, c, r, groups=PF_GROUPS, curv=None, subset=None):
+    def __call__(self, c, r, groups=PF_GROUPS, curv=None, subset=None, cells=None, periodic=None, periodic_curv=None):
         """c: coefficients (K, Ny, Nx), r: dL/d data (N_Omega, My, N_eta, N_rings) (NumPy arrays are uploaded); curv: the
         loss's curvature per data point (data shape) for the Gauss-Newton blocks (hessian=True; default 1).
         subset: m, the gradient of <r, A_m(c)> over the angles of the operator's omega subset m (set_omega_subsets),
         with r and curv compact arrays of those angles' rows (op.subset_data_shape(m)): the sum over a partition of
         the angles is the full gradient, and the data-sized temporaries of a caller shrink to one subset's rows.
+        cells: an operators.cells.CellList: r and curv are then values at its cells (device float32, the compact cell
+        layout of the subset, as from op.direct_cells_cl), zero at the other cells; periodic: a device float32
+        pattern of N_seg values added to r on every line (e.g. the w / g of the empty cells' linear term). The sums
+        over the lines then run over the listed cells only. periodic_curv: a device float32 row (My x N_seg values)
+        added to curv on every cell (the curvature of the empty cells; curv then holds the difference at the cells).
         Returns a dict with the requested groups ("rot" (K, 3), "sigma" (K,), "eta_offset", "axis_tilt" (2,),
         "two_theta" (P,)) and "hess" (K, 4, 4) with hessian=True."""
         op, q = self.op, self.q
@@ -186,17 +205,39 @@ class PFGradient:
         m = om = None
         dsh = tuple(op.data_shape)
         if subset is not None:
-            if self.local:
-                raise NotImplementedError("PFGradient(subset=...) needs the (K, Ny, Nx) coefficient layout")
             m = op._subset(subset)
             om = op._sub_omegas[m]
             dsh = tuple(op.subset_data_shape(m))
-        if not isinstance(r, clarray.Array):
+        if cells is not None:
+            if self.spots and self.k_vjp_s_cells is None:
+                self.k_vjp_s_cells = cl.Kernel(cl.Program(op.ctx, self._src_s).build(options=self._opts_s + ["-DCELLS"]),
+                                               "spots_param_vjp")
+            n_c = cells.n_cells(None if m is None else op.omega_subsets[m])
+            if not isinstance(r, clarray.Array) or r.size < n_c:
+                raise ValueError(f"with cells, r must be a device array of at least {n_c} cell values")
+            if self.hessian and (not isinstance(curv, clarray.Array) or curv.size < n_c):
+                raise ValueError(f"with cells and hessian, curv must be a device array of at least {n_c} values")
+            if not self.spots and self.k_vjp_cells is None:
+                self.k_vjp_cells = cl.Kernel(cl.Program(op.ctx, self._src).build(options=self._opts + ["-DCELLS"]),
+                                             "pf_param_vjp")
+            colptr, col_y, col_c = cells.columns()
+            cdelta = cells.delta(None if m is None else op.omega_subsets[m])[0]
+            if periodic is not None and periodic.size != int(op.N_seg):
+                raise ValueError(f"periodic must hold N_seg = {op.N_seg} values")
+            if periodic_curv is not None and periodic_curv.size != int(op.My) * int(op.N_seg):
+                raise ValueError("periodic_curv must hold My x N_seg values")
+            cell_args = (colptr.data, col_y.data, col_c.data, cdelta.data,
+                         (periodic if periodic is not None else self.dummy).data, np.int32(periodic is not None),
+                         (periodic_curv if periodic_curv is not None else self.dummy).data,
+                         np.int32(periodic_curv is not None))
+        elif not isinstance(r, clarray.Array):
             r = clarray.to_device(q, as_host(r, dsh, "r"))
             up.append(r)
         else:
             r = check_device(r, dsh, "r")
-        if self.hessian:
+        if cells is not None:
+            pass
+        elif self.hessian:
             if curv is None:
                 curv = clarray.empty(q, dsh, np.float32)
                 curv.fill(np.float32(1.0))
@@ -220,13 +261,14 @@ class PFGradient:
             k0, Kb = b["k_start"], b["K_batch"]
             sino = self._project(c, ib) if m is None else self._project(c, ib, m)   # _project may be replaced (detector slabs: proj(c, ib, j))
             if self.spots:
-                self._spots_rows(ib, r, curv, sino, flags, dfe, dft1, dft2, om, R if m is not None else None)
+                self._spots_rows(ib, r, curv, sino, flags, dfe, dft1, dft2, om, R if m is not None else None,
+                                 cell_args=cell_args if cells is not None else None)
                 n = Kb * self.NQ
                 self.k_sum(q, (-(-n // 64) * 64,), (64,), self.rows.data, self.per_k.data, np.int32(R), np.int32(Kb))
                 per_k[k0:k0 + Kb] = self.per_k[:n].get().reshape(Kb, self.NQ)
                 continue
             sb = op._pf_batch(ib, forward=False)
-            self.k_vjp(q, (R * Kb * self.ls,), (self.ls,), sb["row_ptr_a"].data, sb["col_j"].data, r.data,
+            (self.k_vjp if cells is None else self.k_vjp_cells)(q, (R * Kb * self.ls,), (self.ls,), sb["row_ptr_a"].data, sb["col_j"].data, r.data,
                        (curv if self.hessian else self.dummy).data, sino.data, op.coords_gpu.data,
                        dv_eta, dv_t1, dv_t2, dv_tth, op.poles_gpu.data, op.axis_start_gpu.data,
                        op.axis_count_gpu.data, op.inv_sigma2_gpu.data, op.norm_factor_gpu.data,
@@ -241,7 +283,7 @@ class PFGradient:
                        (op.axis_sin_gpu if getattr(op, "reflection_two_theta", False) else self.dummy).data,
                        (op.axis_cos_gpu if getattr(op, "reflection_two_theta", False) else self.dummy).data,
                        (self.dummy_i if om is None else om).data, np.int32(om is not None),
-                       *(op.wp_args() if hasattr(op, "wp_args") else []))
+                       *(op.wp_args() if hasattr(op, "wp_args") else []), *(cell_args if cells is not None else ()))
             n = Kb * self.NQ
             self.k_sum(q, (-(-n // 64) * 64,), (64,), self.rows.data, self.per_k.data, np.int32(R), np.int32(Kb))
             per_k[k0:k0 + Kb] = self.per_k[:n].get().reshape(Kb, self.NQ)
@@ -271,18 +313,22 @@ inline void atomic_add_f(volatile __global float *p, const float v) {
     union { unsigned int u; float f; } old, nw;
     do { old.f = *p; nw.f = old.f + v; } while (atomic_cmpxchg((volatile __global unsigned int *)p, old.u, nw.u) != old.u);
 }
-// sino[(a * My + s) * Kmax + pk[p]] += strips[soff[p] + a * W[p] + j],  s = off[p * R + a] + j (inside the detector)
+// sino[(a * My + s) * Kmax + pk[p]] += strips[soff[p] + a * W[p] + j],  s = off[p * R + a] + j (inside the detector);
+// use_map: row rowmap[a] instead of a (the compact rows of an omega subset; -1 skips angle a)
 __kernel void strips_to_sino(__global const float *strips, __global float *sino, __global const int *W,
                              __global const int *soff, __global const int *off, __global const int *pk,
-                             const int P, const int R, const int My, const int Kmax, const int n)
+                             const int P, const int R, const int My, const int Kmax, const int n,
+                             __global const int *rowmap, const int use_map)
 {
     const int i = get_global_id(0);
     if (i >= n) return;
     int lo = 0, hi = P - 1;                       // the patch holding strip bin i (soff ascending)
     while (lo < hi) { const int mid = (lo + hi + 1) / 2; if (soff[mid] <= i) lo = mid; else hi = mid - 1; }
     const int p = lo, rem = i - soff[p], a = rem / W[p], j = rem - a * W[p];
+    const int ar = use_map ? rowmap[a] : a;       // subset: compact row of angle a (-1: not in the subset)
+    if (ar < 0) return;
     const int s = off[p * R + a] + j;
-    if (s >= 0 && s < My) atomic_add_f(sino + ((size_t)a * My + s) * Kmax + pk[p], strips[i]);
+    if (s >= 0 && s < My) atomic_add_f(sino + ((size_t)ar * My + s) * Kmax + pk[p], strips[i]);
 }
 """
 

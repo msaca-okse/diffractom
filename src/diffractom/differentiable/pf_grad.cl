@@ -40,6 +40,17 @@ inline float wp_frac(const float4 aw, const float wx, const float wvar, const fl
 #define WP_DECL
 #endif
 
+// CELLS: res and curv are values at the cells with counts (operators/cells.py; the compact cell layout of the angle
+// subset, cell c of angle r at c + cdelta[rs]); the column view colptr / col_y / col_c lists the cells of every (r, j)
+// by line. G adds pwg[j] * sum_y S[r, y, k] (a residual that repeats along the lines: the empty cells' w / g).
+#ifdef CELLS
+#define CELLS_DECL , __global const long *colptr, __global const ushort *col_y, __global const int *col_c, \
+                   __global const long *cdelta, __global const float *pwg, const int use_pwg, \
+                   __global const float *pcurv, const int use_pc
+#else
+#define CELLS_DECL
+#endif
+
 __kernel void pf_param_vjp(
     __global const int *row_ptr, __global const ushort *col_j,
     __global const float *res, __global const float *curv, __global const float *sino,
@@ -51,7 +62,7 @@ __kernel void pf_param_vjp(
     const int My, const int Kb, const int Kstride, const int k0, const int C, const int P, const int A,
     const int S, const int S_eta, const int normalized, const int flags, __local float *lS,
     __global const float *w_rot, __global const float *dw_t1, __global const float *dw_t2,
-    __global const float *ax_st, __global const float *ax_ct, __global const int *omegas, const int use_om WP_DECL)
+    __global const float *ax_st, __global const float *ax_ct, __global const int *omegas, const int use_om WP_DECL CELLS_DECL)
 {
     __local float red[LS];
     const int row = get_group_id(0);
@@ -62,6 +73,22 @@ __kernel void pf_param_vjp(
     const int CP = C * P;
     for (int y = lid; y < My; y += LS) lS[y] = sino[((size_t)rs * My + y) * Kstride + k];
     barrier(CLK_LOCAL_MEM_FENCE);
+#ifdef CELLS
+    float ssum = 0.0f;
+    const long cdl = cdelta[rs];
+    if (use_pwg) {
+        float part = 0.0f;
+        for (int y = lid; y < My; y += LS) part += lS[y];
+        red[lid] = part;
+        barrier(CLK_LOCAL_MEM_FENCE);
+        for (int h = LS / 2; h > 0; h >>= 1) {
+            if (lid < h) red[lid] += red[lid + h];
+            barrier(CLK_LOCAL_MEM_FENCE);
+        }
+        ssum = red[0];
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+#endif
 
 #ifdef WINDOW_PARALLAX
     const float2 wpb = wp_b[r], wpq = wp_pos[kg];
@@ -81,6 +108,21 @@ __kernel void pf_param_vjp(
         const int j = col_j[i];
         const int c = j / P, p = j - (j / P) * P;
         float G = 0.0f, Hs = 0.0f;
+#ifdef CELLS
+        if (use_pwg) G = pwg[j] * ssum;
+#if HESS
+        if (use_pc)         // a curvature on every cell of the lines (one row: (My, N_seg)), corrected at the cells
+            for (int y = 0; y < My; ++y) Hs += pcurv[(size_t)y * CP + j] * lS[y] * lS[y];
+#endif
+        for (long cc = colptr[(size_t)r * CP + j]; cc < colptr[(size_t)r * CP + j + 1]; ++cc) {
+            const float sv = lS[col_y[cc]];
+            const long t = (long)col_c[cc] + cdl;
+            G += res[t] * sv;
+#if HESS
+            Hs += curv[t] * sv * sv;
+#endif
+        }
+#else
         for (int y = 0; y < My; ++y) {
             const size_t di = ((size_t)rs * My + y) * CP + j;
             G += res[di] * lS[y];
@@ -88,6 +130,7 @@ __kernel void pf_param_vjp(
             Hs += curv[di] * lS[y] * lS[y];
 #endif
         }
+#endif
         float f = norm_factor[kg] * (normalized ? 1.0f : intens[p]);
         if (use_kfac) f *= kfac[(long)kg * P + p];   // per-orientation ring factor, as pf_gen_evaluate
         const int a0 = axis_start[p], a1 = axis_start[p + 1];
@@ -102,11 +145,21 @@ __kernel void pf_param_vjp(
 #ifdef AXIS_THETA
                 const size_t cb = (((size_t)(r * S + s) * C + c) * S_eta + se) * 3;   // coords = u, no ring index
                 const size_t wb = (size_t)(r * S + s) * 3;
+#ifdef COORDS_FACTORED
+                float ux, uy, uz;
+                COORD_F(coords, r * S + s, (long)c * S_eta + se, ux, uy, uz)
+#else
                 const float ux = coords[cb], uy = coords[cb + 1], uz = coords[cb + 2];
+#endif
                 const float wx = w_rot[wb], wy = w_rot[wb + 1], wz = w_rot[wb + 2];
 #else
                 const size_t cb = ((((size_t)(r * S + s) * C + c) * S_eta + se) * P + p) * 3;
+#ifdef COORDS_FACTORED
+                float vx, vy, vz;
+                COORD_F(coords, r * S + s, ((long)c * S_eta + se) * P + p, vx, vy, vz)
+#else
                 const float vx = coords[cb], vy = coords[cb + 1], vz = coords[cb + 2];
+#endif
 #endif
                 for (int a = a0; a < a1; ++a) {
                     const size_t b = ((size_t)kg * A + a) * 3;

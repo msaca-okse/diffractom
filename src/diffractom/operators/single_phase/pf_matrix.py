@@ -254,6 +254,13 @@ class PFMatrixMixin:
         g = gen.generate(b0["k_start"], b0["K_batch"], forward=False)
         n_rows0 = R * b0["K_batch"]
         nnz0 = int(g["row_ptr_a"][n_rows0:n_rows0 + 1].get()[0])
+        prune_ratio = 1.0                       # set_pf_pruning: the share of the entries kept, from the first batch
+        if getattr(self, "_pf_keep", None) is not None and mode != "generated" and nnz0 > 0:
+            from ..cells import prune_csr
+            _, _, _, nnz0p = prune_csr(self.queue, g["row_ptr_a"], g["col_j"], g["val_a"], self._pf_keep, n_rows0,
+                                       int(b0["K_batch"]), CP, 0)
+            prune_ratio = nnz0p / nnz0
+        self.pf_prune_ratio = prune_ratio
         gen.release()
         fill = nnz0 / (R * b0["K_batch"] * CP)
         reason = None
@@ -283,8 +290,11 @@ class PFMatrixMixin:
         nb = len(self.batches)
         ptr_f = 4 * (R * CP + 1)  # forward row pointers of one batch
         ptr_a = [4 * (R * b["K_batch"] + 1) for b in self.batches]
-        both = sum(12 * n for n in nnz_est) + nb * ptr_f + sum(ptr_a)
-        adj = sum(6 * n for n in nnz_est) + sum(ptr_a)
+        both = sum(12 * prune_ratio * n for n in nnz_est) + nb * ptr_f + sum(ptr_a)
+        adj = sum(6 * prune_ratio * n for n in nnz_est) + sum(ptr_a)
+        if prune_ratio < 1.0:                   # the full batches are generated when asked: one batch of scratch
+            both += 12 * max(nnz_est)
+            adj += 12 * max(nnz_est)
         budget = np.inf if max_gb is None else max_gb * 1024**3
         gib = 1024**3
         self._pf_sizes = {"both_gb": both / gib, "adjoint_gb": adj / gib, "budget_gb": None if max_gb is None else max_gb}
@@ -319,7 +329,7 @@ class PFMatrixMixin:
         if store is not None:
             gen.allocate(max(n_cand))
             for ib, b in enumerate(self.batches):
-                if n_store is None and used + 6 * nnz_est[ib] + ptr_a[ib] > budget_store:
+                if n_store is None and used + 6 * prune_ratio * nnz_est[ib] + ptr_a[ib] > budget_store:
                     break
                 try:
                     g = gen.generate(b["k_start"], b["K_batch"], forward=(store == "both"))
@@ -331,6 +341,8 @@ class PFMatrixMixin:
                     if store == "both":
                         keep.update(row_ptr_f=g["row_ptr_f"].copy(), col_k=g["col_k"][:n].copy(),
                                     val_f=g["val_f"][:n].copy())
+                    if getattr(self, "_pf_keep", None) is not None:
+                        keep, nnz = self._prune_batch(keep, b["K_batch"])
                     self.queue.finish()  # NVIDIA allocates on first use: an allocation failure shows here
                 except cl.MemoryError:
                     # less memory than the budget assumed (e.g. a GPU shared with other processes): auto
@@ -360,13 +372,18 @@ class PFMatrixMixin:
             self.queue.finish()
         generated = [ib for ib in range(nb) if sparse_batches[ib] is None]
 
-        # scratch buffers for what happens in every call
-        if generated or store == "adjoint":
-            gen.allocate(max([n_cand[ib] for ib in generated], default=0),
+        # scratch buffers for what happens in every call (a pruned matrix: the full batches are generated when asked)
+        pruned = getattr(self, "_pf_keep", None) is not None and store is not None
+        if generated or store == "adjoint" or pruned:
+            if pruned:
+                generated_full = list(range(nb))
+            else:
+                generated_full = generated
+            gen.allocate(max([n_cand[ib] for ib in generated_full], default=0),
                          max(nnz_stored, default=0) if store == "adjoint" and self._pf_forward_csr else 0)
             self.pf_gen = gen
             # precomputed once: the candidate offsets of the generated batches (generate() skips its counting pass)
-            gb = [self.batches[ib] for ib in generated]
+            gb = [self.batches[ib] for ib in generated_full]
             if gb and gen.cache_bytes(gb) <= budget - used:
                 try:
                     gen.cache_counts(gb)
@@ -377,6 +394,7 @@ class PFMatrixMixin:
             self.pf_gen = None
 
         self.sparse_batches = sparse_batches
+        self.pf_pruned = pruned
         self.pf_mode = "generated" if generated else "sparse"
         n_st = nb - len(generated)
         self.pf_storage = "none" if n_st == 0 else store + (f", {n_st} of {nb} batches" if generated else "")
@@ -482,11 +500,46 @@ class PFMatrixMixin:
         self.get_pf_batches_for_material(K_batch=K_batch)
         self.allocate_coefficient_buffer(dense=False)
 
-    def _pf_batch(self, ib, forward):
+    def set_pf_pruning(self, keep):
+        """Store the sparse PF matrix only at the (angle, segment) columns keep (uint8 (N_Omega * N_seg,), e.g.
+        cells.pf_keep_mask(b, N_seg): those with counts, every column of the other angles); None: all columns.
+        Only the cell products (direct_cells_cl / adjoint_cells_cl on the cells of those counts) read the pruned
+        matrix; every other product, the periodic adjoints and the PF gradient get the full batches, generated in
+        each call. Rebuilds the PF matrix."""
+        if keep is None:
+            self._pf_keep = None
+        else:
+            keep = np.ascontiguousarray(keep, np.uint8).ravel()
+            if keep.size != int(self.N_Omega) * int(self.N_eta * self.N_peaks):
+                raise ValueError("keep must have N_Omega * N_seg entries")
+            self._pf_keep = clarray.to_device(self.queue, keep)
+            self._pf_keep_share = float(keep.mean())
+        if self.pf_mode in ("sparse", "generated") and getattr(self, "sparse_batches", None) is not None:
+            from ...differentiable.update import _rebuild
+            _rebuild(self, False, False)
+
+    def _prune_batch(self, keep, Kb):
+        """The stored CSRs of one batch without the columns outside self._pf_keep."""
+        from ..cells import prune_csr
+        R, CP = int(self.N_Omega), int(self.N_eta * self.N_peaks)
+        out = {}
+        ptr, col, val, nnz = prune_csr(self.queue, keep["row_ptr_a"], keep["col_j"], keep["val_a"], self._pf_keep,
+                                       R * int(Kb), int(Kb), CP, 0)
+        out.update(row_ptr_a=ptr, col_j=col, val_a=val)
+        if "row_ptr_f" in keep:
+            ptr, col, val, _ = prune_csr(self.queue, keep["row_ptr_f"], keep["col_k"], keep["val_f"], self._pf_keep,
+                                         R * CP, int(Kb), CP, 1)
+            out.update(row_ptr_f=ptr, col_k=col, val_f=val)
+        return out, nnz
+
+    def _pf_batch(self, ib, forward, full=True):
         """The sparse PF matrix of batch ib: stored, transposed from the stored adjoint CSR, or
-        generated (scratch buffers, valid until the next call)."""
+        generated (scratch buffers, valid until the next call). A pruned matrix (set_pf_pruning): the stored
+        pruned CSR only with full=False (the cell products), else the full batch, generated."""
         sb = self.sparse_batches[ib]
         b = self.batches[ib]
+        if sb is not None and full and getattr(self, "pf_pruned", False):
+            sb = None
         if sb is None:
             # the batch's own candidate count bounds the per-candidate passes (the scratch is sized for the largest)
             kn = getattr(self, "_batch_cand", {}).get(int(b["k_start"]))
@@ -496,11 +549,13 @@ class PFMatrixMixin:
             return self.pf_gen.transpose(sb, b["K_batch"])
         return sb
 
-    def _pf_batch_sub(self, ib, forward, m):
+    def _pf_batch_sub(self, ib, forward, m, full=True):
         """_pf_batch for the angles of subset m: (CSR, compact), compact if its rows are the subset's only
         (generated, or transposed from the stored adjoint CSR), else the stored CSR of all angles."""
         sb = self.sparse_batches[ib]
         b = self.batches[ib]
+        if sb is not None and full and getattr(self, "pf_pruned", False):
+            sb = None
         if sb is None:
             return self.pf_gen.generate(b["k_start"], b["K_batch"], forward=forward, sub=self._sub_omegas[m],
                                         cap=self._sub_caps[m][ib]), 1

@@ -310,8 +310,9 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
             src = Path(__file__).with_name("local_kernels.cl").read_text()
             prg = cl.Program(self.ctx, src).build(options=options)
             _LOCAL_KERNELS[key] = (prg, prg.local_radon_forward, prg.local_radon_backward, prg.local_pf_forward, prg.local_pf_adjoint,
-                                   prg.local_pf_adjoint_coop)
-        self._lprg, self._k_rf, self._k_rb, self._k_pff, self._k_pfa, self._k_pfa_coop = _LOCAL_KERNELS[key]
+                                   prg.local_pf_adjoint_coop, prg.local_pf_forward_cells, prg.local_pf_adjoint_cells)
+        (self._lprg, self._k_rf, self._k_rb, self._k_pff, self._k_pfa, self._k_pfa_coop, self._k_pff_cells,
+         self._k_pfa_cells) = _LOCAL_KERNELS[key]
         import os as _os
         # adjoint PF kernel: "auto" (cooperative where a tile has few patches, i.e. small orientation batches), "coop",
         # "chunked" (the earlier kernel: a work-item per patch)
@@ -483,11 +484,11 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
                               local=(lb["kptr"].data, lb["W"].data, lb["soff"].data, lb["off"].data,
                                      np.int32(self.N_Omega)))
 
-    def _pf_batch_for(self, ib, forward, subset):
-        """(CSR, compact) of batch ib for the full operator or subset m."""
+    def _pf_batch_for(self, ib, forward, subset, full=True):
+        """(CSR, compact) of batch ib for the full operator or subset m (full=False: a pruned matrix as stored)."""
         if subset is None:
-            return self._pf_batch(ib, forward=forward), 0
-        return self._pf_batch_sub(ib, forward, self._subset(subset))
+            return self._pf_batch(ib, forward=forward, full=full), 0
+        return self._pf_batch_sub(ib, forward, self._subset(subset), full=full)
 
     def _subset_projectors(self, subsets):
         """No projectors per subset: the strip kernels take the subset's angle list."""
@@ -533,6 +534,129 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
                 sb, compact = self._pf_batch_for(ib, False, subset)
                 self._pf_adjoint(lb, sb, self.batches[ib]["K_batch"], data, subset, compact)
             self._radon_backward(coeffs, lb, subset)
+
+    # ------------------------------------------------------------------ cell lists (sparse data)
+
+    cell_tile_lines = TY
+
+    def _cells_check(self, cells):
+        if cells.lines != TY or cells.R != int(self.N_Omega) or cells.My != int(self.My) or cells.CP != int(self.N_seg):
+            raise ValueError("this CellList was not built for this operator (operators.cells.cell_list(b, op))")
+
+    def _cells_rows(self, subset):
+        """(device angle list, number of angles, device rowmap (N_Omega,): compact row or -1) for all angles or subset m."""
+        om_host = np.arange(int(self.N_Omega)) if subset is None else np.asarray(self.omega_subsets[self._subset(subset)])
+        key = tuple(om_host.tolist())
+        if getattr(self, "_cells_rowmap_key", None) != key:
+            rm = np.full(int(self.N_Omega), -1, np.int32)
+            rm[om_host] = np.arange(len(om_host), dtype=np.int32)
+            self._cells_rowmap_key = key
+            self._cells_rowmap = clarray.to_device(self.queue, rm)
+            self._cells_om = clarray.to_device(self.queue, om_host.astype(np.int32))
+        return self._cells_om, len(om_host), self._cells_rowmap
+
+    def _cells_sino(self, Rs):
+        """The batch projections of Rs angles for the spot cell products: (Rs, My, K_batch_max) float32 (kept)."""
+        n = int(Rs) * int(self.My) * int(self.K_batch_max)
+        if getattr(self, "_csino", None) is None or self._csino.size < n:
+            self._csino = None
+            self._csino = clarray.empty(self.queue, (n,), np.float32)
+        return self._csino
+
+    def _spots_cells(self, ib, lb, cells, subset, mode, values=None, out=None, delta=None):
+        """The spot cell products of batch ib (mode 0: out += forward at the cells from the strips; 1 / 2: the
+        strips = adjoint of the cell values / of a periodic pattern)."""
+        sp = self.pf_spots
+        b = sp.batches[ib]
+        om, Rs, rowmap = self._cells_rows(subset)
+        sino = self._cells_sino(Rs)
+        My, Kmax = int(self.My), int(self.K_batch_max)
+        n_s = lb["n_strip"]
+        g_s = (-(-n_s // 256) * 256,)
+        strip_args = (self._strips.data, sino.data, lb["W"].data, lb["soff"].data, lb["off"].data, lb["pk"].data,
+                      np.int32(lb["n"]), np.int32(self.N_Omega), np.int32(My), np.int32(Kmax), np.int32(n_s),
+                      rowmap.data)
+        cl.enqueue_fill_buffer(self.queue, sino.data, np.float32(0), 0, 4 * Rs * My * Kmax)
+        if mode == 0:
+            sp.k_strips_sino(self.queue, g_s, (256,), *strip_args, np.int32(1), np.int32(0))
+        colptr, col_y, col_c = cells.columns()
+        CP = sp.C * sp.P
+        dummy = cells.ctile_d
+        sp.k_cells(self.queue, (-(-CP // 64) * 64, Rs), (64, 1), sino.data,
+                   (out if out is not None else dummy).data, (values if values is not None else dummy).data,
+                   b["bptr"].data, b["fk"].data, b["fa"].data, b["fc0"].data, b["fnr"].data, om.data,
+                   np.int32(My), np.int32(sp.C), np.int32(sp.P), np.int32(Kmax), np.int32(b["k0"]), np.int32(sp.nr),
+                   np.int32(b["LC"]), np.float32(sp.e_lo), np.float32(sp.de), np.int32(sp.full),
+                   colptr.data, col_y.data, col_c.data, (delta if delta is not None else dummy).data,
+                   np.int32(mode), self._alpha, *sp._spot_args())
+        if mode != 0:
+            sp.k_strips_sino(self.queue, g_s, (256,), *strip_args, np.int32(0), np.int32(mode == 2))
+
+    def direct_cells_cl(self, coeffs, cells, out, subset=None):
+        """out = (A coeffs) at the cells of `cells` (operators.cells.CellList) in place: the cells of all angles
+        (b.values' layout) or, subset=m, of the angles of omega subset m (their compact layout, cells.delta). Only
+        the PF products of listed cells are computed; no data-sized array."""
+        check_device(coeffs, self.coeff_shape, "coeffs")
+        self._cells_check(cells)
+        om_host = None if subset is None else self.omega_subsets[self._subset(subset)]
+        delta, n = cells.delta(om_host)
+        if out.size < n or out.dtype != np.float32:
+            raise ValueError(f"out must be float32 with at least {n} entries")
+        out[:n].fill(0.0)
+        R = int(self.N_Omega)
+        om, Rs = self._angles(subset)
+        for ib, lb in enumerate(self.local_batches):
+            if lb is None:
+                continue
+            self._radon_forward(coeffs, lb, subset)
+            if self.pf_mode == "spots":
+                self._spots_cells(ib, lb, cells, subset, 0, out=out, delta=delta)
+                continue
+            sb, compact = self._pf_batch_for(ib, True, subset, full=False)
+            Kb = self.batches[ib]["K_batch"]
+            self._k_pff_cells(self.queue, (LS_PF * Rs * self._n_tiles,), (LS_PF,), self._strips.data, *self._pf_args(lb),
+                              sb["row_ptr_f"].data, sb["col_k"].data, sb["val_f"].data, out.data, np.int32(R),
+                              np.int32(self.My), np.int32(self.N_seg), np.int32(Kb), np.int32(self._n_tiles),
+                              cl.LocalMemory(4 * TY * Kb), om.data, np.int32(compact), cells.ctile_d.data,
+                              cells.idx_d.data, delta.data)
+        return out
+
+    def adjoint_cells_cl(self, values, cells, coeffs, subset=None, periodic=False):
+        """coeffs = A^T d in place, d the data array that holds `values` at the cells of `cells` (layout as in
+        direct_cells_cl) and 0 elsewhere. periodic=True: d = values (N_seg,) on every detector line of the angles
+        (all, or those of subset m), e.g. the weight pattern w / g of the Poisson loss's linear term."""
+        check_device(coeffs, self.coeff_shape, "coeffs")
+        self._cells_check(cells)
+        if periodic:
+            if values.size != int(self.N_seg):
+                raise ValueError(f"periodic values must have N_seg = {self.N_seg} entries")
+            delta = cells.delta(None)[0]
+        else:
+            om_host = None if subset is None else self.omega_subsets[self._subset(subset)]
+            delta, n = cells.delta(om_host)
+            if values.size < n:
+                raise ValueError(f"values must have at least {n} entries")
+        R = int(self.N_Omega)
+        om, Rs = self._angles(subset)
+        for ib, lb in enumerate(self.local_batches):
+            if lb is None:
+                continue
+            cl.enqueue_fill_buffer(self.queue, self._strips.data, np.float32(0), 0, 4 * lb["n_strip"])
+            if self.pf_mode == "spots":
+                self._spots_cells(ib, lb, cells, subset, 2 if periodic else 1, values=values,
+                                  delta=None if periodic else delta)
+                self._radon_backward(coeffs, lb, subset)
+                continue
+            sb, compact = self._pf_batch_for(ib, False, subset, full=bool(periodic))
+            Kb = self.batches[ib]["K_batch"]
+            self._k_pfa_cells(self.queue, (LS_PA * Rs * self._n_tiles,), (LS_PA,), values.data, *self._pf_args(lb),
+                              sb["row_ptr_a"].data, sb["col_j"].data, sb["val_a"].data, self._strips.data, np.int32(R),
+                              np.int32(self.My), np.int32(self.N_seg), np.int32(Kb), np.int32(self._n_tiles), self._alpha,
+                              cl.LocalMemory(4 * TY * LS_PA), om.data, np.int32(compact), np.int32(self._jc_coop),
+                              cl.LocalMemory(4 * TY * self._jc_coop), cells.ctile_d.data, cells.idx_d.data, delta.data,
+                              np.int32(bool(periodic)))
+            self._radon_backward(coeffs, lb, subset)
+        return coeffs
 
     def direct(self, coeffs):
         """The forward operator, allocating its output: NumPy (n_coef,) -> NumPy (N_Omega, My, N_eta, N_rings), or pyopencl
@@ -610,7 +734,7 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
         for lb in getattr(self, "local_batches", None) or []:
             if lb is not None:
                 n += sum(v.nbytes for v in lb.values() if isinstance(v, clarray.Array))
-        for name in ("_strips", "_mask"):
+        for name in ("_strips", "_mask", "_csino"):
             a = getattr(self, name, None)
             if a is not None:
                 n += a.nbytes

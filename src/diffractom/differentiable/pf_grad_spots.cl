@@ -112,7 +112,12 @@ __kernel void spots_param_vjp(
     const int My, const int Kb, const int Kstride, const int k0, const int C, const int P, const int NR, const int LC,
     const float e_lo, const float de, const int full, const int flags,
     SPOT_ARGS, __local float *lS, __local int *lch, __local int *lca, __local int *lnb, __local float *lsc,
-    __local int *lpe, __global const int *omegas, const int use_om)
+    __local int *lpe, __global const int *omegas, const int use_om
+#ifdef CELLS
+    , __global const long *colptr, __global const ushort *col_y, __global const int *col_c, __global const long *cdelta,
+    __global const float *pwg, const int use_pwg, __global const float *pcurv, const int use_pc
+#endif
+    )
 {
     __local float red[LS];
     __local int lpre[LS];
@@ -123,6 +128,23 @@ __kernel void spots_param_vjp(
     const int r = use_om ? omegas[rs] : rs;
     const int CP = C * P;
     for (int y = lid; y < My; y += LS) lS[y] = sino[((size_t)rs * My + y) * Kstride + k];
+#ifdef CELLS
+    barrier(CLK_LOCAL_MEM_FENCE);
+    float ssum = 0.0f;
+    const long cdl = cdelta[rs];
+    if (use_pwg) {
+        float part = 0.0f;
+        for (int y = lid; y < My; y += LS) part += lS[y];
+        red[lid] = part;
+        barrier(CLK_LOCAL_MEM_FENCE);
+        for (int h = LS / 2; h > 0; h >>= 1) {
+            if (lid < h) red[lid] += red[lid + h];
+            barrier(CLK_LOCAL_MEM_FENCE);
+        }
+        ssum = red[0];
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+#endif
 
     // the active chunks, compacted in list order
     const int ea = aptr[k + 1];
@@ -186,6 +208,24 @@ __kernel void spots_param_vjp(
         __global const float *n = poles + ((size_t)kg * A + a) * 3;
         const float eta_c = e_lo + ((float)c + 0.5f) * de;
         float G = 0.0f, Hs = 0.0f;
+#ifdef CELLS
+        {
+            const int jj = c * P + p;
+            if (use_pwg) G = pwg[jj] * ssum;
+#if HESS
+            if (use_pc)
+                for (int y = 0; y < My; ++y) Hs += pcurv[(size_t)y * CP + jj] * lS[y] * lS[y];
+#endif
+            for (long cc = colptr[(size_t)r * CP + jj]; cc < colptr[(size_t)r * CP + jj + 1]; ++cc) {
+                const float sv = lS[col_y[cc]];
+                const long t = (long)col_c[cc] + cdl;
+                G += res[t] * sv;
+#if HESS
+                Hs += curv[t] * sv * sv;
+#endif
+            }
+        }
+#else
         for (int y = 0; y < My; ++y) {
             const size_t di = ((size_t)rs * My + y) * CP + (size_t)c * P + p;
             G += res[di] * lS[y];
@@ -193,6 +233,7 @@ __kernel void spots_param_vjp(
             Hs += curv[di] * lS[y] * lS[y];
 #endif
         }
+#endif
         float dq[8];
         spot_entry_grad(dq, sg * n[0], sg * n[1], sg * n[2], ax_th[a], ax_ct[a], sig, sinv, lsc[j], r, eta_c, de,
                         full, flags, frames, ow, dfe, dft1, dft2);

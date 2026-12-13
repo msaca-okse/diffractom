@@ -28,8 +28,52 @@ def _rotate_axes(rot, axes, block=2000):
     return out
 
 
+COORDS_STORED_MAX_GB = 1.0   # coords_storage "auto": the probed directions of every node stored up to this size,
+                             # above it factored (rotation per omega node x direction per eta node and ring)
+
+
 class GeometryMixin:
     """Methods of SinglePhaseForwardOperator (see there for the attributes they use)."""
+
+    coords_storage = "auto"      # "auto", "stored" or "factored" (see coords_options)
+
+    def _coords_sizes(self):
+        n_rs = int(self.N_Omega) * int(self.N_Omega_subdivisions)
+        n_dir = int(self.N_eta) * int(self.N_eta_subdivisions) * (1 if self.reflection_two_theta else int(self.N_peaks))
+        return n_rs, n_dir
+
+    @property
+    def coords_factored(self):
+        """True when the kernels form each node's probed direction as R(omega node) d(eta node, ring) from two small
+        tables instead of reading it from a stored (omega node, eta node, ring) table: coords_storage "factored", or
+        "auto" with the stored table above COORDS_STORED_MAX_GB (a refinement's finer quadrature at fine binning:
+        3.4 GB on ID11 alumina at 0.5 x 0.25 deg). The same directions up to float32 rounding (the stored table is
+        computed in float64)."""
+        mode = getattr(self, "coords_storage", "auto")
+        if mode not in ("auto", "stored", "factored"):
+            raise ValueError("coords_storage must be 'auto', 'stored' or 'factored'")
+        n_rs, n_dir = self._coords_sizes()
+        key = (mode, n_rs, n_dir)
+        if getattr(self, "_coords_key", None) != key:      # decided once per quadrature (kernels built with it)
+            self._coords_key = key
+            self._coords_fact = mode == "factored" or (
+                mode == "auto" and 12 * n_rs * n_dir > COORDS_STORED_MAX_GB * 1024 ** 3)
+        return self._coords_fact
+
+    @property
+    def coords_options(self):
+        """Compile options of the PF kernels for the probed directions (empty: the stored table)."""
+        if not self.coords_factored:
+            return []
+        return ["-DCOORDS_FACTORED", f"-DCOORDS_ROT_OFF={3 * self._coords_sizes()[1]}L"]
+
+    def _store_factored(self, Rmats, dirs):
+        """coords_gpu = [directions (n_dir, 3) | rotations (n_rs, 3, 3)] in float32 (COORDS_FACTORED)."""
+        n_rs, n_dir = self._coords_sizes()
+        d = np.asarray(dirs, np.float32).reshape(-1)
+        assert d.size == 3 * n_dir and len(Rmats) == n_rs
+        self.coords_cpu = np.concatenate([d, np.asarray(Rmats, np.float32).reshape(-1)])
+        self.coords_gpu = clarray.to_device(self.queue, self.coords_cpu)
 
     def support_mask(self):
         """(Ny, Nx) bool mask of the pixels inside the field of view at every projection angle."""
@@ -73,17 +117,27 @@ class GeometryMixin:
             # form v = cos(theta) u - sin(theta) w with the Bragg angle of each pole axis
             dirs_zero = (np.cos(eta_angles_2d)[..., np.newaxis] * det_dir_origin[np.newaxis, np.newaxis, :]
                          + np.sin(eta_angles_2d)[..., np.newaxis] * det_dir_pos90[np.newaxis, np.newaxis, :])
+            self.w_cpu = np.asarray(np.einsum('oij,i->oj', Rmats, p_direction_0), dtype=np.float32, order="C")
+            self.w_gpu = clarray.to_device(self.queue, self.w_cpu)
+            if self.coords_factored:
+                self._store_factored(Rmats, dirs_zero)
+                return
             self.coords_cpu = np.asarray(np.einsum('oij,esi->oesj', Rmats, dirs_zero).reshape(
                 self.N_Omega, self.N_Omega_subdivisions, self.N_eta, S_eta, 3), dtype=np.float32, order="C")
             self.coords_gpu = clarray.to_device(self.queue, self.coords_cpu)
-            self.w_cpu = np.asarray(np.einsum('oij,i->oj', Rmats, p_direction_0), dtype=np.float32, order="C")
-            self.w_gpu = clarray.to_device(self.queue, self.w_cpu)
             return
 
         # (N_Omega, N_Omega_sub, N_eta, S_eta, N_peaks, 3), filled peak by peak in float32 (no float64 stack of all
         # peaks). The rotation as the sum over i of R[o, i, j] d[e, s, i]: in float64 bitwise einsum('oij,esi->oesj')
         # (checked at fine binning, 2026-12-11) and twice as fast
         n_peaks = len(self.two_theta_peaks)
+        if self.coords_factored:
+            d0 = (np.cos(eta_angles_2d)[..., np.newaxis] * det_dir_origin[np.newaxis, np.newaxis, :]
+                  + np.sin(eta_angles_2d)[..., np.newaxis] * det_dir_pos90[np.newaxis, np.newaxis, :])
+            dirs = np.stack([d0 * np.cos(tt / 2.0) - np.sin(tt / 2.0) * p_direction_0 for tt in self.two_theta_peaks],
+                            axis=2)                                    # (N_eta, S_eta, P, 3)
+            self._store_factored(Rmats, dirs)
+            return
         coords_cpu = np.empty((self.N_Omega, self.N_Omega_subdivisions, self.N_eta, S_eta, n_peaks, 3), np.float32)
         for p, tt in enumerate(self.two_theta_peaks):
             twothetahalf = tt / 2.0

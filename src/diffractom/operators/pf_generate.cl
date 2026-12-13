@@ -85,9 +85,18 @@ inline float pf_entry(__global const float *coords, __global const float *poles,
 #else
             long coord_base = ((((long)(r * S + s) * C + c) * S_eta + se) * P + p) * 3;  // 64 bit: many nodes
 #endif
+#ifdef COORDS_FACTORED
+            float vx, vy, vz;
+#ifdef AXIS_THETA
+            COORD_F(coords, r * S + s, (long)c * S_eta + se, vx, vy, vz)
+#else
+            COORD_F(coords, r * S + s, ((long)c * S_eta + se) * P + p, vx, vy, vz)
+#endif
+#else
             float vx = coords[coord_base + 0];
             float vy = coords[coord_base + 1];
             float vz = coords[coord_base + 2];
+#endif
 #ifdef QUAD_WEIGHTED
             float w_node = 0.0f;
 #endif

@@ -1110,3 +1110,98 @@ __kernel void spots_scatter_strips(__global const float *strips, __global float 
     sT[((size_t)rl * Kb + k) * MyP + y] = v;
 }
 #endif
+
+
+// ---------------------------------------------------------------------------------------------------------------
+// Cell lists (operators/cells.py): the column view lists the cells of (angle r, segment j) (colptr over r * C P + j,
+// col_y the line, col_c the global position; a cell's value at col_c + cdelta[rs]). sino[(rs * My + y) * Kstride + k]:
+// the batch's projections of the listed angles (row rs = angle omegas[rs]).
+//   mode 0: out[c + dl] += sum over the chunks covering (r, c, p): entry * sino[rs, y, k]              (forward)
+//   mode 1: sino[rs, y, k] += alpha * entry * v[c + dl] over the cells                                (adjoint)
+//   mode 2: sino[rs, 0, k] += alpha * entry * v[j] over every segment (a pattern on every line; the caller spreads
+//           row 0 over the lines)
+// The chunks and entries are those of spots_forward (the same function), so the adjoint is the forward's transpose.
+inline void spots_atomic_add(volatile __global float *p, const float v) {
+    union { unsigned int u; float f; } old, nw;
+    do { old.f = *p; nw.f = old.f + v; } while (atomic_cmpxchg((volatile __global unsigned int *)p, old.u, nw.u) != old.u);
+}
+__kernel void spots_cells(
+    __global float *sino, __global float *out, __global const float *v,
+    __global const int *bptr, __global const int *fk, __global const ushort *fa, __global const short *fc0,
+    __global const uchar *fnr, __global const int *omegas,
+    const int My, const int C, const int P, const int Kstride, const int k0, const int NR, const int LC,
+    const float e_lo, const float de, const int full,
+    __global const long *colptr, __global const ushort *col_y, __global const int *col_c, __global const long *cdelta,
+    const int mode, const float alpha,
+    SPOT_ARGS)
+{
+    const int j = get_global_id(0);
+    const int rs = get_global_id(1);
+    if (j >= C * P) return;
+    const int r = omegas[rs];
+    long cb = 0, ce = 0;
+    if (mode != 2) {
+        cb = colptr[(size_t)r * C * P + j]; ce = colptr[(size_t)r * C * P + j + 1];
+        if (cb == ce) return;
+    }
+    const long dl = mode != 2 ? cdelta[rs] : 0;
+    const int c = j / P, p = j % P;
+    const float eta_c = e_lo + ((float)c + 0.5f) * de;
+    const float pv = mode == 2 ? alpha * v[j] : 0.0f;
+    if (mode == 2 && pv == 0.0f) return;
+    int w0[2], w1[2], nw;
+    if (LC < 0) { w0[0] = -32768; w1[0] = 32767; nw = 1; }
+    else if (!full) { w0[0] = c - LC; w1[0] = c + LC; nw = 1; }
+    else if (c - LC < 0) { w0[0] = 0; w1[0] = c + LC; w0[1] = c - LC + C; w1[1] = C - 1; nw = 2; }
+    else if (c + LC >= C) { w0[0] = c - LC; w1[0] = C - 1; w0[1] = 0; w1[1] = c + LC - C; nw = 2; }
+    else { w0[0] = c - LC; w1[0] = c + LC; nw = 1; }
+    for (int d = 0; d < NR; ++d) {
+        const int rl = r - d;
+        if (rl < 0) break;
+        const int b0 = bptr[rl * P + p], b1 = bptr[rl * P + p + 1];
+        for (int w = 0; w < nw; ++w) {
+            for (int i = lower_bound_s(fc0, b0, b1, w0[w]); i < b1 && (int)fc0[i] <= w1[w]; ++i) {
+                if (d >= (int)fnr[i]) continue;
+                const int k = fk[i];
+                const int as = fa[i];
+                spot_t sp;
+                spot_setup(&sp, k0 + k, as & 0x7fff, as >> 15, r, P, SPOT_PASS);
+                if (!sp.active) continue;
+                const float e = spot_entry(&sp, eta_c, de, full);
+                if (e == 0.0f) continue;
+                if (mode == 2) {
+                    spots_atomic_add(sino + (size_t)rs * My * Kstride + k, pv * e);
+                    continue;
+                }
+                for (long cc = cb; cc < ce; ++cc) {
+                    const size_t si = ((size_t)rs * My + col_y[cc]) * Kstride + k;
+                    const long t = (long)col_c[cc] + dl;
+                    if (mode == 0) out[t] += e * sino[si];
+                    else spots_atomic_add(sino + si, alpha * e * v[t]);
+                }
+            }
+        }
+    }
+}
+
+// local basis: sino[rs, s, pk[p]] (+)= strips[soff[p] + a * W[p] + i], s = off[p * R + a] + i inside the detector, for the
+// angles a with rowmap[a] = rs >= 0 (to_sino = 1: strips -> sino, atomic; 0: sino -> strips, every strip bin of
+// those angles written; bcast: sino row (rs, 0) for every line)
+__kernel void spots_strips_sino(__global float *strips, __global float *sino, __global const int *W,
+                                __global const int *soff, __global const int *off, __global const int *pk,
+                                const int NP, const int R, const int My, const int Kstride, const int n,
+                                __global const int *rowmap, const int to_sino, const int bcast)
+{
+    const int i = get_global_id(0);
+    if (i >= n) return;
+    int lo = 0, hi = NP - 1;
+    while (lo < hi) { const int mid = (lo + hi + 1) / 2; if (soff[mid] <= i) lo = mid; else hi = mid - 1; }
+    const int p = lo, rem = i - soff[p], a = rem / W[p], jj = rem - a * W[p];
+    const int rs = rowmap[a];
+    if (rs < 0) return;
+    const int s = off[p * R + a] + jj;
+    const int inside = s >= 0 && s < My;
+    const size_t si = ((size_t)rs * My + (bcast ? 0 : s)) * Kstride + pk[p];
+    if (to_sino) { if (inside) spots_atomic_add(sino + si, strips[i]); }
+    else strips[i] = inside ? sino[si] : 0.0f;
+}

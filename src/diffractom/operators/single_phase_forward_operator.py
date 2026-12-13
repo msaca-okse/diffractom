@@ -368,7 +368,7 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         self.k = build_pf_kernels(self.ctx, spmm_ty=SPMM_TY)
         if self.reflection_two_theta:
             self.pf_cut_options = self.pf_cut_options + ["-DAXIS_THETA"]
-        self.pf_prg = build_pf_program(self.ctx, self.pf_cut_options + self.quad_options)
+        self.pf_prg = build_pf_program(self.ctx, self.pf_cut_options + self.quad_options + self.coords_options)
         self.pfpoles_kernel = cl.Kernel(self.pf_prg, "pfmatrix_eval_poles")
 
 

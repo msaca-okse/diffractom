@@ -63,6 +63,12 @@ def _weights(regs, algorithm, tree=False):
 def _check_loss(loss, algorithm):
     if not isinstance(loss, Loss):
         raise TypeError(f"{algorithm}: the loss must be Poisson, Huber or LeastSquares, not {type(loss).__name__}")
+    from .sparse_counts import SparseCounts
+    if not isinstance(loss, Poisson) and isinstance(getattr(loss, "b", None), SparseCounts):
+        import warnings
+        warnings.warn(f"{algorithm} with {type(loss).__name__}: least squares and Huber need the residual at every cell, "
+                      "so SparseCounts are expanded to a dense array (only the Poisson loss runs on the counted cells)",
+                      stacklevel=3)
 
 
 def _loss_kind(loss):
@@ -183,6 +189,13 @@ class FISTA(_Solver):
         self.power_iterations = power_iterations
         l1, tv, _ = _weights(self.regularizers, "FISTA")
         self._tv = tv
+        from .sparse_counts import SparseCounts
+        if isinstance(getattr(loss, "b", None), SparseCounts):
+            import warnings
+            warnings.warn("FISTA has no sparse path (its step metric needs the curvature at every cell): the counts "
+                          f"are expanded to a dense {loss.b.shape} array ({4 * np.prod(loss.b.shape) / 1024**3:.2f} GB "
+                          "float32 per data-sized array). OSEM, SPDHG and PDHG work on the counted cells.",
+                          stacklevel=2)
         if isinstance(loss, Poisson):
             from .fista_poisson import FISTAPoisson
             self.engine = FISTAPoisson(operator, prox_kind="nonneg_l1" if l1 else "nonneg", lam=l1, support=support,
@@ -278,6 +291,14 @@ class PDHG(_Solver):
         self._tv = tv
         prox_kind = "nonneg_l1" if l1 else "nonneg"
         from .pdhg_poisson import PDHGPoisson
+        from .sparse_counts import SparseCounts
+        if isinstance(loss, Poisson) and isinstance(loss.b, SparseCounts):
+            # counts stored sparsely: PDHG = SPDHG with one subset (all fitted angles), on the cells with counts
+            from .spdhg_sparse import SparseSPDHG
+            rows = loss.fitted_rows() if loss.rows is not None else np.arange(int(operator.N_Omega))
+            self.engine = SparseSPDHG(operator, subsets=[np.asarray(rows)], lam=l1, support=support,
+                                      eps_counts=loss.eps_counts, rho=rho, tv=tv)
+            return
         if isinstance(loss, Poisson):
             self.engine = PDHGPoisson(operator, prox_kind=prox_kind, lam=l1, support=support,
                                       eps_counts=loss.eps_counts, rho=rho, tv=tv)
@@ -303,6 +324,10 @@ class PDHG(_Solver):
         """n_iter iterations from x0 (default zeros); returns x. run_options: verbose, diagnostics_interval, callback,
         state."""
         x0 = _zeros(self.op) if x0 is None else x0
+        if type(self.engine).__name__ == "SparseSPDHG":
+            return self.engine.run(x0, self.loss.b, n_iter, weights=self.loss.weights, gain=self.loss.gain,
+                                   background=self.loss.background, verbose=run_options.get("verbose", 0),
+                                   callback=run_options.get("callback"))
 
         def run(x):
             return self.engine.run(x, self.loss.b, n_iter, weights=self.loss.solver_weights(),
@@ -328,7 +353,7 @@ class SPDHG(_Solver):
     subsets : the number of interleaved angle subsets (of the loss's fitted rows), or a list of angle-index arrays.
     rho : "auto" (as PDHG's) or sigma / tau.
     options : passed to SPDHGPoisson (seed, resident, tv_prob).
-    Poisson loss with b given as SparseCounts: SparseSPDHG on the cells with counts (L1 only, no TV).
+    Poisson loss with b given as SparseCounts: SparseSPDHG on the cells with counts (L1 and / or TV; no TreeTV).
 
     run(n_epochs, x0=None) -> x
     """
@@ -344,12 +369,12 @@ class SPDHG(_Solver):
         from .sparse_counts import SparseCounts
         if isinstance(loss, Poisson) and isinstance(loss.b, SparseCounts):
             # counts stored sparsely: the SPDHG on the cells with counts (optimization.spdhg_sparse)
-            if tv:
-                raise NotImplementedError("SPDHG with sparse counts (SparseCounts): no TV yet; give b dense")
+            if tree is not None:
+                raise NotImplementedError("SPDHG with sparse counts (SparseCounts): TreeTV is not available; use TV")
             from .spdhg_sparse import SparseSPDHG
-            opts = {k: v for k, v in options.items() if k == "seed"}
+            opts = {k: v for k, v in options.items() if k in ("seed", "cells")}
             self.engine = SparseSPDHG(operator, subsets=_subsets(loss, subsets), lam=l1, support=support,
-                                      eps_counts=loss.eps_counts, rho=rho, **opts)
+                                      eps_counts=loss.eps_counts, rho=rho, tv=tv, **opts)
             return
         from .spdhg_poisson import SPDHGPoisson
         extra = {"eps_counts": loss.eps_counts} if isinstance(loss, Poisson) else \
@@ -405,14 +430,16 @@ class OSEM(_Solver):
     (optimization.osem_poisson). The weights enter per subset as weight / M (the same objective as the other
     solvers).
 
-    subsets : the number of interleaved angle subsets (of the loss's fitted rows), a list of angle-index arrays, or
-        None (MLEM over the fitted angles).
+    subsets : the number of interleaved angle subsets (of the loss's fitted rows; default 2, 8 before 2026-12-11), a
+        list of angle-index arrays, or None (MLEM over the fitted angles). On five ID11 datasets 2 subsets reached a
+        lower held-out deviance than 8 at the same epochs (alumina 109.2 vs 114.6); the per-subset arrays are 4x
+        larger (alumina 0.5 x 0.25 deg: peak GPU 26.7 vs 24.8 GB in a full refinement).
     options : passed to OSEMPoisson
         (seed, store_sensitivities, resident, tv_niter, compact, data_storage). Memory is planned before the run:
         the subset sensitivities that fit are stored, x is streamed from host memory when it does not fit on the GPU
         (see optimization.osem_poisson).
     Poisson loss with b given as SparseCounts (optimization.sparse_counts): EM on the cells with counts only
-    (SparseOSEM; L1 only, no TV): the data stay sparse on the GPU, for binnings whose dense arrays do not fit.
+    (SparseOSEM; L1 and / or TV): the data stay sparse on the GPU, for binnings whose dense arrays do not fit.
     Measured on ID11 ring data (2026-12-11): at equal epochs OSEM reached 15-26 % lower held-out deviance than SPDHG,
     and M = 1-2 subsets beat M = 8.
 
@@ -421,7 +448,7 @@ class OSEM(_Solver):
     algorithm = "OSEM"
     _diag_default = "none (final_f computed on access)"
 
-    def __init__(self, operator, loss, regularizer=None, *, subsets=8, support="fov", **options):
+    def __init__(self, operator, loss, regularizer=None, *, subsets=2, support="fov", **options):
         super().__init__(operator, loss, regularizer, support=support)
         _check_loss(loss, "OSEM")
         self._subsets_requested, self._options = subsets, dict(options)
@@ -432,14 +459,12 @@ class OSEM(_Solver):
         if isinstance(loss, Poisson) and isinstance(loss.b, SparseCounts):
             # counts stored sparsely: EM on the cells with counts (optimization.spdhg_sparse.SparseOSEM); MLEM =
             # one subset of the fitted angles
-            if tv:
-                raise NotImplementedError("OSEM with sparse counts (SparseCounts): no TV yet; give b dense")
             from .spdhg_sparse import SparseOSEM
             subs = _subsets(loss, subsets) if subsets is not None else \
                 [loss.fitted_rows() if loss.rows is not None else np.arange(operator.N_Omega)]
-            opts = {k: v for k, v in options.items() if k == "seed"}
+            opts = {k: v for k, v in options.items() if k in ("seed", "cells", "tv_niter")}
             self.engine = SparseOSEM(operator, subsets=subs, lam=l1, support=support, eps_counts=loss.eps_counts,
-                                     **opts)
+                                     tv=tv, **opts)
             return
         extra = {"eps_counts": loss.eps_counts} if isinstance(loss, Poisson) else \
             {"loss": _loss_kind(loss), "huber_delta": loss.huber_delta}
