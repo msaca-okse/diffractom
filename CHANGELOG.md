@@ -46,6 +46,16 @@
   `Poisson(SparseCounts)` run on those cells (empty cells through the sensitivity), for binnings whose dense data
   do not fit: ID11 alumina at 0.5 x 0.25 deg (2.1e9 cells, 22 % nonzero) fits and refines in 25 GB.
 - `OrientationRefiner(..., subsets=M)` works over angle subsets (compact residual and curvature).
+- Cell lists: the local-basis and the `(K, Ny, Nx)` operators evaluate the forward, the adjoint and the periodic
+  adjoints (sums over the empty cells) at the counted cells only (`cells="auto"`). `OSEM`, `SPDHG` and
+  `OrientationRefiner` on `SparseCounts` then hold no data-sized array: the refinement at fine binning goes from GBs to
+  MBs. Full-resolution ID11 fits (every translation, 0.25 deg rotation bins) run in 4-30 GB.
+- `TV` with sparse counts (SPDHG) and with the local basis (neighbours through the shared voxels).
+- `PDHG(op, Poisson(SparseCounts))` runs as SPDHG with one subset; `FISTA` and Huber / least squares warn that they
+  expand sparse counts to dense data.
+- `op.set_pf_pruning(keep)`: the stored sparse PF only at the (angle, segment) columns with counts.
+- Probed directions are factored above 1 GB (`coords_storage="auto"`): two small tables instead of one
+  (rotation node, eta node, ring) table; bitwise unchanged below.
 - `EventBuilder.add_imaged11_scan`: ImageD11 sparse (segmented) files into raw-detector events. ImageD11 drops pixels
   at or below its threshold; they are read as zero counts, which biases a fitted background low.
 
