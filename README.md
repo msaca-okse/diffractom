@@ -1,14 +1,14 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/_static/logo/wordmark_dark.webp">
-    <img alt="diffractom: 3D texture reconstruction for diffraction data" src="docs/_static/logo/wordmark_light.webp" width="620">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/msaca-okse/diffractom/main/docs/_static/logo/wordmark_dark.webp">
+    <img alt="diffractom: 3D texture reconstruction for diffraction data" src="https://raw.githubusercontent.com/msaca-okse/diffractom/main/docs/_static/logo/wordmark_light.webp" width="620">
   </picture>
 </p>
 
 <p align="center">
   <a href="https://msaca-okse.github.io/diffractom/"><img alt="Documentation" src="https://img.shields.io/badge/docs-msaca--okse.github.io-8c2981"></a>
   <a href="https://doi.org/10.5281/zenodo.20431766"><img alt="DOI 10.5281/zenodo.20431766" src="https://zenodo.org/badge/DOI/10.5281/zenodo.20431766.svg"></a>
-  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <a href="https://github.com/msaca-okse/diffractom/blob/main/LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-blue">
   <img alt="GPU: OpenCL" src="https://img.shields.io/badge/GPU-OpenCL-8c2981">
 </p>
@@ -21,7 +21,7 @@ rocks of several minerals. It runs on one GPU (OpenCL); the coefficients can be 
 number of orientations and voxels is not limited by GPU memory.
 
 <p align="center">
-  <img alt="Animation: a small aluminum rod turns and steps across a pencil beam; the detector shows the measured diffraction pattern of each rotation angle and beam position" src="https://github.com/msaca-okse/diffractom-media/releases/download/docs-media/acquisition.webp" width="860">
+  <img alt="Animation: a small aluminum rod turns and steps across a pencil beam; the detector shows the measured diffraction pattern of each rotation angle and beam position" src="https://raw.githubusercontent.com/msaca-okse/diffractom-media/main/readme/acquisition.webp" width="860">
 </p>
 
 <p align="center">
@@ -49,8 +49,8 @@ Each detector image is integrated over azimuthal bins η of every diffraction ri
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://github.com/msaca-okse/diffractom-media/releases/download/docs-media/unroll_dark.webp">
-    <img alt="Animation: a detector image unrolls into azimuth and scattering angle, and each ring window becomes one band of intensities along the azimuth" src="https://github.com/msaca-okse/diffractom-media/releases/download/docs-media/unroll_light.webp" width="860">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/msaca-okse/diffractom-media/main/readme/unroll_dark.webp">
+    <img alt="Animation: a detector image unrolls into azimuth and scattering angle, and each ring window becomes one band of intensities along the azimuth" src="https://raw.githubusercontent.com/msaca-okse/diffractom-media/main/readme/unroll_light.webp" width="860">
   </picture>
 </p>
 
@@ -64,8 +64,8 @@ basis per voxel work as well.
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://github.com/msaca-okse/diffractom-media/releases/download/docs-media/odf_basis_dark.webp">
-    <img alt="Animation: the bulk orientation distribution in the Rodrigues fundamental zone, from a uniform grid to the few regions where the sample's orientations lie" src="https://github.com/msaca-okse/diffractom-media/releases/download/docs-media/odf_basis_light.webp" width="860">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/msaca-okse/diffractom-media/main/readme/odf_basis_dark.webp">
+    <img alt="Animation: the bulk orientation distribution in the Rodrigues fundamental zone, from a uniform grid to the few regions where the sample's orientations lie" src="https://raw.githubusercontent.com/msaca-okse/diffractom-media/main/readme/odf_basis_light.webp" width="860">
   </picture>
 </p>
 
@@ -77,15 +77,15 @@ the beam at every translation. A solver then fits non-negative coefficients to t
 with the Poisson loss.
 
 <p align="center">
-  <img alt="Animation of 100 SPDHG epochs: the rod with the orientation map of the measured slice, the map in 2D, and the predicted against the measured data of one ring at one beam position" src="https://github.com/msaca-okse/diffractom-media/releases/download/docs-media/fitting_odfs.webp" width="860">
+  <img alt="Animation of 100 SPDHG epochs: the rod with the orientation map of the measured slice, the map in 2D, and the predicted against the measured data of one ring at one beam position" src="https://raw.githubusercontent.com/msaca-okse/diffractom-media/main/readme/fitting_odfs.webp" width="860">
 </p>
 
 ## Example: deformed aluminum
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://github.com/msaca-okse/diffractom-media/releases/download/docs-media/al1050_odfs_dark.webp">
-    <img alt="Al1050 deformed 15 %: orientation map of the reconstructed slice with the lattice orientations of selected grains" src="https://github.com/msaca-okse/diffractom-media/releases/download/docs-media/al1050_odfs_light.webp" width="760">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/msaca-okse/diffractom-media/main/readme/al1050_odfs_dark.webp">
+    <img alt="Al1050 deformed 15 %: orientation map of the reconstructed slice with the lattice orientations of selected grains" src="https://raw.githubusercontent.com/msaca-okse/diffractom-media/main/readme/al1050_odfs_light.webp" width="760">
   </picture>
 </p>
 
@@ -94,7 +94,7 @@ in 3000 frames (binned to 500 rotation steps), 360 azimuthal bins and 14 rings, 
 The basis comes from the bulk ODF (4 levels from 4° to 0.5°): its support above 3 % of the maximum, thinned to
 0.4°, gives 34 845 orientations, each a Gaussian with a standard deviation of 0.4°. 100 SPDHG epochs with the Poisson
 loss took 39 minutes on one V100 (with a snapshot after every epoch for the animation).
-[`examples/al1050_odf_basis`](examples/al1050_odf_basis) runs the same pipeline on the published data with lighter
+[`examples/al1050_odf_basis`](https://github.com/msaca-okse/diffractom/tree/main/examples/al1050_odf_basis) runs the same pipeline on the published data with lighter
 settings (250 rotation steps, an ODF down to 1°, 30 SPDHG epochs) and then refines the orientation and width of every
 kernel with the differentiable forward model; about 17 minutes on a V100.
 
@@ -270,15 +270,15 @@ The documentation at **[msaca-okse.github.io/diffractom](https://msaca-okse.gith
 [user guide](https://msaca-okse.github.io/diffractom/user-guide/index.html) (the geometry and the scan, preparing the data, orientation bases, losses, regularizers and solvers; then held-out
 evaluation, refinement, structure factors, several phases, GPU memory, the derivatives of the forward model and the
 experimental parts), the
-[tutorials](https://msaca-okse.github.io/diffractom/tutorials/index.html) (the notebooks of [`examples/`](examples/) with their outputs) and the
+[tutorials](https://msaca-okse.github.io/diffractom/tutorials/index.html) (the notebooks of [`examples/`](https://github.com/msaca-okse/diffractom/tree/main/examples) with their outputs) and the
 [API reference](https://msaca-okse.github.io/diffractom/api/index.html). It is built from this repository at every push to `main`.
 
 Speed: a FISTA iteration with 10 000 orientations on a 120 × 120 grid (360 rotation steps, 360 azimuthal bins,
-14 rings) takes 0.36 s on one NVIDIA A40, with 100 000 orientations 3.5 s ([benchmarks](benchmarks/RESULTS.md)).
+14 rings) takes 0.36 s on one NVIDIA A40, with 100 000 orientations 3.5 s ([benchmarks](https://github.com/msaca-okse/diffractom/blob/main/benchmarks/RESULTS.md)).
 
 ## Citing
 
-If you use diffractom, please cite the software ([CITATION.cff](CITATION.cff), concept DOI
+If you use diffractom, please cite the software ([CITATION.cff](https://github.com/msaca-okse/diffractom/blob/main/CITATION.cff), concept DOI
 [10.5281/zenodo.20431766](https://doi.org/10.5281/zenodo.20431766)).
 
 ## License

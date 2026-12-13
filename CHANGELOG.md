@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0.post1: README on PyPI
+
+- The README's images load on PyPI (and on phones): the media come from raw files in diffractom-media instead of
+  release downloads, the logo and links are absolute, and the PyPI copy uses smaller versions of the large
+  animations and links its section anchors to GitHub. No code changes.
+
 ## 0.5.0: pip install diffractom, sparse counts, OSEM refits
 
 ### Install from PyPI

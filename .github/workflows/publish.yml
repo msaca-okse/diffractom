@@ -28,6 +28,7 @@ jobs:
           python-version: "3.11"
       - name: Build the wheel and the sdist
         run: |
+          python .github/pypi_readme.py
           python -m pip install --upgrade build twine
           python -m build
           python -m twine check --strict dist/*
