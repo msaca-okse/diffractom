@@ -146,7 +146,7 @@ class Poisson(Loss):
 
     def best_scale(self, prediction, rows="fitted"):
         """The global scale s that minimizes this deviance of s * prediction over `rows` (default: the fitted
-        angles; evaluation.poisson_best_scale). After a solve: x *= loss.best_scale(op.direct(x))."""
+        angles; evaluation.poisson_best_scale). After a solve: ``x *= loss.best_scale(op.direct(x))``."""
         from ..evaluation import poisson_best_scale
         return poisson_best_scale(self.b, prediction, gain=self.gain, weights=self.weights,
                                   background=self.background, rows=self._rows_for(rows), eps_counts=self.eps_counts)

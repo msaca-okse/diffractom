@@ -1,3 +1,7 @@
+---
+orphan: true
+---
+
 # diffractom for agents: choosing a pipeline
 
 *Skeleton (2026-12-14). Sections marked TODO are not filled yet; each says what will fill it.*

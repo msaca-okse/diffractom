@@ -127,7 +127,7 @@ def poisson_best_scale(b, mu, gain=None, weights=None, background=None, rows=Non
 
     Solvers stop with the overall scale of x off its optimum (SPDHG on the ID11 datasets, 2026-12-10: 1.27 on a Ni
     superalloy, held-out deviance -5 %; -18 % on NMC), and this scalar, chosen on the fitted angles, removes that
-    without a tunable parameter: x *= poisson_best_scale(b, A x, ..., rows=fitted). Returns a float (1.0 when mu
+    without a tunable parameter: ``x *= poisson_best_scale(b, A x, ..., rows=fitted)``. Returns a float (1.0 when mu
     is zero on those angles)."""
     from .utils.arrays import flat_data_shape
     b, mu = _host(b), _host(mu)

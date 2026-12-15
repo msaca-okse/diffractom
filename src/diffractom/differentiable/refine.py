@@ -358,13 +358,13 @@ class OrientationRefiner:
 
         solve: the coefficient refit (x -> new x), a new solver every step; the built-in refits need a refiner
         built from a Poisson loss. refit_options: keyword arguments of the built-in refit's solver.
-        refit=None or "osem" (default since 2026-12-11): `epochs` OSEM epochs with 2 subsets, OSEM(op, loss,
-        subsets=2, **refit_options).run(epochs, x0=x), on the refiner's GPU copy of the data (OSEM allocates its own
+        refit=None or "osem" (default since 2026-12-11): `epochs` OSEM epochs with 2 subsets,
+        ``OSEM(op, loss, subsets=2, **refit_options).run(epochs, x0=x)``, on the refiner's GPU copy of the data (OSEM allocates its own
         prediction and sensitivity arrays). Measured on five ID11 datasets (2026-12-11, same basis and steps, OSEM
         also for the fit before refinement): refined held-out deviance 17-26 % lower than with SPDHG refits; 2
         subsets as good as or better than 8.
         refit="spdhg" (the default before 2026-12-11; reproduces earlier results): `epochs` SPDHG epochs,
-        SPDHG(op, loss, **refit_options).run(epochs, x0=x); it lends the refiner's prediction and gradient buffers
+        ``SPDHG(op, loss, **refit_options).run(epochs, x0=x)``; it lends the refiner's prediction and gradient buffers
         (SPDHGPoisson.run's workspace), so the refinement needs about as much GPU memory as the fit itself.
         Any other: solve=, e.g. lambda x: OSEM(op, loss).run(3, x0=x).
         n_steps: the number of steps. Default (None): until the deviance on the fitted angles after the refit falls
