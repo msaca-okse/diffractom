@@ -33,6 +33,30 @@ Three rules hold everywhere:
 
 TODO: a minimal code sketch of steps 2-6 (OSEM, held-out split, null model), linked to the tutorials.
 
+## 1b. From detector frames to ring data
+
+The beamline-specific part is yours: reading the frames and motors from the files, and sorting each scan's frames by
+rotation angle. Everything after that goes through diffractom with the pyFAI calibration:
+
+```python
+rings = diffractom.RingTable.from_material(mat, half_width=..., two_theta_max=...)
+binner = diffractom.RingBinner(ai, rings, n_eta, mask=mask, rotation_axis=..., origin=...)
+b[:, j] = binner(frames_of_translation_j)          # (N_Omega, n_eta, n_rings); b / binner.gain = photon counts
+cfg.update(binner.cfg)                             # eta_angles, eta_0_direction, wavelength
+loss = diffractom.Poisson(b, gain=binner.gain, weights=binner.weights)
+op = diffractom.SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, rings=rings.operator_rings(mat))
+```
+
+Rules that keep the Poisson model right (user-guide/preparing-data):
+- Keep b / gain equal to the photon counts. Never divide the data by a monitor, a flat field or a normalization
+  without multiplying the gain by the same factor.
+- Solid angle and polarization (factor 0.99 by default; set it for your source) are in the gain; the Lorentz factor
+  is in the model: do not correct for it.
+- `origin` (where pixel (0, 0) is, seen from the sample) and `rotation_axis` have no defaults: a wrong one mirrors
+  eta and every orientation.
+- Window width: wide enough for the peak at every eta, neighbors apart; `RingTable.from_material` merges families
+  closer than a window.
+
 ## 2. Measure the data
 
 | Measure | How | Decides |

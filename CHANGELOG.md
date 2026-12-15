@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Frames to ring data
+- `RingTable` (integration windows from a `Material`, merged families, select/drop, JSON) and `RingBinner` (sums
+  detector frames over (eta bin, ring window) segments with pyFAI's geometry; solid angle and polarization 0.99 by
+  default; returns the data with b / gain = photon counts, plus `gain`, `weights` and the cfg keys of
+  `geometry_from_pyfai`). The user guide's "Preparing your data" uses it; integrate2d data still work (`pyfai_gain`).
+- pyFAI is a dependency.
+- Memory plans: `diffractom.memory`, `solver.plan_memory()`, `estimate_memory` (merged 2026-12-15).
+
 ## 0.5.0.post1: README on PyPI
 
 - The README's images load on PyPI (and on phones): the media come from raw files in diffractom-media instead of
