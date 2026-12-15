@@ -4,7 +4,7 @@ orphan: true
 
 # diffractom for agents: choosing a pipeline
 
-*Skeleton (2026-12-14). Sections marked TODO are not filled yet; each says what will fill it.*
+*Draft (2026-12-15). Sections marked TODO are not filled yet; each says what will fill it.*
 
 This page is for AI agents (and people) who analyze a new scanning-diffraction dataset with diffractom and have to
 choose the basis, the data representation, the solver, the model terms and the binning. It does not prescribe one
@@ -22,13 +22,35 @@ Three rules hold everywhere:
 3. **Resolution is given up last.** When memory runs short, first use the options that cost nothing in accuracy,
    then those that cost time, and only then coarser bins, grids or bases (section 4).
 
+## 0. Write the decision record first
+
+No script or tutorial is "the pipeline". Every analysis makes the same decisions, and an existing script only makes
+them silently through its defaults. Before the first fit, write down for each decision below: the candidates (all of
+them, not only the one a script uses), what the data say about each (section 2), and how the choice will be tested
+(section 5). A default is allowed, but as a stated decision with a reason. Keep the record and report it with the
+results.
+
+| Decision | Candidates | Section |
+|---|---|---|
+| Orientation basis | uniform grid, bulk-ODF basis, indexed grains, their union, searched crystals added later | 3.2 |
+| Spatial representation | global basis (all orientations everywhere), local basis (a support per voxel) | 3.2, 3.3 |
+| Data representation | dense arrays, `SparseCounts` | 3.1 |
+| Binning | rotation, eta and translation bins; rings used | 3.1 |
+| Solver and loss | OSEM, SPDHG, FISTA; Poisson, Huber, least squares; regularizers | 3.4 |
+| Model terms | orientation refinement, per-reflection 2θ, parallax, background, phases | 3.5 |
+| Resolution path | which reduced problem decides what, and what is scaled up | 1, 4 |
+
+Read what is already known before choosing: earlier analyses of the same sample or of the same kind of sample
+(section 7) are the cheapest evidence there is.
+
 ## 1. The backbone (the same for every dataset)
 
 1. **Inspect the data**: the measurements of section 2.
 2. **Null model and bulk texture**: the per-voxel isotropic (powder) fit, and the bulk ODF on coarse rotation bins.
    The null model is the reference every later score is compared with.
-3. **Spatial fit at reduced resolution**: binned angles, translations or eta; a coarse orientation grid or the bulk
-   ODF's basis.
+3. **Spatial fit at reduced resolution**: binned angles, translations or eta, for each basis candidate of the
+   decision record (3.2), with the same schedule; the candidates are compared on held-out data (3.2: full-resolution
+   fits are the proven comparison).
 4. **Model terms, one at a time** (section 3.5), each against a control without it, on held-out angles. Keep a
    term only if it beats the control (and a null, for added phases or crystals).
 5. **Scale up what won**: full resolution, finer grids, more orientations, within the memory budget (section 4).
@@ -89,10 +111,53 @@ Each entry: **when** (in terms of section 2), **choice**, **evidence** (data typ
 
 ### 3.2 Orientation basis
 
-TODO: decision between a uniform grid, the bulk-ODF basis (`odf_basis`), the local basis (`diffractom.experimental`,
-[local basis](user-guide/local-basis.md)) and searched crystals ([residual search](user-guide/residual-search.md)),
-keyed to spottiness and grain size relative to the voxel. Evidence to collect: polycrystalline aluminum (global
-grid), metal s3DXRD (local basis), multi-mineral rocks (searched crystals plus a matrix basis).
+The basis decides which orientations the fit can use at all; a fit cannot recover an orientation its basis lacks.
+There is no single best basis: build the candidates the data allow and let held-out data choose.
+
+**Candidates**
+
+- **Uniform grid** over the fundamental zone: no assumptions; the number of orientations grows as (1 / spacing)^3,
+  so it suits smooth textures, small grids or a first look.
+- **Bulk-ODF basis** (`diffractom.odf_basis`): the orientations where the bulk orientation distribution (fitted on
+  all translations together) has weight, refined level by level. Captures smooth texture and the orientations that
+  carry most of the intensity; it can miss weak or small grains, whose share of the bulk ODF is small.
+- **Indexed grains**: segment the diffraction spots into peaks, index them grain by grain or point by point (e.g.
+  ImageD11's point-by-point indexing) and use the indexed orientations, each initially at the voxels where it
+  indexed. Precise orientations for grains that give enough separate spots; misses texture that does not form
+  separate spots. The orientations must be converted into diffractom's frame: check the frame (and the grid
+  orientation of the indexed points) by agreement with a seed fit, never assume it.
+- **Union** of the bulk-ODF basis and the indexed grains: rarely much worse than the better of the two (below).
+- **Searched crystals** (residual orientation search, [residual search](user-guide/residual-search.md)): added
+  after a fit, for crystals both bases missed (3.5).
+- For any of these the spatial representation is a separate choice: all orientations everywhere (global) or a
+  support per voxel (local basis, 3.3), usually global at reduced resolution and local at full resolution.
+
+**What the data say** (section 2): the spottiness of the rings; how many separate peaks a ring has per translation
+and how much of the ring's intensity sits in them; after segmenting the peaks, how many points index and with how
+many unique peaks; the grain size relative to the voxel. Many separate, strong spots per translation point to the
+indexed grains; smooth rings point to the bulk-ODF basis. These numbers rank the candidates; they do not replace the
+test.
+
+**The test**: fit each candidate with the same schedule (binning, epochs, refinement steps), score on held-out
+angles, keep the winner. The safe form is a full-resolution fit per candidate. A cheaper form, fits at the reduced
+resolution of the seed fit, is plausible but not yet shown to pick the same winner (TODO: evidence). On five public
+ID11 s3DXRD datasets, full-resolution fits gave:
+
+| Sample (ID11, public) | Union vs bulk-ODF basis, scored at full resolution | Same fits, scored at the seed's binning |
+|---|---|---|
+| Ni superalloy | −14.7 % | −34 % |
+| FeSi | −23 % | −26 % |
+| Cu2O | −1.0 % | −1.5 % |
+| NMC battery cathode | −0.5 % | −0.5 % |
+| Alumina | +0.9 % | +0.8 % |
+
+(Relative held-out deviance, negative = the union with the indexed grains is better. The two columns score the same
+fits in two data spaces; they agree in sign everywhere.) Grainy samples with strong,
+separate spots gain most from indexed grains; fine textures gain little or nothing. Indexed grains alone lost to
+the union where tested (they miss the texture that does not form separate spots).
+
+TODO: the package functions for peak segmentation on ring data and for bringing indexed orientations into
+diffractom's frame (planned, with ImageD11 as an optional dependency); until then the indexing is external.
 
 ### 3.3 Local basis: support and start
 
