@@ -24,6 +24,7 @@ from .optimization.em_scales import em_scales
 from .optimization.orientation_tree import OrientationTree
 from .optimization.fista_sum import FISTASum
 from .utils.provenance import provenance
+from .memory import estimate_memory
 
 __all__ = [
     "IntensityModel",
@@ -56,6 +57,7 @@ __all__ = [
     "OrientationTree",
     "FISTASum",
     "provenance",
+    "estimate_memory",
     "MatrixTomographicOperator",
     "SumOperator",
     "RayFactorOperator",

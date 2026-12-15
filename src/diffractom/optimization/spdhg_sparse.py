@@ -40,7 +40,6 @@ from .pdhg_poisson import RHO_AUTO
 from .prox import support_mask_to_gpu
 from .sparse_counts import SparseCounts
 from ..utils.arrays import as_host, check_device
-from ..utils.device_memory import free_device_bytes
 
 MARGIN_GB = 1.5
 
@@ -173,6 +172,25 @@ __kernel void sp_dev(__global const float *bv, __global const int *ci, __global 
 """
 
 
+def _period(a, dshape, name):
+    """The period of a weight, gain or background along the flattened data rows (0: None; 1: a scalar; else the
+    size of the repeating pattern); ValueError for a full data-sized array. No device work (dry runs use it)."""
+    if a is None:
+        return 0
+    shp = tuple(a.shape) if hasattr(a, "shape") else np.shape(a)
+    size = int(np.prod(shp)) if len(shp) else 1
+    if size == 1:
+        return 1
+    while len(shp) > 1 and shp[0] == 1:
+        shp = shp[1:]
+    tails = [tuple(dshape[j:]) for j in range(1, len(dshape))]
+    if not (shp in tails or (len(shp) == 1 and shp[0] in [int(np.prod(t)) for t in tails])):
+        raise ValueError(f"{name}: SparseSPDHG takes a scalar or an array that repeats along the data without the "
+                         f"angle axis (shape one of {tails}, or flat), not shape {tuple(np.shape(a))}; a full "
+                         f"data-sized array would defeat the sparse storage")
+    return size
+
+
 def _periodic(q, a, dshape, name):
     """None, a scalar, or an array that broadcasts along the trailing axes of the data without the angle axis
     (shape dshape[j:], j >= 1, leading 1s allowed; or flat of that size): (device array, period)."""
@@ -226,23 +244,48 @@ class SparseSPDHG:
         self._last = int(perm[-1])
         return [int(m) for m in perm]
 
-    def _plan(self, nnz_tot, nnz_max, nmax_rows, cells=False):
+    def _plan(self, nnz_tot, nnz_max, nmax_rows, cells=False, device=None):
+        """The memory plan (diffractom.memory.MemoryPlan; keys need_gb, free_gb, nnz): per counted cell its compact
+        index, count, dual variable and dual step (4 x 4 bytes, one buffer each per subset), one subset's cell
+        scratch, the prediction at one subset's cells and the tile ranges (cell lists) or one subset's compact rows,
+        five coefficient arrays. Raises MemoryError when it does not fit."""
+        from ..memory import MemoryPlan, device_for, fail, operator_bytes
         gb = 1024 ** 3
         op = self.op
-        work = 4 * nnz_max + 8 * (int(op.N_Omega) * (-(-int(op.My) // int(getattr(op, "cell_tile_lines", 8)))) + 1) \
-            if cells else 4 * nmax_rows * self.row        # the prediction at one subset's cells / its compact rows
-        need = 16 * nnz_tot + 4 * nnz_max + work + 5 * 4 * int(np.prod(op.coeff_shape))
-        dev = self.queue.device
-        free = dev.global_mem_size - op.device_bytes()
-        nv = free_device_bytes(dev)
-        if nv is not None:
-            free = min(free, nv)
-        free -= int(MARGIN_GB * gb)
-        self.memory_plan = {"need_gb": need / gb, "free_gb": free / gb, "nnz": int(nnz_tot)}
-        if need > free:
-            raise MemoryError(f"SparseSPDHG needs {need / gb:.2f} GB, {free / gb:.2f} GB free after a {MARGIN_GB} GB "
-                              f"margin")
-        return self.memory_plan
+        plan = MemoryPlan(type(self).__name__, device_for(self.queue, device), held=operator_bytes(op),
+                          margin_gb=MARGIN_GB)
+        plan.add("counted cells: index, count, dual, step (all subsets)", 16 * nnz_tot)
+        plan.add("one subset's cell scratch", 4 * nnz_max)
+        if cells:
+            plan.add("prediction at one subset's cells", 4 * nnz_max)
+            plan.add("cell tile ranges", 8 * (int(op.N_Omega) * (-(-int(op.My) // int(getattr(op, "cell_tile_lines", 8))))
+                                              + 1))
+        else:
+            plan.add("one subset's prediction rows", 4 * nmax_rows * self.row)
+        plan.add("coefficient arrays", 4 * int(np.prod(op.coeff_shape)), 5)
+        need, free = plan.need, plan.available
+        plan.update({"need_gb": need / gb, "free_gb": free / gb, "nnz": int(nnz_tot)})
+        self.memory_plan = plan
+        if not plan.fits:
+            raise fail(plan, f"{type(self).__name__} needs {need / gb:.2f} GB, {free / gb:.2f} GB free after a "
+                             f"{MARGIN_GB} GB margin\n{plan.table()}")
+        return plan
+
+    def _subset_nnz(self, b):
+        return [int(sum(b.indptr[a + 1] - b.indptr[a] for a in s_)) for s_ in self.subsets]
+
+    def plan_memory(self, x0=None, b=None, weights=None, gain=None, background=None, device=None):
+        """The MemoryPlan of a run on the SparseCounts b, without allocating or running anything
+        (diffractom.memory); device: a Device or GPU name. A plan that does not fit is returned (plan.fits False)."""
+        from ..memory import dry
+        if not isinstance(b, SparseCounts):
+            raise ValueError("plan_memory of a sparse solver needs b as SparseCounts")
+        self.row = b.row
+        nnz = self._subset_nnz(b)
+        dshape = tuple(self.op.data_shape)
+        cells = self.cells == "auto" and _cells_ok(self.op, _period(weights, dshape, "weights") or 1,
+                                                   _period(gain, dshape, "gain") or 1, b.row)
+        return dry(lambda: self._plan(sum(nnz), max(1, max(nnz)), max(len(s_) for s_ in self.subsets), cells, device))
 
     def run(self, x0, b, n_epochs, *, weights=None, gain=None, background=None, verbose=0, callback=None):
         """x0: (K, Ny, Nx) NumPy or pyopencl; b: SparseCounts (or a dense array, converted). Returns x like x0.
@@ -621,6 +664,52 @@ class SparseOSEM(SparseSPDHG):
             "E[i] = (ok && d > 0.0f) ? fmax(xi, xmin) / d : 0.0f", "sparse_osem_em_metric")
         return tvm, clarray.empty(q, cshape, np.float32), clarray.empty(q, cshape, np.float32), em_metric
 
+    def _osem_plan(self, b, nnz, nmax, n, have_copy, cells, device=None):
+        """The memory plan of an EM run (MemoryPlan; keys need_gb, free_gb, nnz, sensitivities_stored): the
+        angle-ordered device copy of the counted cells (unless already on b), one subset's EM ratio, the prediction at
+        one subset's cells and the tile ranges (cell lists) or one subset's compact rows, x, the back-projection and a
+        spare, with TV its six arrays, and as many subset sensitivities as fit. Raises MemoryError when the rest does
+        not fit or a buffer exceeds the device's largest."""
+        from ..memory import MemoryPlan, device_for, fail, operator_bytes
+        gb = 1024 ** 3
+        op = self.op
+        plan = MemoryPlan("SparseOSEM", device_for(self.queue, device), held=operator_bytes(op), margin_gb=MARGIN_GB)
+        if not have_copy:
+            plan.add("counted cells by angle (indptr, cells)", 16 * (b.shape[0] + 1) + 8 * b.nnz)
+        plan.add("one subset's EM ratio", 4 * max(nnz + [1]))
+        if cells:
+            plan.add("prediction at one subset's cells", 4 * max(nnz + [1]))
+            plan.add("cell tile ranges", 8 * (b.shape[0] * (-(-int(op.My) // int(getattr(op, "cell_tile_lines", 8)))) + 1))
+        else:
+            plan.add("one subset's prediction rows", 4 * nmax * self.row)
+        plan.add("coefficient arrays (x, back-projection, spare)", 4 * n, 3)
+        if self.tv > 0:
+            plan.add("TV arrays (x_EM, metric, dual)", 4 * n, 6)
+        base, free = plan.need, plan.available
+        n_keep = int(max(0, min(self.M, (free - base) // (4 * n))))
+        plan.add("stored subset sensitivities", 4 * n, n_keep)
+        plan.update({"need_gb": plan.need / gb, "free_gb": free / gb, "nnz": int(sum(nnz)), "sensitivities_stored": n_keep})
+        self.memory_plan = plan
+        big = [x for x in plan.problems() if "largest buffer" in x]
+        if base > free or big:
+            raise fail(plan, f"SparseOSEM needs {base / gb:.2f} GB, {free / gb:.2f} GB free after a {MARGIN_GB} GB "
+                             f"margin{'; ' + '; '.join(big) if big else ''}\n{plan.table()}")
+        return plan
+
+    def plan_memory(self, x0=None, b=None, weights=None, gain=None, background=None, device=None):
+        """The MemoryPlan of an EM run on the SparseCounts b, without allocating or running anything
+        (diffractom.memory); device: a Device or GPU name. A plan that does not fit is returned (plan.fits False)."""
+        from ..memory import dry
+        if not isinstance(b, SparseCounts):
+            raise ValueError("plan_memory of a sparse solver needs b as SparseCounts")
+        self.row = b.row
+        dshape = tuple(self.op.data_shape)
+        have_copy = int(self.op.ctx.int_ptr) in b.__dict__.get("_device_by_angle", {})
+        cells = self.cells == "auto" and _cells_ok(self.op, _period(weights, dshape, "weights") or 1,
+                                                   _period(gain, dshape, "gain") or 1, b.row)
+        return dry(lambda: self._osem_plan(b, self._subset_nnz(b), max(len(s_) for s_ in self.subsets),
+                                           int(np.prod(self.op.coeff_shape)), have_copy, cells, device))
+
     def run(self, x0, b, n_epochs, *, weights=None, gain=None, background=None, start_floor=0.01, verbose=0,
             callback=None):
         """x0 (K, Ny, Nx) NumPy or pyopencl; without a positive coefficient: flat, its prediction matching the fitted
@@ -650,26 +739,10 @@ class SparseOSEM(SparseSPDHG):
         nnz = [int(sum(b.indptr[a + 1] - b.indptr[a] for a in s_)) for s_ in self.subsets]
         nmax = max(len(s_) for s_ in self.subsets)
         n = int(np.prod(cshape))
-        gb = 1024 ** 3
-        dev = q.device
-        free = dev.global_mem_size - op.device_bytes()
-        nv = free_device_bytes(dev)
-        if nv is not None:
-            free = min(free, nv)
-        free -= int(MARGIN_GB * gb)
         use_cells = self.cells == "auto" and _cells_ok(op, pw, pg, row)
         self.used_cells = use_cells
         cp = int(getattr(op, "N_seg", row))
-        base = (0 if have_copy else 16 * (b.shape[0] + 1) + 8 * b.nnz) + 4 * max(nnz + [1]) \
-            + (4 * max(nnz + [1]) + 8 * (b.shape[0] * (-(-int(op.My) // int(getattr(op, "cell_tile_lines", 8)))) + 1)
-               if use_cells else 4 * nmax * row) + 3 * 4 * n \
-            + (6 * 4 * n if self.tv > 0 else 0)   # ratio, prediction at the cells / one subset's rows; x, back, spare; TV: x_EM, metric, dual
-        n_keep = int(max(0, min(self.M, (free - base) // (4 * n))))
-        self.memory_plan = {"need_gb": (base + n_keep * 4 * n) / gb, "free_gb": free / gb, "nnz": int(sum(nnz)),
-                            "sensitivities_stored": n_keep}
-        if base > free:
-            raise MemoryError(f"SparseOSEM needs {base / gb:.2f} GB, {free / gb:.2f} GB free after a {MARGIN_GB} GB "
-                              f"margin")
+        n_keep = self._osem_plan(b, nnz, nmax, n, have_copy, use_cells)["sensitivities_stored"]
         # the cells with counts on the device: ONE angle-ordered copy kept on b (sparse_counts.device_copy), shared
         # with the refiner and every subset split (the refits of a refinement reuse it: no upload per run); per
         # subset only its angles and the running counts of their cells

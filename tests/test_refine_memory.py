@@ -96,7 +96,6 @@ def test_memory_plans_raise_before_the_run(monkeypatch):
     s2.run(1, workspace=ws)
     assert s2.engine.memory_plan["data_gb"] == 4 / 1024 ** 3     # only the scalar gain
     tiny = lambda dev: int(sp.MARGIN_GB * 1024 ** 3) + 1024         # 1 kB free after the margin
-    monkeypatch.setattr(sp, "free_device_bytes", tiny)
     monkeypatch.setattr(dm, "free_device_bytes", tiny)
     with pytest.raises(MemoryError):
         SPDHG(op, loss).run(1)

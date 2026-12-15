@@ -61,7 +61,6 @@ from .poisson_term import PoissonTerm
 from .prox import support_mask_to_gpu
 from .streaming import batch_pass, streamer_for
 from ..utils.arrays import as_host, check_device, supports_streaming
-from ..utils.device_memory import free_device_bytes
 from ..utils.transfer import to_device as to_dev, to_host
 
 MARGIN_GB = 1.5   # device memory the memory plan leaves free (the operator's scratch, the driver)
@@ -191,44 +190,68 @@ class OSEMPoisson:
         return (self.compact and poisson and self.subsets is not None and self.M > 1
                 and hasattr(self.op, "subset_data_shape"))
 
-    def _plan(self, on_gpu, cshape, dshape, poisson, inputs):
-        """The memory plan of a run (module docstring): {"streamed", "sensitivities_stored", "free_gb",
-        "coefficient_gb"}. Raises MemoryError when the problem fits neither on the GPU nor streamed."""
-        op, dev, M = self.op, self.queue.device, self.M
+    def plan_memory(self, x0=None, b=None, weights=None, gain=None, background=None, device=None):
+        """The MemoryPlan of a run with these inputs, without allocating or running anything (diffractom.memory).
+        x0: as for run (None: a NumPy start); b etc.: the run's inputs (None: b counted as a host array of the data
+        shape). device: a diffractom.memory.Device or a GPU name (KNOWN_GPUS) to plan for another GPU. A plan that
+        that does not fit is returned (plan.fits False, plan.problems() says why); run raises MemoryError."""
+        dshape = tuple(self.op.data_shape)
+        if b is None:
+            b = np.broadcast_to(np.float32(0), dshape)
+        from ..memory import dry
+        return dry(lambda: self._plan(isinstance(x0, clarray.Array), tuple(self.op.coeff_shape), dshape,
+                                      self.loss_kind == "poisson", (b, weights, gain, background), device=device,
+                                      dry=True))
+
+    def _plan(self, on_gpu, cshape, dshape, poisson, inputs, device=None, dry=False):
+        """The memory plan of a run (module docstring; diffractom.memory): a MemoryPlan with the decisions
+        {"streamed", "sensitivities_stored", "free_gb", "coefficient_gb"} and the buffers. Raises MemoryError when the
+        problem fits neither on the GPU nor streamed. device: a diffractom.memory.Device (or GPU name) to plan for
+        instead of the queue's device; dry: allocate nothing (the streamer's staging is counted, not made)."""
+        from ..memory import MemoryPlan, device_for, fail, operator_bytes
+        from .streaming import staging_bytes
+        op, M = self.op, self.M
         gb = 1024 ** 3
+        dv = device_for(self.queue, device)
         npts = int(np.prod(dshape))
         coef, data = 4 * int(np.prod(cshape)), 4 * npts
-        free = dev.global_mem_size - op.device_bytes()   # the operator's buffers may not be committed yet
-        nvml = free_device_bytes(dev)
-        if nvml is not None:
-            free = min(free, nvml)
-        free -= int(MARGIN_GB * gb)
-        max_buf = int(dev.max_mem_alloc_size)
+        plan = MemoryPlan("OSEM", dv, held=operator_bytes(op), margin_gb=MARGIN_GB)
+        free = plan.available
+        max_buf = dv.max_alloc
         # data arrays. Poisson: the inputs PoissonTerm stores (b and the background in 2 bytes per point with
         # data_storage="bfloat16", converted also when given on the GPU; float32 inputs given on the GPU are used in
         # place) and the temporaries: compact, the prediction and the ratio of one subset's rows (+ w / g of them
         # when streamed), else the prediction, the ratio and w / g. Least squares, Huber: the prediction, two IRLS
         # arrays, the data and the weights.
+        data_bufs = []                               # (name, bytes)
         if poisson:
             b16 = self.data_storage == "bfloat16"
-            bufs = []
-            for a, half in zip(inputs, (True, False, False, True)):     # b, weights, gain, background
+            for nm, a, half in zip(("data b", "weights", "gain", "background"), inputs, (True, False, False, True)):
                 if a is None:
                     continue
                 if half and b16:
-                    bufs.append(2 * int(np.size(a)))
+                    data_bufs.append((nm + " (bfloat16)", 2 * int(np.size(a))))
                 elif not isinstance(a, clarray.Array):
-                    bufs.append(4 * int(np.size(a)))
+                    data_bufs.append((nm, 4 * int(np.size(a))))
             part = 4 * max(len(s_) for s_ in self.subsets) * (npts // dshape[0]) if self._compact(poisson) else 0
-            data_need = sum(bufs) + (2 * part if part else 3 * data)
-            data_need_streamed = data_need + part
-            largest = max(bufs + [part if part else data])
+            temps = [("prediction (one subset)", part), ("EM ratio (one subset)", part)] if part else \
+                [("prediction", data), ("EM ratio", data), ("weight / gain", data)]
+            temps_streamed = temps + ([("weight / gain (one subset)", part)] if part else [])
+            largest = max([b for _, b in data_bufs] + [part if part else data])
         else:
-            data_need = data_need_streamed = 5 * data
+            data_bufs, temps = [], [("prediction", data), ("IRLS array", data), ("IRLS array", data),
+                                    ("data b", data), ("weights", data)]
+            temps_streamed = temps
             largest = data
+        data_need = sum(b for _, b in data_bufs) + sum(b for _, b in temps)
+        data_need_streamed = sum(b for _, b in data_bufs) + sum(b for _, b in temps_streamed)
+
+        def add_data(tmp):
+            for nm, b in data_bufs + tmp:
+                plan.add(nm, b)
         if largest > max_buf:
-            raise MemoryError(f"OSEM: a data array ({largest / gb:.2f} GB) is larger than the device's largest "
-                              f"buffer ({max_buf / gb:.2f} GB); bin the data (fewer angles, eta bins or translations)")
+            add_data(temps)
+            plan.check(hint="bin the data (fewer angles, eta bins or translations), or use more angle subsets")
         # coefficient-sized arrays besides the stored sensitivities: x (unless given on the GPU), the
         # back-projection, one sensitivity (Poisson) or the ISRA denominator, and with TV x_EM, the metric, the TV
         # step's three arrays and the support mask of its value
@@ -244,18 +267,25 @@ class OSEMPoisson:
         if streamed and not streamable:
             raise ValueError("resident='none' (x streamed from host memory) needs a NumPy x0, an operator with "
                              "orientation batches and the dense layout, and no TV")
-        plan = {"streamed": streamed, "sensitivities_stored": 0, "free_gb": free / gb, "coefficient_gb": coef / gb}
+        plan.update({"streamed": streamed, "sensitivities_stored": 0, "free_gb": free / gb, "coefficient_gb": coef / gb})
         if streamed:
-            st = streamer_for(op)   # allocates its staging buffers (counted below)
+            add_data(temps_streamed)
             batch = 4 * op.Nx * op.Ny * op.K_batch_max
-            need = data_need_streamed + 3 * batch          # the batch's back-projection, sensitivity, ones (flat start)
-            if st.nbytes() + need > free:
-                raise MemoryError(f"OSEM: even with x streamed from host memory the GPU needs {need / gb:.2f} GB "
-                                  f"(data-sized arrays) + {st.nbytes() / gb:.2f} GB (staging), {free / gb:.2f} GB "
+            plan.add("batch arrays (back-projection, sensitivity, ones)", batch, 3)
+            plan.add("streamer staging (4 slots + 8 pinned)", staging_bytes(op))
+            need = data_need_streamed + 3 * batch
+            stb = staging_bytes(op)
+            if stb + need > free:
+                raise fail(plan, f"OSEM: even with x streamed from host memory the GPU needs {need / gb:.2f} GB "
+                                  f"(data-sized arrays) + {stb / gb:.2f} GB (staging), {free / gb:.2f} GB "
                                   f"free after a {MARGIN_GB} GB margin; bin the data, or build the operator with a "
-                                  f"smaller max_gb (smaller orientation batches)")
-            self._st = st
+                                  f"smaller max_gb (smaller orientation batches)\n{plan.table()}")
+            if not dry:
+                self._st = streamer_for(op)   # allocates its staging buffers (counted above)
             return plan
+        add_data(temps)
+        plan.add("coefficient arrays (x, back-projection, sensitivity" + (", TV" if self.tv > 0 else "") + ")",
+                 coef, n_core)
         if not fits:
             hint = ("; pass a NumPy x0 to stream it from host memory" if on_gpu and supports_streaming(op)
                     and self.tv == 0 else "; with TV OSEM runs on the GPU only (SPDHG with TV streams)"
@@ -265,17 +295,18 @@ class OSEMPoisson:
                    f"{n_core} coefficient arrays of {coef / gb:.2f} GB and {data_need / gb:.2f} GB of data arrays "
                    f"need {(n_core * coef + data_need) / gb:.2f} GB, {free / gb:.2f} GB free after a {MARGIN_GB} GB "
                    f"margin")
-            raise MemoryError(f"OSEM: the arrays do not fit on the GPU: {big}{hint}")
+            raise fail(plan, f"OSEM: the arrays do not fit on the GPU: {big}{hint}\n{plan.table()}")
         if poisson and self.store_sensitivities is not False:
             spare = free - data_need - n_core * coef     # for the sensitivities beyond the one counted
             if (M - 1) * coef <= spare:
                 plan["sensitivities_stored"] = M
             elif self.store_sensitivities is True:
-                raise MemoryError(f"OSEM: store_sensitivities=True needs {M} sensitivity arrays of {coef / gb:.2f} GB, "
+                raise fail(plan, f"OSEM: store_sensitivities=True needs {M} sensitivity arrays of {coef / gb:.2f} GB, "
                                   f"{(spare + coef) / gb:.2f} GB free for them; store_sensitivities='auto' stores "
-                                  f"those that fit and recomputes the others")
+                                  f"those that fit and recomputes the others\n{plan.table()}")
             else:
                 plan["sensitivities_stored"] = int(max(spare, 0) // coef)
+            plan.add("stored subset sensitivities (beyond the one counted)", coef, max(plan["sensitivities_stored"] - 1, 0))
         return plan
 
     def _fwd_streamed(self, xh, out, sub):

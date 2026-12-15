@@ -109,6 +109,23 @@ class _Solver:
             raise AttributeError(name)
         return getattr(engine, name)
 
+    def plan_memory(self, x0=None, device=None, **inputs):
+        """The GPU memory plan of the next run (diffractom.memory.MemoryPlan), without allocating or running anything:
+        the named buffers, the totals, and whether they fit the device (the queue's own, or `device`: a
+        diffractom.memory.Device or a GPU name such as "L40S", "V100-16"). print(plan) gives a table; plan.fits and
+        plan.problems() say whether and why not. Solvers without a memory plan raise NotImplementedError."""
+        f = getattr(self.engine, "plan_memory", None)
+        if f is None:
+            raise NotImplementedError(f"{type(self.engine).__name__} has no memory plan yet")
+        loss = self.loss
+        kw = dict(b=loss.b, weights=self._plan_weights(), gain=getattr(loss, "gain", None),
+                  background=getattr(loss, "background", None))
+        kw.update(inputs)
+        return f(x0, device=device, **kw)
+
+    def _plan_weights(self):
+        return self.loss.weights
+
     def describe(self):
         regs = ", ".join(repr(r) for r in self.regularizers) or "none"
         sup = self.support if isinstance(self.support, str) or self.support is None else "mask"
@@ -470,6 +487,9 @@ class OSEM(_Solver):
             {"loss": _loss_kind(loss), "huber_delta": loss.huber_delta}
         self.engine = OSEMPoisson(operator, subsets=_subsets(loss, subsets), lam=l1, support=support, tv=tv,
                                   **extra, **options)
+
+    def _plan_weights(self):
+        return self.loss.solver_weights() if self._mlem else self.loss.weights
 
     def _steps(self):
         return "MLEM (all fitted angles)" if self._mlem else f"{self.engine.M} angle subsets"

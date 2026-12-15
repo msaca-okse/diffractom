@@ -89,6 +89,34 @@ def spatial_moments(k, iy, ix, v, K):
     return pos, cov
 
 
+def local_layout(support, spatial_order=True, split_patches=True, merge_gap=2, min_box_fill=0.5):
+    """The local operator's coefficient layout of a support, on the CPU: (orientation_index, patches), where
+    orientation_index maps operator orientations to grid orientations and patches (build_patches) gives n_coef and
+    pair_index (in the order of the support's pairs). LocalSinglePhaseForwardOperator uses it; diffractom.memory uses
+    it to count the coefficients of a local basis without building the operator."""
+    used = support.orientations_used()
+    k_used = np.searchsorted(used, support.k)
+    if spatial_order:
+        # orientations numbered along a Z-order curve through their voxels' centroids: an orientation batch then
+        # covers one part of the slice, and its PF products touch only the detector lines that part projects to
+        cnt = np.bincount(k_used, minlength=len(used))
+        cy = np.bincount(k_used, weights=support.iy, minlength=len(used)) / cnt
+        cx = np.bincount(k_used, weights=support.ix, minlength=len(used)) / cnt
+        order = np.argsort(_morton(cy.astype(np.int64), cx.astype(np.int64)), kind="stable")
+    else:
+        order = np.arange(len(used))
+    rank = np.empty(len(used), dtype=np.int64)
+    rank[order] = np.arange(len(used))
+    k_int = rank[k_used]
+    perm = np.lexsort((support.ix, support.iy, k_int))      # pairs sorted by operator orientation
+    P = build_patches(k_int[perm], support.iy[perm], support.ix[perm], len(used), split=split_patches,
+                      merge_gap=merge_gap, min_box_fill=min_box_fill)
+    pair_index = np.empty_like(P["pair_index"])
+    pair_index[perm] = P["pair_index"]                     # in the order of support's pairs
+    P["pair_index"] = pair_index
+    return used[order], P
+
+
 _LOCAL_KERNELS = {}   # (context, build options) -> program and kernels, shared by the local operators of a process
 
 
@@ -164,27 +192,8 @@ class LocalSinglePhaseForwardOperator(SinglePhaseForwardOperator):
             raise ValueError("the support is empty (inside the field of view)")
         self.support = support
         self.K_basis = len(mats)
-        used = support.orientations_used()
-        k_used = np.searchsorted(used, support.k)
-        if spatial_order:
-            # orientations numbered along a Z-order curve through their voxels' centroids: an orientation batch then
-            # covers one part of the slice, and its PF products touch only the detector lines that part projects to
-            cnt = np.bincount(k_used, minlength=len(used))
-            cy = np.bincount(k_used, weights=support.iy, minlength=len(used)) / cnt
-            cx = np.bincount(k_used, weights=support.ix, minlength=len(used)) / cnt
-            order = np.argsort(_morton(cy.astype(np.int64), cx.astype(np.int64)), kind="stable")
-        else:
-            order = np.arange(len(used))
-        rank = np.empty(len(used), dtype=np.int64)
-        rank[order] = np.arange(len(used))
-        self.orientation_index = used[order]                    # operator orientation -> grid orientation
-        k_int = rank[k_used]
-        perm = np.lexsort((support.ix, support.iy, k_int))      # pairs sorted by operator orientation
-        P = build_patches(k_int[perm], support.iy[perm], support.ix[perm], len(used), split=split_patches,
-                          merge_gap=merge_gap, min_box_fill=min_box_fill)
-        pair_index = np.empty_like(P["pair_index"])
-        pair_index[perm] = P["pair_index"]                     # in the order of support's pairs
-        P["pair_index"] = pair_index
+        self.orientation_index, P = local_layout(support, spatial_order=spatial_order, split_patches=split_patches,
+                                                 merge_gap=merge_gap, min_box_fill=min_box_fill)
         self._patches = P
         self.n_coef = self._patches["n_coef"]
         self.n_patches = len(self._patches["pk"])
