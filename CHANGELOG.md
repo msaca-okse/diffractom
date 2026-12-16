@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.1: eta with pyFAI 2026.9, detector frames to ring data, measured background
 
 ### Fixed: eta with pyFAI 2026.9 and a detector orientation other than 3
 - pyFAI 2026.9 changed chi (and `integrate2d`) for ponis with `orientation` 1, 2 or 4: it now follows the orientation
