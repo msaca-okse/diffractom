@@ -193,7 +193,8 @@ def test_refiner_cells_loss_and_steps(pf_mode):
     fa = ra.loss(x)
     rb = OrientationRefiner(op, loss, subsets=2, cells=False)
     fb = rb.loss(x)
-    assert abs(fa - fb) <= 1e-5 * abs(fb)
+    # two float32 sums in a different order: 2e-6 to 1.3e-5 from run to run
+    assert abs(fa - fb) <= 5e-5 * abs(fb)
     # perturb the orientations a little, then a GN step must lower the deviance
     from diffractom.differentiable.update import set_pf_parameters
     from diffractom.differentiable.refine import rotate_orientations
