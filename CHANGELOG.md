@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed default: the refiner's largest rotation per step
+- `OrientationRefiner(max_rot=...)`: 1 deg (was 0.2 deg). Held-out deviance in the same time, 0.2 -> 1 deg: FeSi
+  9.0 -> 7.8, superalloy 9.5 -> 8.3, NMC 2.76 -> 2.74, simulation 0.045 -> 0.023, Al1050 and Cu2O the same, alumina
+  41.0 -> 41.3. `max_rot=np.deg2rad(0.2)` gives the old steps.
+
 ### geometry_from_pyfai takes the detector's readout
 - `geometry_from_pyfai(ai, rotation_axis, rows=..., columns=..., frame=None)`: `rows` and `columns` = the direction in
   which the row and column index grow on the detector, seen from the sample (`"up"`, `"down"`, `"left"`, `"right"`;

@@ -13,7 +13,7 @@ Then the coefficients are refit (solve(x), e.g. some SPDHG or OSEM epochs; start
 variable of an earlier SPDHG run diverged after the spots had moved, see optimization.spdhg_poisson).
 
 Measured (docs/differentiable_model.md): simulated 1 deg mosaicity, median misorientation to the truth 0.216 -> 0.097
-deg; Al1050 (basis from the bulk ODF, the refiner's defaults, run() until it stops: 10 steps) held-out Poisson
+deg; Al1050 (basis from the bulk ODF, max_rot 0.2 deg, run() until it stops: 10 steps) held-out Poisson
 deviance 97.0 -> 72.5 photons per data point, 23.5 % below an equally long fit with the kernels fixed. The rock fits (DanMAX 2026) used max_rot 0.2 deg, max_dsigma 0.3, width floors 0.05-0.3 deg, 4-12 steps
 between SPDHG or OSEM epochs.
 
@@ -111,13 +111,17 @@ class OrientationRefiner:
 
     @renamed_degree_keywords(max_rot_deg="max_rot", sigma_min_deg="sigma_min", sigma_max_deg="sigma_max")
     def __init__(self, op, loss, weights=None, gain=None, background=None, fit_rows=None, eps_counts=1e-3,
-                 max_rot=np.deg2rad(0.2), max_dsigma=0.3, sigma_min="auto", sigma_max=np.deg2rad(5.0), damping=1e-3,
+                 max_rot=np.deg2rad(1.0), max_dsigma=0.3, sigma_min="auto", sigma_max=np.deg2rad(5.0), damping=1e-3,
                  alphas=(1.0, 0.5, 0.25, 0.1), refine_sigma=True, curv_floor_counts=0.25, subsets=None, cells="auto",
                  cell_curvature=None):
         """loss: the Poisson loss of the fit (its data, gain, weights, background and fitted rows; the held-out
         rows must not steer the refinement), or the data b, with weights, gain, background as in the Poisson
         solvers and fit_rows (bool (N_Omega,) or indices of the fitted angles; None: all).
-        max_rot, sigma_min, sigma_max: radians. sigma_min: "auto" (default): width_floor(op), a quarter of the smaller bin width (or the narrowest
+        max_rot, sigma_min, sigma_max: radians. max_rot: the largest rotation of one step, 1 deg (0.2 deg before
+        2026-12-16: on four of seven data sets the median orientation moved by exactly that limit in the first 4 to 10
+        steps). Held-out deviance after the same time, 1 deg against 0.2 deg: lower on FeSi, a superalloy, NMC and a
+        simulation (0.7 % to 50 %), the same within 0.5 % on Al1050 and Cu2O, about 0.7 % higher on alumina.
+        sigma_min: "auto" (default): width_floor(op), a quarter of the smaller bin width (or the narrowest
         current width, if smaller); when the operator's
         quadrature rule does not integrate kernels that narrow within its tolerance, the refiner sets a rule that does
         (set_quadrature: the operator then computes slightly differently, and with pf_mode "generated" more slowly).
