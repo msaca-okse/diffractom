@@ -8,8 +8,8 @@
   the old rule, so with the new pyFAI their eta directions were wrong for those ponis (also in 0.5.0). They now
   measure the installed pyFAI's rule. Orientation 3 (pyFAI's default) and older pyFAI versions: unchanged. Integrate
   the data with the same pyFAI and poni as are given to `geometry_from_pyfai`.
-- `DetectorGeometry.from_pyfai` (raw-detector model) raises for a poni with an orientation other than 3: its formulas
-  measure the poni from orientation 3's corner, and returned 2 theta off by up to 0.02 rad for the others.
+- `DetectorGeometry.from_pyfai` (raw-detector model) takes ponis of all four detector orientations, with pyFAI's
+  2 theta and chi; for 1, 2 and 4 it returned 2 theta off by up to 0.02 rad (0.5.0).
 
 ### geometry_from_pyfai takes the detector's readout
 - `geometry_from_pyfai(ai, rotation_axis, rows=..., columns=..., frame=None)`: `rows` and `columns` = the direction in

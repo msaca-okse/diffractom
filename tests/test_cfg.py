@@ -221,19 +221,29 @@ def test_geometry_from_pyfai_physical_directions(rows, columns, orientation):
         np.testing.assert_allclose(got, true, atol=1e-9)
 
 
-def test_detector_geometry_refuses_other_orientations():
+@pytest.mark.parametrize("orientation", [1, 2, 3, 4])
+def test_detector_geometry_matches_pyfai(orientation):
+    """DetectorGeometry.from_pyfai: pyFAI's two-theta and chi at every pixel, whichever corner pixel (0, 0) is."""
+    pytest.importorskip("pyFAI")
     from diffractom.detector.geometry import DetectorGeometry
-
-    class AI:
-        dist, poni1, poni2, rot1, rot2, rot3, wavelength = 0.2, 0.03, 0.03, 0.0, 0.0, 0.0, 0.35e-10
-
-        class detector:
-            pixel1 = pixel2 = 2e-4
-            shape, orientation = (300, 340), 3
-    DetectorGeometry.from_pyfai(AI)
-    AI.detector.orientation = 2
-    with pytest.raises(NotImplementedError, match="orientation 2"):
-        DetectorGeometry.from_pyfai(AI)
+    from pyFAI.detectors import Detector
+    try:
+        from pyFAI.integrator.azimuthal import AzimuthalIntegrator
+    except ImportError:
+        from pyFAI.azimuthalIntegrator import AzimuthalIntegrator
+    shape = (300, 340)
+    det = Detector(pixel1=2e-4, pixel2=1.5e-4, max_shape=shape, orientation=orientation)
+    ai = AzimuthalIntegrator(dist=0.2, poni1=0.0283, poni2=0.0311, rot1=0.02, rot2=-0.03, rot3=0.1, detector=det,
+                             wavelength=0.35e-10)
+    g = DetectorGeometry.from_pyfai(ai, eta_offset=0.0)
+    two_theta, eta = g.angles(np.arange(shape[0] * shape[1]))
+    np.testing.assert_allclose(two_theta, ai.center_array(shape, unit="2th_rad").ravel(), atol=1e-6)
+    d = eta - ai.center_array(shape, unit="chi_rad").ravel()
+    np.testing.assert_allclose(two_theta * np.angle(np.exp(1j * d)), 0, atol=1e-6)
+    # the sub-pixels lie on the same side as in the pixel itself: their mean is the pixel's center
+    i = np.array([5 * 340 + 7, 200 * 340 + 300])
+    np.testing.assert_allclose(g.subpixel_angles(i, 2)[0].mean(1), g.angles(i)[0], atol=2e-6)
+    assert g.copy(dist=0.21).angles(i)[0][0] < g.angles(i)[0][0]
 
 
 @pytest.mark.parametrize("orientation", [1, 2, 3, 4])

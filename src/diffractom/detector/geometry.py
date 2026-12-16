@@ -150,20 +150,30 @@ class DetectorGeometry:
         self.shape = tuple(int(s) for s in shape)
         self.eta_offset, self.eta_sign = float(eta_offset), float(eta_sign)
         self.tan_max = tan_max
+        # pixel numbering (from_pyfai sets them): rows / columns counted from the far edge of a detector of this many
+        # pixels (0: from the near edge, pyFAI's orientation 3); the signs of chi's two components
+        self._far_edge, self._chi_signs = (0, 0), (1.0, 1.0)
 
     @classmethod
     def from_pyfai(cls, ai, shape=None, **kw):
+        """From a pyFAI AzimuthalIntegrator (or the path of a .poni file), any of pyFAI's detector orientations 1-4
+        (which corner of the detector pixel (0, 0) is): the same two-theta and chi as the installed pyFAI."""
         if isinstance(ai, str):
             import pyFAI
             ai = pyFAI.load(ai)
-        orientation = int(getattr(ai.detector, "orientation", 3) or 3)
-        if orientation != 3:        # its poni is measured from another corner: these formulas gave 2 theta off by 0.02 rad
-            raise NotImplementedError(f"DetectorGeometry: a poni with detector orientation {orientation} (only 3, "
-                                      "pyFAI's default); DetectorPixels.from_pyfai takes its angles from pyFAI")
         if shape is None:
             shape = tuple(ai.detector.shape)
-        return cls(ai.dist, ai.poni1, ai.poni2, ai.rot1, ai.rot2, ai.rot3, ai.detector.pixel1, ai.detector.pixel2,
-                   shape, wavelength=ai.wavelength, **kw)
+        g = cls(ai.dist, ai.poni1, ai.poni2, ai.rot1, ai.rot2, ai.rot3, ai.detector.pixel1, ai.detector.pixel2,
+                shape, wavelength=ai.wavelength, **kw)
+        orientation = int(getattr(ai.detector, "orientation", 3) or 3)
+        if orientation != 3:
+            from ..utils.scan import _pyfai_chi_follows_orientation
+            rows, cols = orientation in (1, 2), orientation in (1, 4)
+            full = ai.detector.shape or shape
+            g._far_edge = (int(full[0]) if rows else 0, int(full[1]) if cols else 0)
+            if not _pyfai_chi_follows_orientation():        # up to pyFAI 2026.1: chi in the stored image
+                g._chi_signs = (-1.0 if rows else 1.0, -1.0 if cols else 1.0)
+        return g
 
     def copy(self, **changes):
         g = DetectorGeometry.__new__(DetectorGeometry)
@@ -172,8 +182,10 @@ class DetectorGeometry:
 
     def _tilted(self, index, p, offset=(0.0, 0.0)):
         i, j = np.divmod(np.asarray(index, dtype=np.int64), self.shape[1])
-        p1 = (i + 0.5 + offset[0]) * self.pixel1 - p["poni1"]
-        p2 = (j + 0.5 + offset[1]) * self.pixel2 - p["poni2"]
+        i, j = i + 0.5 + offset[0], j + 0.5 + offset[1]
+        H, W = self._far_edge
+        p1 = (H - i if H else i) * self.pixel1 - p["poni1"]
+        p2 = (W - j if W else j) * self.pixel2 - p["poni2"]
         L = p["dist"]
         c1, s1 = np.cos(p["rot1"]), np.sin(p["rot1"])
         c2, s2 = np.cos(p["rot2"]), np.sin(p["rot2"])
@@ -195,7 +207,7 @@ class DetectorGeometry:
         p = self.params if params is None else {**self.params, **params}
         t1, t2, t3 = self._tilted(index, p, offset)
         tan2t = np.hypot(t1, t2) / t3
-        chi = np.arctan2(t1, t2)
+        chi = np.arctan2(self._chi_signs[0] * t1, self._chi_signs[1] * t2)
         eta = np.mod(self.eta_sign * chi + self.eta_offset, 2 * np.pi)
         tmax = self.tan_max if self.tan_max is not None else float(np.max(tan2t))
         if self.tan_max is None:
