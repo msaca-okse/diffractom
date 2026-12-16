@@ -65,7 +65,7 @@ cfg.update(diffractom.geometry_from_pyfai(
 ```
 
 `rows` and `columns` are each `"up"`, `"down"`, `"left"` or `"right"`, seen from the sample looking downstream.
-pyFAI's χ turns from the stored image's column axis towards its row axis, whatever the poni's `orientation`, so its
+pyFAI's χ turns from the stored image's column axis towards its row axis, so its
 sense about the beam depends on this readout. DanMAX's Pilatus: `rows="down", columns="right"` (pixel (0, 0) top
 left). pyFAI's native orientation and ESRF ID11: `rows="up", columns="right"` (bottom left). An ImageD11 parameter
 file says the same: o11 = −1 means rows `"down"`, +1 `"up"`; o22 = −1 means columns `"right"`, +1 `"left"` (with

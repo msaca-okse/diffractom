@@ -190,7 +190,7 @@ READOUTS = [(r, c) for r in ("up", "down", "left", "right") for c in ("up", "dow
 def test_geometry_from_pyfai_physical_directions(rows, columns, orientation):
     """pyFAI's chi as eta_angles, with eta_0_direction and eta_sign from geometry_from_pyfai, points where each pixel
     physically is, for every way a detector can read out its image (rows, columns: where the row and column indices
-    grow, seen from the sample) and every pyFAI orientation flag (which does not change chi). The pixel directions
+    grow, seen from the sample) and every pyFAI orientation flag (which changes chi from pyFAI 2026.9 on, not before). The pixel directions
     come from the physical description alone (laboratory: x beam, z up, y = z x x), not from pyFAI's frame; the
     eta directions come from the cfg parser. A 2026-12-11 simulation through pyFAI + diffractom and ImageD11
     (claude_scratch/geometry_truth) checked the same rule end to end."""
@@ -219,6 +219,47 @@ def test_geometry_from_pyfai_physical_directions(rows, columns, orientation):
         true = true @ F.T
         true /= np.linalg.norm(true, axis=1, keepdims=True)
         np.testing.assert_allclose(got, true, atol=1e-9)
+
+
+def test_detector_geometry_refuses_other_orientations():
+    from diffractom.detector.geometry import DetectorGeometry
+
+    class AI:
+        dist, poni1, poni2, rot1, rot2, rot3, wavelength = 0.2, 0.03, 0.03, 0.0, 0.0, 0.0, 0.35e-10
+
+        class detector:
+            pixel1 = pixel2 = 2e-4
+            shape, orientation = (300, 340), 3
+    DetectorGeometry.from_pyfai(AI)
+    AI.detector.orientation = 2
+    with pytest.raises(NotImplementedError, match="orientation 2"):
+        DetectorGeometry.from_pyfai(AI)
+
+
+@pytest.mark.parametrize("orientation", [1, 2, 3, 4])
+def test_geometry_from_pyfai_matches_integrate2d(orientation):
+    """The same with integrate2d: one bright spot of the stored image lies at the eta its azimuthal bin gives."""
+    pytest.importorskip("pyFAI")
+    from diffractom import geometry_from_pyfai
+    from diffractom.operators._cfg import resolve_cfg
+    from pyFAI.detectors import Detector
+    try:
+        from pyFAI.integrator.azimuthal import AzimuthalIntegrator
+    except ImportError:
+        from pyFAI.azimuthalIntegrator import AzimuthalIntegrator
+    shape, p, rc, cc = (300, 340), 2e-4, 140.3, 171.7
+    det = Detector(pixel1=p, pixel2=p, max_shape=shape, orientation=orientation)
+    p1, p2, _ = det.calc_cartesian_positions(d1=np.array([rc]), d2=np.array([cc]))
+    ai = AzimuthalIntegrator(dist=0.2, poni1=float(p1[0]), poni2=float(p2[0]), detector=det, wavelength=0.35e-10)
+    img = np.zeros(shape, np.float32)
+    img[60:64, 300:304] = 1e3                                                # centered on (62, 302)
+    res = ai.integrate2d(img, 100, 360, unit="2th_deg", method=("bbox", "csr", "cython"))
+    chi = np.deg2rad(res.azimuthal[np.unravel_index(np.argmax(res.intensity), res.intensity.shape)[0]])
+    sc = resolve_cfg({**{k: v for k, v in NEW.items() if k != "energy"},
+                      **geometry_from_pyfai(ai, "up", rows="down", columns="right")})
+    got = np.cos(chi) * sc.eta_0_direction + np.sin(chi) * sc.eta_90_direction
+    true = np.array([0.0, -(302 - cc), -(62 - rc)])                          # right, down seen from the sample
+    assert got @ true / np.linalg.norm(true) > np.cos(np.deg2rad(2.0))
 
 
 def test_geometry_from_pyfai_needs_readout():

@@ -39,6 +39,34 @@ def _chi_radians(chi):
     return np.asarray(check_radians(chi, "chi", 2 * np.pi + 1e-9), np.float64)
 
 
+_CHI_FOLLOWS = []
+
+
+def _pyfai_chi_follows_orientation():
+    """True when the installed pyFAI's chi follows the detector's orientation flag (2026.9; up to 2026.1 chi was the
+    angle in the stored image whatever the orientation). Measured on a small detector, not read from the version."""
+    if not _CHI_FOLLOWS:
+        from pyFAI.detectors import Detector
+        try:
+            from pyFAI.integrator.azimuthal import AzimuthalIntegrator
+        except ImportError:
+            from pyFAI.azimuthalIntegrator import AzimuthalIntegrator
+        det = Detector(pixel1=1e-4, pixel2=1e-4, max_shape=(20, 20), orientation=1)
+        p1, p2, _ = det.calc_cartesian_positions(d1=np.array([10.0]), d2=np.array([10.0]))
+        ai = AzimuthalIntegrator(dist=0.1, poni1=float(p1[0]), poni2=float(p2[0]), detector=det, wavelength=1e-10)
+        chi = float(ai.chi(np.array([10.0]), np.array([15.0]))[0])           # along the columns: 0, or pi
+        _CHI_FOLLOWS.append(abs(np.cos(chi) + 1.0) < 0.1)
+    return _CHI_FOLLOWS[0]
+
+
+def _chi_axis_signs(ai):
+    """(s_row, s_col): the installed pyFAI's chi = atan2(s_row * rows, s_col * columns) in the stored image of ai."""
+    orientation = int(getattr(getattr(ai, "detector", None), "orientation", 3) or 3)
+    if orientation == 3 or not _pyfai_chi_follows_orientation():
+        return 1, 1
+    return (-1 if orientation in (1, 2) else 1), (-1 if orientation in (1, 4) else 1)
+
+
 def geometry_from_pyfai(ai, rotation_axis, chi=None, origin=None, frame=None, *, rows=None, columns=None):
     """eta_0_direction, eta_sign and wavelength for data integrated with pyFAI: pyFAI's chi goes into eta_angles as is.
 
@@ -54,13 +82,16 @@ def geometry_from_pyfai(ai, rotation_axis, chi=None, origin=None, frame=None, *,
         in which the row index (the first index of a frame) and the column index grow on the detector, each "up",
         "down", "left" or "right" (perpendicular to each other). No defaults: state them. DanMAX's Pilatus:
         rows="down", columns="right" (pixel (0, 0) top left); pyFAI's native orientation (3) and ESRF ID11:
-        rows="up", columns="right" (bottom left). The orientation in a poni does not change pyFAI's chi.
+        rows="up", columns="right" (bottom left). They describe the stored image, whatever the poni's orientation.
     frame : None (diffractom's default frame) or a cfg (or dict) with beam_direction and rotation_axis: the eta
         directions are returned in that frame.
 
-    pyFAI's chi is the angle in the stored image from its column axis (chi = 0) towards its row axis (chi = 90 deg),
-    whatever the poni's orientation. So chi = 0 points along the columns, and chi turns right-handed about the beam
-    (eta_sign = +1) when columns x rows points along the beam, left-handed (eta_sign = -1) otherwise.
+    pyFAI's chi is the angle in the stored image from its column axis (chi = 0) towards its row axis (chi = 90 deg).
+    So chi = 0 points along the columns, and chi turns right-handed about the beam (eta_sign = +1) when columns x
+    rows points along the beam, left-handed (eta_sign = -1) otherwise. Detector orientations other than 3 (pyFAI's
+    default): up to pyFAI 2026.1 the same; pyFAI 2026.9 counts the rows backwards for orientations 1 and 2 and the
+    columns for 1 and 4. The installed pyFAI's rule is measured and used, so integrate the data with the same pyFAI
+    and the same poni (ai) as are used here.
 
     Returns {"eta_0_direction": [...], "eta_sign": +1 or -1, "wavelength": Angstrom}, to merge into cfg.
 
@@ -96,6 +127,8 @@ def geometry_from_pyfai(ai, rotation_axis, chi=None, origin=None, frame=None, *,
     if isinstance(ai, (str, bytes)) or hasattr(ai, "__fspath__"):
         import pyFAI
         ai = pyFAI.load(str(ai))
+    s_row, s_col = _chi_axis_signs(ai)
+    row_axis, col_axis = s_row * row_axis, s_col * col_axis      # the directions of chi = 90 deg and chi = 0
     if isinstance(rotation_axis, str):
         if rotation_axis not in _AXES:
             raise ValueError(f"rotation_axis must be 'up', 'down' or a 3-vector, not {rotation_axis!r}")

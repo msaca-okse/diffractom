@@ -156,6 +156,10 @@ class DetectorGeometry:
         if isinstance(ai, str):
             import pyFAI
             ai = pyFAI.load(ai)
+        orientation = int(getattr(ai.detector, "orientation", 3) or 3)
+        if orientation != 3:        # its poni is measured from another corner: these formulas gave 2 theta off by 0.02 rad
+            raise NotImplementedError(f"DetectorGeometry: a poni with detector orientation {orientation} (only 3, "
+                                      "pyFAI's default); DetectorPixels.from_pyfai takes its angles from pyFAI")
         if shape is None:
             shape = tuple(ai.detector.shape)
         return cls(ai.dist, ai.poni1, ai.poni2, ai.rot1, ai.rot2, ai.rot3, ai.detector.pixel1, ai.detector.pixel2,

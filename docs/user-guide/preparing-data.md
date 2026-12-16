@@ -51,7 +51,7 @@ cfg.update(binner.cfg)     # eta_angles, eta_0_direction, wavelength
   (0 for an unpolarized laboratory source, `None` for none). Do not correct for the Lorentz factor; the model
   includes it.
 - **η.** pyFAI's azimuth χ is measured in the stored image, from its column axis (χ = 0) towards its row axis
-  (χ = 90°), whatever the poni's `orientation`. Whether it turns right- or left-handed about the beam depends on how
+  (χ = 90°); `geometry_from_pyfai` takes care of a poni with an `orientation` other than 3. Whether it turns right- or left-handed about the beam depends on how
   your detector reads out its image, so the binner needs to know in which direction the row and column indices grow,
   seen from the sample (`rows`, `columns`), and which way the rotation axis points. It passes them to
   `geometry_from_pyfai` ({doc}`geometry`). `binner.cfg` then holds `eta_0_direction`, `eta_sign`, `eta_angles` (χ as

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Fixed: eta with pyFAI 2026.9 and a detector orientation other than 3
+- pyFAI 2026.9 changed chi (and `integrate2d`) for ponis with `orientation` 1, 2 or 4: it now follows the orientation
+  (1: turned by 180 deg, 2 and 4: mirrored); up to 2026.1 it did not. `geometry_from_pyfai` and `RingBinner` assumed
+  the old rule, so with the new pyFAI their eta directions were wrong for those ponis (also in 0.5.0). They now
+  measure the installed pyFAI's rule. Orientation 3 (pyFAI's default) and older pyFAI versions: unchanged. Integrate
+  the data with the same pyFAI and poni as are given to `geometry_from_pyfai`.
+- `DetectorGeometry.from_pyfai` (raw-detector model) raises for a poni with an orientation other than 3: its formulas
+  measure the poni from orientation 3's corner, and returned 2 theta off by up to 0.02 rad for the others.
+
 ### geometry_from_pyfai takes the detector's readout
 - `geometry_from_pyfai(ai, rotation_axis, rows=..., columns=..., frame=None)`: `rows` and `columns` = the direction in
   which the row and column index grow on the detector, seen from the sample (`"up"`, `"down"`, `"left"`, `"right"`;
