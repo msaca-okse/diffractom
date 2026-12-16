@@ -11,6 +11,16 @@
 - `DetectorGeometry.from_pyfai` (raw-detector model) takes ponis of all four detector orientations, with pyFAI's
   2 theta and chi; for 1, 2 and 4 it returned 2 theta off by up to 0.02 rad (0.5.0).
 
+### Background measured beside the rings
+- `RingBinner(..., side_windows=rings.side_windows(profile))` and `binner(frames, background=True)`: also returns the
+  background of every segment, from the counts in a window on each side of its ring, interpolated in two-theta, in the
+  units of the data, for `Poisson(..., background=)`. It is linear in the counts, so a powder and a few large grains
+  with the same mean radial profile get the same background (a median over the rotation takes a powder ring itself as
+  background).
+- `RingTable.side_windows(profile)`: places the windows on the measured mean radial profile, clear of peak tails and of
+  peaks that are not in the table.
+- Without these arguments nothing changes. Which background suits which data: section 3.6 of docs/for_agents.md.
+
 ### Changed default: the refiner's largest rotation per step
 - `OrientationRefiner(max_rot=...)`: 1 deg (was 0.2 deg). Held-out deviance in the same time, 0.2 -> 1 deg: FeSi
   9.0 -> 7.8, superalloy 9.5 -> 8.3, NMC 2.76 -> 2.74, simulation 0.045 -> 0.023, Al1050 and Cu2O the same, alumina

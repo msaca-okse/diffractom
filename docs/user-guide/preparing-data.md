@@ -48,8 +48,9 @@ cfg.update(binner.cfg)     # eta_angles, eta_0_direction, wavelength
   reflections each ring holds.
 - **Corrections.** By default the binner accounts for each pixel's solid angle and for polarization with pyFAI's
   factor 0.99 (a synchrotron beam polarized in the horizontal plane). Set `polarization_factor` for your source
-  (0 for an unpolarized laboratory source, `None` for none). Do not correct for the Lorentz factor; the model
-  includes it.
+  (0 for an unpolarized laboratory source, `None` for none). Do not correct the data for the Lorentz factor: its azimuthal part
+  (1 / |sin η|) is in the model, and its 2θ part (1 / sin θ) is one number per ring, which goes into the ring's scale
+  (step 6, or the structure factors).
 - **η.** pyFAI's azimuth χ is measured in the stored image, from its column axis (χ = 0) towards its row axis
   (χ = 90°); `geometry_from_pyfai` takes care of a poni with an `orientation` other than 3. Whether it turns right- or left-handed about the beam depends on how
   your detector reads out its image, so the binner needs to know in which direction the row and column indices grow,
@@ -99,7 +100,7 @@ v / g is exactly the count. Pass `binner.gain` (shape `(N_eta, N_rings)`) to the
 (`binner(frames, raw=True)` gives the counts themselves).
 
 When you change the scale of the data, change the gain by the same factor. Summing frames keeps it (the counts add
-up); the mean of two measurements halves it; scaling the rings (step 5) multiplies it by the ring's factor. Do not
+up); the mean of two measurements halves it; scaling the rings (step 6) multiplies it by the ring's factor. Do not
 divide the data by a beam monitor alone: if the incident flux varies, multiply data and gain by the same
 per-frame factor (a data-shaped gain).
 
@@ -113,16 +114,48 @@ were measured twice, `diffractom.gain_from_pairs(first, second)` estimates the g
 measurements; it also counts noise other than photon statistics, such as beam drift. Simulated data without noise
 need no gain.
 
-## 5. Scale the rings
+## 5. The background
 
-A material made from lattice parameters (`Material.from_lattice_parameters`) does not know how bright each ring is,
-so the operator predicts every ring with the same total. Scale the measured rings to a common total, and the gain
-with them:
+The model predicts diffraction only. What lies under the rings besides it (scattering from air and from the sample
+itself, fluorescence) has to go to the loss, or the fit explains it with a random texture. The binner measures it
+beside the rings, in a window on each side, and interpolates to the ring:
 
 ```python
-ring_totals = b.sum(axis=(0, 1, 2))        # (N_rings,)
+# the mean radial profile of many frames shows where the peaks end
+profile = ai.integrate1d(mean_frame, 4000, unit="2th_rad", mask=mask)
+binner = diffractom.RingBinner(ai, rings, n_eta=360, mask=mask,
+                               rotation_axis="up", rows="down", columns="right",
+                               side_windows=rings.side_windows(profile))
+values, background = binner(frames, background=True)     # the same shape and units
+```
+
+- **It works for any texture.** The background of a segment is a fixed weighted sum of the counts beside its ring in
+  the same frame, so it does not matter whether the ring is smooth (a powder) or made of a few spots. (A median over
+  the rotation angle, `diffractom.utils.counting.median_background`, works for spotty rings only.)
+- **Where the windows go.** Within a short distance of each ring, `side_windows` takes the pair of windows whose
+  connecting line is lowest under the ring. That avoids the tails of the peak and peaks of phases that are not in the
+  table. Plot the windows on the profile once to check them. `side_windows()` without a profile takes the nearest
+  free place in the table, and counts a peak it does not know as background.
+- **Limits.** The background is a straight line between the two windows, so a broad hump under a ring (an amorphous
+  halo) is partly missed. In crowded patterns, such as rocks with several minerals, no place beside a ring is free of
+  peaks and the estimate is rougher.
+- **Noise.** The counts beside the ring are averaged over 30° of azimuth (`background_eta_width`). If the background
+  holds well below one photon per segment, also average it over a few neighboring rotation angles.
+
+Treat the background as you treat the data: sum it over the same frames, and scale it with the same factors.
+`SparseCounts` takes only a background that is the same at every rotation angle: give it `background.mean(0)`.
+Which background suits which data, with numbers: section 3.6 of {doc}`../for_agents`.
+
+## 6. Scale the rings
+
+A material made from lattice parameters (`Material.from_lattice_parameters`) does not know how bright each ring is,
+so the operator predicts every ring with the same total. Scale the measured rings to a common total of
+diffracted intensity, and the gain and the background with them:
+
+```python
+ring_totals = (b - background).sum(axis=(0, 1, 2))        # (N_rings,)
 scale = ring_totals.mean() / ring_totals
-b, gain = b * scale, gain * scale
+b, gain, background = b * scale, gain * scale, background * scale
 ```
 
 A material from a CIF file predicts each ring's intensity from structure factors; then skip this step
@@ -130,12 +163,9 @@ A material from a CIF file predicts each ring's intensity from structure factors
 
 ## The result
 
-`b`, `binner.weights` and `binner.gain` (scaled as in step 5) go into the loss: `Poisson(b, gain=gain, weights=weights)`
-({doc}`data-terms`); `rings.operator_rings(mat)` goes to the operator as `rings=`.
-
-The model has no background term. If the rings sit on strong diffuse scattering, estimate it from the radial bins
-just outside each ring's range and give it to the loss as `background=` (same shapes as `weights`, or one value per
-data point).
+`b`, `binner.weights`, `binner.gain` and the background (scaled as in step 6) go into the loss:
+`Poisson(b, gain=gain, weights=weights, background=background)` ({doc}`data-terms`); `rings.operator_rings(mat)` goes
+to the operator as `rings=`.
 
 The Al1050 example does all of this for DanMAX files: `examples/al1050_odf_basis/integrate.py` integrates the
 frames (steps 1 and 2; `danmax.py` holds the file and motor readers, the part to change for another beamline). The

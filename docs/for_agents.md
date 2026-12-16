@@ -37,7 +37,8 @@ results.
 | Data representation | dense arrays, `SparseCounts` | 3.1 |
 | Binning | rotation, eta and translation bins; rings used | 3.1 |
 | Solver and loss | OSEM, SPDHG, FISTA; Poisson, Huber, least squares; regularizers | 3.4 |
-| Model terms | orientation refinement, per-reflection 2θ, parallax, background, phases | 3.5 |
+| Background | measured beside the rings (per angle, or averaged over the rotation), rotation median, fitted per ring | 3.6 |
+| Model terms | orientation refinement, per-reflection 2θ, parallax, phases | 3.5 |
 | Resolution path | which reduced problem decides what, and what is scaled up | 1, 4 |
 
 Read what is already known before choosing: earlier analyses of the same sample or of the same kind of sample
@@ -66,10 +67,12 @@ rotation angle. Everything after that goes through diffractom with the pyFAI cal
 
 ```python
 rings = diffractom.RingTable.from_material(mat, half_width=..., two_theta_max=...)
-binner = diffractom.RingBinner(ai, rings, n_eta, mask=mask, rotation_axis=..., rows=..., columns=...)
-b[:, j] = binner(frames_of_translation_j)          # (N_Omega, n_eta, n_rings); b / binner.gain = photon counts
+profile = ai.integrate1d(mean_frame, 4000, unit="2th_rad", mask=mask)            # the mean of many frames
+binner = diffractom.RingBinner(ai, rings, n_eta, mask=mask, rotation_axis=..., rows=..., columns=...,
+                               side_windows=rings.side_windows(profile))
+b[:, j], bg[:, j] = binner(frames_of_translation_j, background=True)     # (N_Omega, n_eta, n_rings); b / binner.gain = photon counts
 cfg.update(binner.cfg)                             # eta_angles, eta_0_direction, wavelength
-loss = diffractom.Poisson(b, gain=binner.gain, weights=binner.weights)
+loss = diffractom.Poisson(b, gain=binner.gain, weights=binner.weights, background=bg)
 op = diffractom.SinglePhaseForwardOperator(cfg=cfg, material=mat, grid=grid, rings=rings.operator_rings(mat))
 ```
 
@@ -77,7 +80,8 @@ Rules that keep the Poisson model right (user-guide/preparing-data):
 - Keep b / gain equal to the photon counts. Never divide the data by a monitor, a flat field or a normalization
   without multiplying the gain by the same factor.
 - Solid angle and polarization (factor 0.99 by default; set it for your source) are in the gain; the Lorentz factor
-  is in the model: do not correct for it.
+  is in the model (azimuthal part) and in the scale of each ring (its 2θ part, 1 / sin θ): do not correct the data for it.
+- The model has no background: give the loss one. Which one, and how to check it: section 3.6.
 - `rows`, `columns` (where the row and column indices grow on the detector, seen from the sample) and `rotation_axis` have no defaults: a wrong one mirrors
   eta and every orientation.
 - Window width: wide enough for the peak at every eta, neighbors apart; `RingTable.from_material` merges families
@@ -92,7 +96,7 @@ Rules that keep the Poisson model right (user-guide/preparing-data):
 | Spottiness of the rings: few strong spots or a smooth ring | azimuthal variance of a ring compared with Poisson | basis: global grid, bulk-ODF basis, local basis, searched crystals (3.2) |
 | Number of phases; overlapping rings | ring positions against the candidate phases | multi-phase fit, per-reflection 2θ (3.5) |
 | Sample size relative to the detector distance | geometry | window parallax (3.5) |
-| Background: measured or not | the experiment | measured background, or fitted (3.5) |
+| Background: share of the ring intensity | `RingBinner(side_windows=...)`, `background=True`; in air it must equal the data | which background the loss gets (3.6) |
 | Problem size: angles x translations x eta x rings; orientations x voxels | the configuration | the memory plan (4) |
 
 TODO: a `diagnostics` script (or function) that prints these numbers for a `cfg` and the integrated data.
@@ -194,11 +198,61 @@ Try in this order (physics before searches, so a search sees missing crystals an
 | Window parallax | large samples relative to the detector distance | rocks |
 | Window scales | cheap; try always | rocks |
 | Lattice per phase | when ring positions disagree with the nominal lattice | rocks |
-| Measured background | when available; a fitted background can absorb real signal | rocks |
 | Residual orientation search | spotty data with crystals the basis misses; stop when a pass gains about 1 % | rocks |
 | Extra phases, twins | rings or spots no phase explains; always against a null (wrong-phase candidates) | rocks |
 
+The background is not in this list: settle it before the first fit (3.6).
+
 TODO: typical gains per term and data type (relative held-out deviance), from the evidence table (section 7).
+
+### 3.6 Background
+
+The model predicts diffraction only. Everything else that lies under a ring (air, Compton and thermal diffuse
+scattering, fluorescence) has to reach the loss as `background`, or the fit explains it with a nearly random texture.
+This can matter more than any other choice on this page: on Al1050 the held-out deviance fell from 46 to 8.
+
+**Which one**
+
+| Your data | Use | Why |
+|---|---|---|
+| Frames at hand, rings that stand apart | Measured beside the rings, per angle: `RingBinner(..., side_windows=rings.side_windows(profile))`, `binner(frames, background=True)` | Best or equal in every such test; nothing is fitted; the same for a powder and for large grains |
+| The same, fitted as `SparseCounts` | The measured one averaged over the rotation, `background.mean(0)`: `SparseCounts` takes only a background that is the same at every angle, at most `(My, N_eta, N_rings)` | Costs 0 to 7 % of the deviance; if that matters, use coarser bins and dense data |
+| Only integrated rings left, spotty rings | `diffractom.utils.counting.median_background(b, rotation_bins, eta_bins, rows=fitted)` | Spots fill few rotation bins of a cell, so the median is the background |
+| Only integrated rings left, smooth rings | Fit it on the fitted angles, per ring: a constant (air) plus a part that follows the path through the sample (the projection of the summed coefficients); `em_scales` fits such scales | Close to the measured one on Al1050; the constant alone was twice as bad (17.9) |
+| Rings that overlap everywhere (rocks with several minerals) | Try the measured one against a clipped local mean, on held-out angles | No place beside a ring is free of peaks; on the one rock tested the clipped mean was 1 % better |
+| A broad hump under the rings (amorphous phase, polymer) | None of these is right: the straight line between the side windows misses part of the hump | Fit peak and hump in the radial profile outside diffractom |
+
+**Never** use a median over the rotation or a clipped mean on smooth rings: there are no gaps between spots, and the
+ring itself is taken as background (simulated powder: 30 to 380 % too high; real powder rings: all of the ring).
+
+**Evidence** (held-out Poisson deviance per point; same start, same schedule, one run each)
+
+| Data | None | Rotation median | Fitted: constant + path per ring | Measured, rotation average | Measured, per angle |
+|---|---|---|---|---|---|
+| Al1050 (smooth rings) | 46.2 | | 8.39 | 8.80 | **8.20** |
+| NMC cathode (ID11) | 3.14 | 2.72 | 2.73 | 2.70 | **2.58** |
+| Cu2O (ID11, spotty) | 2.40 | 2.22 | 2.22 | 2.21 | 2.21 |
+
+**Check it, in this order**
+
+1. Plot the side windows on the mean radial profile. No peak may lie inside one, also not from a phase you do not fit.
+   Give `side_windows` the profile: from the ring table alone, a peak of another phase made one Cu2O background 50 %
+   too high.
+2. Where the beam misses the sample, the background must equal the data (Al1050: within about 1 % on every ring).
+3. The background must not lie above the weakest parts of a ring beyond the photon noise. If it does, the windows
+   hold peak tails: raise `margin`.
+4. Held-out deviance against a fit without background, and against the next candidate in the table.
+
+**Use it right**
+
+- Whatever is done to the data is done to the background: sum it over the same frames, scale it with the same ring
+  factors. Balance the rings by their diffracted intensity, `(b - background).sum((0, 1, 2))`.
+- A background made from the ring data themselves (median, clipped, fitted) may use the fitted angles only, or the
+  held-out score is too good. The side windows are not scored, so they may be used at every angle.
+- `reconstruct_odf` has no `background` argument: give it `b - background` (it fits least squares, which takes the
+  few negative values).
+- A per-angle background takes as much GPU memory as the data; `data_storage="bfloat16"` halves both (dense OSEM).
+- Well below one background photon per cell, also average it over a few neighboring rotation angles.
 
 ## 4. GPU memory
 
@@ -243,7 +297,8 @@ TODO: typical sizes by data type (from the reports); shared GPUs (other processe
 
 ## 6. Pitfalls
 
-- Held-out rows used by a fitting step (a lattice or scale fit on all angles) make every later score optimistic.
+- Held-out rows used by a fitting step (a lattice or scale fit on all angles, a background made from all angles)
+  make every later score optimistic.
 - A gain that the control also shows is not a gain of the feature.
 - Any added phase or crystal fits a few isolated spots by chance: compare with a null.
 - Copied coarse-to-fine starts leave block artifacts (3.3).
