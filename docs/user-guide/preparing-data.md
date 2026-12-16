@@ -35,7 +35,7 @@ mask = np.load("mask.npy").astype(bool)
 rings = diffractom.RingTable.from_material(mat, half_width=np.deg2rad(0.05),
                                            two_theta_max=np.deg2rad(20))
 binner = diffractom.RingBinner(ai, rings, n_eta=360, mask=mask,
-                               rotation_axis="up", origin="top left")
+                               rotation_axis="up", rows="down", columns="right")
 cfg.update(binner.cfg)     # eta_angles, eta_0_direction, wavelength
 ```
 
@@ -52,9 +52,10 @@ cfg.update(binner.cfg)     # eta_angles, eta_0_direction, wavelength
   includes it.
 - **η.** pyFAI's azimuth χ is measured in the stored image, from its column axis (χ = 0) towards its row axis
   (χ = 90°), whatever the poni's `orientation`. Whether it turns right- or left-handed about the beam depends on how
-  your detector stores its image, so the binner needs to know where pixel (0, 0) is, seen from the sample (`origin`),
-  and which way the rotation axis points. It passes both to `geometry_from_pyfai` ({doc}`geometry`), which gives
-  `binner.cfg`.
+  your detector reads out its image, so the binner needs to know in which direction the row and column indices grow,
+  seen from the sample (`rows`, `columns`), and which way the rotation axis points. It passes them to
+  `geometry_from_pyfai` ({doc}`geometry`). `binner.cfg` then holds `eta_0_direction`, `eta_sign`, `eta_angles` (χ as
+  is) and the wavelength.
 
 ## 2. Sort the frames into the data array
 

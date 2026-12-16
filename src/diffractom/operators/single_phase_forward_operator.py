@@ -111,8 +111,8 @@ class SinglePhaseForwardOperator(GeometryMixin, PFMatrixMixin, SubsetMixin, Appl
         cfg : dict
             The scan (keys and units: https://msaca-okse.github.io/diffractom/user-guide/geometry.html): Nx, Ny, translations
             (rotation_axis_position, voxel_size), rotation_angles, rotation_motion (rotation_bin_width),
-            eta_angles, eta_0_direction (eta is right-handed about the beam), wavelength or energy (default: the
-            material's);
+            eta_angles, eta_0_direction (eta is right-handed about the beam; eta_sign=-1: left-handed), wavelength
+            or energy (default: the material's);
             optional beam_direction and rotation_axis: the frame of the eta directions and of the orientations
             (grid in, ``orientations`` out; default: beam +x, rotation axis +z). The keys of diffractom <= 0.3
             (My, N_Omega, angle_range, cor_offset, detector_direction_origin, ...) still work, with a

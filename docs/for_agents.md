@@ -66,7 +66,7 @@ rotation angle. Everything after that goes through diffractom with the pyFAI cal
 
 ```python
 rings = diffractom.RingTable.from_material(mat, half_width=..., two_theta_max=...)
-binner = diffractom.RingBinner(ai, rings, n_eta, mask=mask, rotation_axis=..., origin=...)
+binner = diffractom.RingBinner(ai, rings, n_eta, mask=mask, rotation_axis=..., rows=..., columns=...)
 b[:, j] = binner(frames_of_translation_j)          # (N_Omega, n_eta, n_rings); b / binner.gain = photon counts
 cfg.update(binner.cfg)                             # eta_angles, eta_0_direction, wavelength
 loss = diffractom.Poisson(b, gain=binner.gain, weights=binner.weights)
@@ -78,7 +78,7 @@ Rules that keep the Poisson model right (user-guide/preparing-data):
   without multiplying the gain by the same factor.
 - Solid angle and polarization (factor 0.99 by default; set it for your source) are in the gain; the Lorentz factor
   is in the model: do not correct for it.
-- `origin` (where pixel (0, 0) is, seen from the sample) and `rotation_axis` have no defaults: a wrong one mirrors
+- `rows`, `columns` (where the row and column indices grow on the detector, seen from the sample) and `rotation_axis` have no defaults: a wrong one mirrors
   eta and every orientation.
 - Window width: wide enough for the peak at every eta, neighbors apart; `RingTable.from_material` merges families
   closer than a window.

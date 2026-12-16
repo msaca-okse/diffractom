@@ -19,9 +19,9 @@ Example::
     material = dt.Material.from_cif("phase.cif", energy_keV=65.0)
     material.compute_reflections(q_max=...)
     rings = dt.RingTable.from_material(material, half_width=np.deg2rad(0.05), two_theta_max=np.deg2rad(20))
-    binner = dt.RingBinner(ai, rings, n_eta=360, mask=mask, rotation_axis="up", origin="bottom left")
+    binner = dt.RingBinner(ai, rings, n_eta=360, mask=mask, rotation_axis="up", rows="up", columns="right")
     b = binner(frames)                      # (n_frames, n_eta, n_rings), b / binner.gain = photon counts
-    cfg.update(binner.cfg)                  # eta_0_direction, eta_angles, wavelength
+    cfg.update(binner.cfg)                  # eta_0_direction, eta_sign, eta_angles, wavelength
     op = dt.SinglePhaseForwardOperator(cfg=cfg, material=material, grid=grid, rings=rings.operator_rings(material))
     loss = dt.Poisson(b, gain=binner.gain, weights=binner.weights, background=...)
 """
@@ -146,8 +146,10 @@ class RingBinner:
     ai : pyFAI AzimuthalIntegrator (or the path of a .poni file): the calibration.
     rings : RingTable (or its save() path): the windows.
     n_eta : number of azimuthal bins over pyFAI's chi range [-pi, pi) (as integrate2d's azimuthal bins).
-    rotation_axis, origin : as in geometry_from_pyfai (no defaults: state them); give cfg's eta_0_direction and
-        eta_angles (``.cfg``).
+    rotation_axis, rows, columns : as in geometry_from_pyfai (no defaults: state them); give cfg's eta_0_direction
+        and eta_sign (``.cfg``; its eta_angles are pyFAI's chi as is).
+    origin : deprecated, instead of rows and columns (geometry_from_pyfai's 0.5.0 form: ``.cfg`` then has eta_angles =
+        chi or -chi and no eta_sign).
     mask : (H, W) bool, True = masked (pyFAI convention); masked pixels count neither in the sums nor in the live
         fraction of their cell.
     solid_angle : include each pixel's solid angle (relative to normal incidence, pyFAI's solidAngleArray) in the gain.
@@ -159,10 +161,10 @@ class RingBinner:
     Attributes: ``gain`` (n_eta, n_rings) = 1 / (live fraction x mean pixel factor of the live pixels) (1 where the
     cell has no live pixel; data / gain = photon counts), ``weights`` (n_eta, n_rings) 0/1, ``coverage`` (live fraction), ``n_pixels`` (pixels per
     cell, live or not), ``factor`` (mean solid angle x polarization of the live pixels), ``chi`` (bin centers,
-    radians), ``cfg`` (eta_0_direction, eta_angles, wavelength for the operator's cfg).
+    radians), ``cfg`` (eta_0_direction, eta_sign, eta_angles, wavelength for the operator's cfg: use all of them).
     """
 
-    def __init__(self, ai, rings, n_eta, *, rotation_axis, origin, mask=None, solid_angle=True,
+    def __init__(self, ai, rings, n_eta, *, rotation_axis, rows=None, columns=None, origin=None, mask=None, solid_angle=True,
                  polarization_factor=0.99, min_coverage=0.9, shape=None):
         from scipy import sparse
         from ..utils.scan import geometry_from_pyfai
@@ -172,6 +174,11 @@ class RingBinner:
         if not isinstance(rings, RingTable):
             rings = RingTable.load(rings)
         self.rings, self.n_eta = rings, int(n_eta)
+        self.chi = -np.pi + (np.arange(self.n_eta) + 0.5) * 2 * np.pi / self.n_eta
+        if origin is not None:                        # deprecated (warns); raises with rows or columns
+            geo = geometry_from_pyfai(ai, rotation_axis, self.chi, origin, rows=rows, columns=columns)
+        else:
+            geo = geometry_from_pyfai(ai, rotation_axis, rows=rows, columns=columns)
         self.shape = tuple(int(s) for s in (ai.detector.shape if shape is None else shape))
         NR = len(rings)
         tth = np.asarray(ai.center_array(self.shape, unit="2th_rad"), np.float64).ravel()
@@ -207,8 +214,7 @@ class RingBinner:
         self._pix = np.flatnonzero(live)
         self._M = sparse.csr_matrix((np.ones(self._pix.size), (np.arange(self._pix.size), cell_all[self._pix])),
                                     shape=(self._pix.size, ncell))
-        self.chi = -np.pi + (np.arange(self.n_eta) + 0.5) * 2 * np.pi / self.n_eta
-        self.cfg = geometry_from_pyfai(ai, rotation_axis, self.chi, origin)
+        self.cfg = geo if origin is not None else {**geo, "eta_angles": self.chi}
         self.polarization_factor, self.solid_angle = polarization_factor, bool(solid_angle)
 
     @property

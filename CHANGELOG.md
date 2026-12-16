@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### geometry_from_pyfai takes the detector's readout
+- `geometry_from_pyfai(ai, rotation_axis, rows=..., columns=..., frame=None)`: `rows` and `columns` = the direction in
+  which the row and column index grow on the detector, seen from the sample (`"up"`, `"down"`, `"left"`, `"right"`;
+  DanMAX `rows="down", columns="right"`, ID11 `rows="up", columns="right"`). It returns `eta_0_direction`, `eta_sign`
+  and `wavelength`; pyFAI's chi goes into `eta_angles` as is. This also covers detectors whose stored image is
+  transposed. `RingBinner` takes `rows` and `columns` too. ImageD11: o11 = -1 means rows "down", +1 "up"; o22 = -1
+  columns "right", +1 "left".
+- New optional cfg key `eta_sign` (+1 default, -1): eta turns left-handed about the beam (eta = 90 deg along
+  eta_0_direction x beam_direction), so data whose azimuth runs the other way keep their angles. Without the key
+  results are bitwise unchanged.
+- The 0.5.0 call `geometry_from_pyfai(ai, rotation_axis, chi, origin)` still works, with a DeprecationWarning; it
+  describes the same geometry and returns what it returned (eta_angles = chi or -chi). The geometry of 0.5.0 was
+  correct; this is a change of interface only.
+
 ### Frames to ring data
 - `RingTable` (integration windows from a `Material`, merged families, select/drop, JSON) and `RingBinner` (sums
   detector frames over (eta bin, ring window) segments with pyFAI's geometry; solid angle and polarization 0.99 by

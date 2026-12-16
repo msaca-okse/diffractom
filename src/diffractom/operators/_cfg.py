@@ -17,7 +17,9 @@ operators keep the default frame (Scan.frame converts). The cfg can be written b
     eta_angles              (N_eta,) azimuth of every azimuthal bin (its center), radians, equally spaced
     eta_0_direction         direction of azimuth 0 (perpendicular to the beam; sample frame at rotation angle 0).
                             eta is right-handed about the beam: eta = pi / 2 lies along beam_direction x eta_0_direction
-                            (for data whose eta runs the other way, negate eta_angles)
+    eta_sign                optional, +1 (default) or -1: -1 for data whose eta runs the other way (left-handed about
+                            the beam: eta = pi / 2 lies along eta_0_direction x beam_direction), such as pyFAI's chi on
+                            a detector whose stored image starts at the bottom left (geometry_from_pyfai gives it)
     wavelength or energy    X-ray wavelength (Angstrom) or energy (keV; wavelength = 12.398 / energy); default: the
                             material's
     beam_direction          optional, default [1, 0, 0]: the beam, in the frame of the cfg and the orientations
@@ -48,13 +50,13 @@ HC_KEV_A = 12.398           # wavelength (Angstrom) = HC_KEV_A / energy (keV), a
 CFG_KEYS = frozenset({
     "Nx", "Ny", "translations", "rotation_axis_position", "voxel_size",
     "rotation_angles", "rotation_motion", "rotation_bin_width",
-    "eta_angles", "eta_0_direction", "wavelength", "energy",
+    "eta_angles", "eta_0_direction", "eta_sign", "wavelength", "energy",
     "N_Omega_subdivisions", "N_eta_subdivisions", "beam_direction", "rotation_axis",
 })
 # keys of the 0.4 development versions that are gone, with what to do instead
 REMOVED_KEYS = {
     "eta_90_direction": "eta is right-handed about beam_direction: eta = 90 deg lies along beam_direction x "
-                        "eta_0_direction. Drop eta_90_direction; if it pointed the other way, negate eta_angles "
+                        "eta_0_direction. Drop eta_90_direction; if it pointed the other way, set eta_sign=-1 "
                         "instead",
 }
 # the keys of diffractom <= 0.3 and what replaced them
@@ -75,7 +77,7 @@ OLD_KEYS = {
 ALL_KEYS = CFG_KEYS | frozenset(OLD_KEYS)
 # keys of the new form only (a cfg with old keys must not mix them in)
 _NEW_ONLY = frozenset({"translations", "rotation_axis_position", "rotation_angles", "rotation_motion",
-                       "rotation_bin_width", "eta_angles", "eta_0_direction", "wavelength",
+                       "rotation_bin_width", "eta_angles", "eta_0_direction", "eta_sign", "wavelength",
                        "beam_direction", "rotation_axis"})
 MOTIONS = ("continuous", "step")
 BEAM_DIRECTION = (1.0, 0.0, 0.0)
@@ -332,12 +334,21 @@ def _resolve_new(cfg):
     beam = BEAM_DIRECTION if frame is None else frame[:, 0]
     d0 = _direction(cfg["eta_0_direction"], "eta_0_direction", beam)
     d90 = eta_90_of(beam, d0)               # eta is right-handed about the beam
+    if _eta_sign(cfg) < 0:                  # unless eta_sign = -1
+        d90 = -d90
     if frame is not None:                   # into the default frame of the operators
         d0, d90 = frame.T @ d0, frame.T @ d90
     return Scan(Nx=int(cfg["Nx"]), Ny=int(cfg["Ny"]), My=My, voxel_size=voxel_size, cor_offset=float(cor_offset),
                 rotation_motion=motion, angles=angles, rotation_widths=widths, angle_range=angle_range,
                 eta_angles=eta_angles, eta_angle_range=eta_angle_range, eta_0_direction=d0, eta_90_direction=d90,
                 wavelength=wavelength_of(cfg), frame=frame)
+
+
+def _eta_sign(cfg):
+    s = cfg.get("eta_sign", 1)
+    if isinstance(s, (bool, np.bool_)) or not isinstance(s, (int, float, np.integer, np.floating)) or s not in (1, -1):
+        raise ValueError(f"eta_sign must be +1 (eta right-handed about the beam) or -1 (left-handed), not {s!r}")
+    return int(s)
 
 
 def resolve_cfg(cfg, warn=True) -> Scan:

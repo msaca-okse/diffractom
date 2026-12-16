@@ -39,8 +39,9 @@ way (e.g. `[0, -1, 0]`).
 | `rotation_angles` | Rotation angle at the center of every rotation bin (radians). |
 | `rotation_motion` | `"continuous"`: the sample turns during each exposure; `"step"`: it stands still. |
 | `eta_angles` | Azimuth η at the center of every azimuthal bin on the detector (radians, equally spaced). |
-| `eta_0_direction` | Where η = 0 points, seen from the sample at rotation angle 0: a unit vector perpendicular to the beam. η turns right-handed about the beam: η = 90° points along `beam_direction` × `eta_0_direction`. If your η runs the other way, negate `eta_angles`. |
+| `eta_0_direction` | Where η = 0 points, seen from the sample at rotation angle 0: a unit vector perpendicular to the beam. η turns right-handed about the beam: η = 90° points along `beam_direction` × `eta_0_direction` (unless `eta_sign` is −1). |
 | **Optional** | |
+| `eta_sign` | `-1` if your η turns the other way (left-handed about the beam: η = 90° along `eta_0_direction` × `beam_direction`). Default `+1`. `geometry_from_pyfai` gives it. |
 | `beam_direction`, `rotation_axis` | Your axes (above). Default `[1, 0, 0]` and `[0, 0, 1]`. |
 | `wavelength` or `energy` | Å or keV. Default: the material's wavelength. |
 | `rotation_axis_position` | Where the beam crosses the rotation axis, in the unit of `translations`. Default: the middle of the translations. |
@@ -49,23 +50,27 @@ way (e.g. `[0, -1, 0]`).
 
 All angles are in radians (`np.deg2rad`), except the angles of a unit cell, which are in degrees as in CIF files.
 
-For data integrated with pyFAI ({doc}`preparing-data`), one call gives η and the wavelength:
+For data integrated with pyFAI ({doc}`preparing-data`), pyFAI's χ bins are the `eta_angles`, and one call gives
+the rest from how the detector reads out its image:
 
 ```python
-res = ai.integrate2d(frame, npt_rad, npt_azim, ...)   # only res.azimuthal (the chi bins) is used
+res = ai.integrate2d(frame, npt_rad, npt_azim, ...)
+cfg["eta_angles"] = np.deg2rad(res.azimuthal)          # pyFAI's chi, as is
 cfg.update(diffractom.geometry_from_pyfai(
     "detector.poni",
-    "up",          # a positive rotation angle turns the sample counterclockwise seen from above ("down": clockwise)
-    res,           # the chi bins; eta_angles = chi or -chi
-    "top left",    # where pixel (0, 0) of the stored image is, seen from the sample
-    frame=cfg))
+    "up",              # a positive rotation angle turns the sample counterclockwise seen from above ("down": clockwise)
+    rows="down",       # the row index grows downwards on the detector, seen from the sample
+    columns="right",   # the column index grows to the right, seen from the sample
+    frame=cfg))        # gives eta_0_direction, eta_sign and wavelength
 ```
 
-pyFAI's χ turns from the stored image's column axis towards its row axis, so its sense about the beam depends on how
-the detector stores its image; the poni's `orientation` does not change χ. DanMAX's Pilatus stores pixel (0, 0) at the
-top left seen from the sample; pyFAI's native layout (and ESRF ID11's) is "bottom left". An ImageD11 parameter file
-says the same: o11 = −1 means "top", +1 "bottom"; o22 = −1 "left", +1 "right". If unsure, look at a frame with a
-shadow of something whose place you know, e.g. the beamstop holder.
+`rows` and `columns` are each `"up"`, `"down"`, `"left"` or `"right"`, seen from the sample looking downstream.
+pyFAI's χ turns from the stored image's column axis towards its row axis, whatever the poni's `orientation`, so its
+sense about the beam depends on this readout. DanMAX's Pilatus: `rows="down", columns="right"` (pixel (0, 0) top
+left). pyFAI's native orientation and ESRF ID11: `rows="up", columns="right"` (bottom left). An ImageD11 parameter
+file says the same: o11 = −1 means rows `"down"`, +1 `"up"`; o22 = −1 means columns `"right"`, +1 `"left"` (with
+o12 and o21 nonzero the image is transposed: o21 = −1 rows `"right"`, +1 `"left"`; o12 = −1 columns `"down"`, +1
+`"up"`). If unsure, look at a frame with a shadow of something whose place you know, e.g. the beamstop holder.
 
 `frame=cfg` returns the directions in the axes of `cfg` (the default axes if it has no `beam_direction` and
 `rotation_axis`).
