@@ -4,7 +4,7 @@ orphan: true
 
 # diffractom for agents: choosing a pipeline
 
-*Draft (2026-12-15). Sections marked TODO are not filled yet; each says what will fill it.*
+*Draft (2026-12-18). Sections marked TODO are not filled yet; each says what will fill it.*
 
 This page is for AI agents (and people) who analyze a new scanning-diffraction dataset with diffractom and have to
 choose the basis, the data representation, the solver, the model terms and the binning. It does not prescribe one
@@ -38,11 +38,15 @@ results.
 | Binning | rotation, eta and translation bins; rings used | 3.1 |
 | Solver and loss | OSEM, SPDHG, FISTA; Poisson, Huber, least squares; regularizers | 3.4 |
 | Background | measured beside the rings (per angle, or averaged over the rotation), rotation median, fitted per ring | 3.6 |
-| Model terms | orientation refinement, per-reflection 2θ, parallax, phases | 3.5 |
+| Phases | which phases, how they share windows, one intensity scale | 3.7 |
+| Model terms | orientation refinement, per-reflection 2θ, parallax, window scales, attenuation | 3.5 |
 | Resolution path | which reduced problem decides what, and what is scaled up | 1, 4 |
 
 Read what is already known before choosing: earlier analyses of the same sample or of the same kind of sample
-(section 7) are the cheapest evidence there is.
+(section 7) are the cheapest evidence there is. But an input taken over from an earlier analysis (its basis, its
+background, its window scales, its counted cells, its attenuation) is a decision too: list it in the record with
+where it came from, and test it like any other choice. A script's defaults are decisions in the same way (which
+stages it runs, which basis it builds): read what the script does before using it.
 
 ## 1. The backbone (the same for every dataset)
 
@@ -160,6 +164,23 @@ fits in two data spaces; they agree in sign everywhere.) Grainy samples with str
 separate spots gain most from indexed grains; fine textures gain little or nothing. Indexed grains alone lost to
 the union where tested (they miss the texture that does not form separate spots).
 
+**Grain size decides how the basis is used, as much as where it comes from.** A global basis puts every orientation
+in every voxel. When the grains are large compared with the voxel, most voxels hold only a few orientations, and a
+global basis of thousands of orientations fits noise: watch the gap between the fitted and the held-out deviance
+(section 5). On one coarse-grained rock (granite, four minerals) a global bulk-ODF basis (about 4000 orientations
+per mineral) reached held-out 7.11 with fitted 5.85, where a local basis of crystal-level orientations reached
+5.88 with fitted 5.85; a local support taken from the global fit (3.3) still reached only 6.93. On one fine-grained
+rock (phyllite) the global bulk-ODF basis was as good as the earlier route at the same stage. So: fine texture, small
+grains -> bulk-ODF basis, global is fine; coarse grains -> crystal-level orientations (indexed or searched) on a local
+support. (One rock each: test it on your data.)
+
+**Indexing settings are data dependent.** Default tolerances can index nothing without an error (an ID11 steel layer:
+0 of 1.2 million points with settings that worked on other datasets). Before a full point-by-point run, index a few
+thousand random points with a few settings (the hkl tolerance mattered most, then the fraction of expected peaks) and
+check the share of points indexed and their unique-peak counts; give the rotation-axis offset explicitly. Thinning
+hundreds of thousands of indexed points greedily point by point takes hours: thin with a k-d tree
+(`odf_basis.thin`), which gave the same fit.
+
 TODO: the package functions for peak segmentation on ring data and for bringing indexed orientations into
 diffractom's frame (planned, with ImageD11 as an optional dependency); until then the indexing is external.
 
@@ -183,7 +204,8 @@ diffractom's frame (planned, with ImageD11 as an optional dependency); until the
 
 - **Poisson loss** for counts ([losses, regularizers and solvers](user-guide/data-terms.md)).
 - **OSEM** with 2 angle subsets is the default for count data: on metal s3DXRD it reached 15-26 % lower held-out
-  deviance than SPDHG at equal epochs, and 1-2 subsets beat 8.
+  deviance than SPDHG at equal epochs, and 1-2 subsets beat 8. On a multi-mineral rock (granite, local basis,
+  same schedule with orientation refinement) OSEM was 1 % better than SPDHG.
 - **Number of epochs**: chosen on held-out data (the deviance has a minimum; later epochs fit noise).
 - TODO: when SPDHG or FISTA is the better choice (regularized fits, least squares, TV).
 
@@ -202,6 +224,16 @@ Try in this order (physics before searches, so a search sees missing crystals an
 | Extra phases, twins | rings or spots no phase explains; always against a null (wrong-phase candidates) | rocks |
 
 The background is not in this list: settle it before the first fit (3.6).
+
+**Factors on the prediction** (attenuation, window scales, a beam monitor) can enter in two ways. In the model:
+`differentiable.AbsorptionOperator` computes self-absorption from an attenuation map along the entry path and each
+reflection's exit path (exact, a few times the cost of a projection; native projector, one phase). Or through the
+gain: a known factor f on the prediction is the same as data, background and gain all divided by f, which keeps
+b / gain the photon count (`Poisson(b / f, gain=gain / f, background=bg / f)`, f data-shaped or per segment). The
+second works with any operator, `SumOperator` included, but only for factors that are known (a per-ray attenuation
+from the sample's outline and an assumed mu, scales fitted before). Fit window scales, per phase if several, with
+`diffractom.em_scales` (EM for the scales of fixed components), not with a one-pass ratio of data over prediction
+(that was 1.5 % worse on one rock).
 
 TODO: typical gains per term and data type (relative held-out deviance), from the evidence table (section 7).
 
@@ -254,6 +286,28 @@ ring itself is taken as background (simulated powder: 30 to 380 % too high; real
 - A per-angle background takes as much GPU memory as the data; `data_storage="bfloat16"` halves both (dense OSEM).
 - Well below one background photon per cell, also average it over a few neighboring rotation angles.
 
+### 3.7 Several phases
+
+When several phases scatter into the same rings or windows (rocks, multi-phase alloys):
+
+- **Data layout**: one data channel per window, shared by the phases. Each phase gets its own operator with
+  `rings=` the reflections of that phase in each window (weights = the share of each peak inside the window), and
+  a window without a reflection of that phase gets its nearest reflection with weight 0, so all operators keep the
+  same data shape. `SumOperator(ops)` predicts their sum and runs with every solver. (A `RingTable` that records the
+  phase of each family is planned; until then build the `rings=` lists from the windows.)
+- **One intensity scale**: `normalized=False` (structure-factor intensities) puts the phases on one scale, so the
+  coefficients compare as volumes; with normalized rings each phase has its own arbitrary scale.
+- **Bulk ODF of several phases**: `odf_basis.reconstruct_odf_phases` fits them together. Give it `b - background`
+  (it has no background term) and the context and queue (`ctx=`, `queue=`; exclusive-process GPUs allow one context
+  per process). Its first level is a uniform grid per phase: for low-symmetry phases (triclinic, monoclinic) start
+  coarse (6-8 degrees), cap the orientations kept per phase, bin the data for this step, and budget host memory (four
+  low-symmetry minerals took more than 100 GB and 2.4 h at 6 degrees).
+- **Orientation refinement**: `OrientationRefiner` takes one operator. Refine one phase at a time with the other
+  phases' current prediction added to the background, then run the joint solver for a few epochs; repeat while the
+  held-out deviance falls.
+- **Which phases**: add a phase only if it beats a fit without it on held-out data, and a null (a wrong phase with
+  similar rings), as for any added component (section 6).
+
 ## 4. GPU memory
 
 What fills the GPU: the operator (the pole-figure (PF) matrix, the quadrature coordinates, the orientation batch
@@ -294,6 +348,8 @@ TODO: typical sizes by data type (from the reports); shared GPUs (other processe
 - Score: Poisson deviance per held-out point (`evaluation.poisson_deviance`); report the null model's next to it.
 - Compare in a space both fits predict (e.g. the same binning); a control has the same schedule without the change.
 - Stop a series (search passes, refinement steps) when the gain falls to about 1 %.
+- Report the fitted deviance next to the held-out one: a gap that opens (fitted falls, held-out does not) means the
+  model has more freedom than the data support (too many orientations per voxel, too many epochs).
 
 ## 6. Pitfalls
 
@@ -302,6 +358,10 @@ TODO: typical sizes by data type (from the reports); shared GPUs (other processe
 - A gain that the control also shows is not a gain of the feature.
 - Any added phase or crystal fits a few isolated spots by chance: compare with a null.
 - Copied coarse-to-fine starts leave block artifacts (3.3).
+- Loss weights say which cells count (0 or 1). Balancing factors (per window, per ring) in the weights change both
+  the fit and the score (one rock: a held-out deviance 6x too high); balance with scales instead (3.5).
+- A score in another data space is not comparable: a model fitted on counted (thresholded) cells and one scored on all
+  cells, or on other bins, need the same scorer before their numbers are compared.
 - TODO: more from the reports.
 
 ## 7. Evidence
