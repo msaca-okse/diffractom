@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.2: exact cell spectra for the Bragg-edge model in one batched GPU pass
+
+### Changed default: `exact_cell_matrix(method="batched")`
+- The exact spectra of orientation cells (Bragg-edge model, cells = unions of Voronoi regions) are computed many cells
+  per GPU launch: each Voronoi piece is found as a polytope in the gnomonic chart about its center (Qhull), its
+  largest rotation angle is taken from the farthest vertex, and only the half-spaces that touch it are kept. The sums,
+  the wavelength kernel and the piece volumes are done on the GPU, deterministically (no atomics).
+- Agrees with the cell-by-cell loop to the quadrature error (K 3072 cells, 4 beams, against 4x finer arc steps:
+  loop 2.3e-4, batched 3.4e-4 relative L2; batched vs loop 4e-4, K 384 1.1e-4). 23x faster per cell and beam at
+  K 3072 (V100); K 16384 with 4 beams in about 1 min.
+- `exact_cell_matrix(method="reference")` gives the earlier cell-by-cell loop, bitwise as before.
+
+### Documentation
+- `docs/for_agents.md`: general rules from rock and steel runs (reused inputs and script defaults are decisions;
+  global vs local use of a basis by grain size; OSEM vs SPDHG; factors on the prediction; several phases; fitted vs
+  held-out gaps; comparable score spaces).
+
 ## 0.5.1: eta with pyFAI 2026.9, detector frames to ring data, measured background
 
 ### Fixed: eta with pyFAI 2026.9 and a detector orientation other than 3
