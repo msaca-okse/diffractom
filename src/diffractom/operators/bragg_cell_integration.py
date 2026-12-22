@@ -93,6 +93,67 @@ class VoronoiCells:
         return r
 
 
+def _left_matrix(a: np.ndarray) -> np.ndarray:
+    """L(a) with L(a) q = a q (scalar-first quaternions); its columns are orthonormal."""
+    w, x, y, z = a
+    return np.array([[w, -x, -y, -z], [x, w, -z, y], [y, z, w, -x], [z, -y, x, w]])
+
+
+def piece_geometry(cells: VoronoiCells, tol: float = 1e-9):
+    """Exact extent and faces of every piece of `cells`.
+
+    A piece is a polyhedral cone in quaternion space; in the gnomonic chart about its centre a (q ~ a + y, y in the
+    tangent space of a) it is a convex polytope, found with Qhull from the half-spaces of the nearby centres. Its farthest
+    vertex gives the largest rotation angle from the centre, 2 arctan|y|. Centres farther than twice that angle cannot cut
+    the piece, so the search radius grows until it covers them. Only the half-spaces that touch the polytope are kept.
+
+    Returns centres (n_cells, n_pieces, 4), radius (n_cells, n_pieces) in radians, rows (n_rows, 4), row0 and nrow
+    (n_cells, n_pieces): the rows of piece (k, p) are rows[row0[k, p]:row0[k, p] + nrow[k, p]]."""
+    from scipy.optimize import brentq
+    from scipy.spatial import HalfspaceIntersection
+    n_img = len(cells.images)
+    tree = cKDTree(np.concatenate([cells.images, -cells.images]))
+    share = 1.0 / (cells.n_cells * cells.n_symmetry * cells.n_pieces)
+    w_ball = brentq(lambda w: (w - np.sin(w)) / np.pi - share, 1e-9, np.pi)   # ball with the share of one piece
+    centres = np.stack(cells._centres, axis=1)
+    radius = np.zeros((cells.n_cells, cells.n_pieces))
+    nrow = np.zeros((cells.n_cells, cells.n_pieces), dtype=np.int64)
+    out = []
+    box_A = np.vstack([np.eye(3), -np.eye(3)])
+    for k in range(cells.n_cells):
+        for p in range(cells.n_pieces):
+            a = centres[k, p]
+            E = _left_matrix(a)[:, 1:].T                    # (3, 4): orthonormal basis of the tangent space at a
+            rho = 3.5 * w_ball
+            while True:
+                sel = np.unique(np.asarray(tree.query_ball_point(a, 2 * np.sin(rho / 4)), dtype=np.int64) % n_img)
+                sel = sel[sel != cells._own(k, p)]
+                bq = cells.images[sel]
+                bq = bq * np.sign(bq @ a)[:, None]
+                same = 1 - bq @ a < 1e-12
+                if same.any():                              # the other piece of the same cell on top of this one
+                    if np.any(sel[same] % cells.n_cells != k):
+                        raise ValueError(f"cell {k}: its centre coincides with an image of another centre")
+                    bq = bq[~same]
+                rows = np.concatenate([a[None] - bq, a[None] + bq])
+                rows /= np.linalg.norm(rows, axis=1, keepdims=True)
+                T = np.tan(rho / 2)
+                hs = np.vstack([np.c_[-(rows @ E.T), -(rows @ a)], np.c_[box_A, -T * np.ones(6)]])
+                y = HalfspaceIntersection(hs, np.zeros(3)).intersections
+                R = 2 * np.arctan(np.sqrt((y ** 2).sum(1)).max())
+                if 2 * R < rho * (1 - 1e-9):
+                    break
+                rho = max(2.2 * R, 1.5 * rho)
+            q = a[None] + y @ E
+            q /= np.linalg.norm(q, axis=1, keepdims=True)
+            keep = (rows @ q.T).min(axis=1) <= tol
+            radius[k, p] = R
+            nrow[k, p] = int(keep.sum())
+            out.append(rows[keep])
+    row0 = np.concatenate([[0], np.cumsum(nrow.ravel())[:-1]]).reshape(nrow.shape)
+    return centres, radius, np.concatenate(out), row0, nrow
+
+
 def _amplitude(lam, d, F2, V_A3):
     """Amplitude of the delta function of a reflection, as build_bragg_matrix_cpu (cm^-1 per unit volume fraction, A)."""
     V_cm3 = V_A3 * 1e-24
@@ -129,6 +190,9 @@ class CellIntegrator:
         self.program = cl.Program(ctx, src).build(options=["-DUSE_DOUBLE"] if precision == "double" else [])
         self.k_arc = self.program.arc_integrals
         self.k_ring = self.program.cap_ring
+        self.k_spectra = cl.Kernel(self.program, "cell_spectra")
+        self.k_apply = cl.Kernel(self.program, "apply_kernel")
+        self.k_volumes = cl.Kernel(self.program, "cap_volumes")
         self._bufs: dict[str, cl.Buffer] = {}
         self._static = {"lam": self._upload("lam", self.lam.astype(self.real)),
                         "two_d": self._upload("two_d", (2 * self.d).astype(self.real)),
@@ -233,6 +297,84 @@ class CellIntegrator:
         S += np.bincount(index, weights=F.astype(np.float64) * weight, minlength=S.size).reshape(S.shape)
         return S / vol, vol
 
+    def cell_matrix(self, cells: VoronoiCells, kernel, batch_cells: int = 128, geometry=None, progress=None):
+        """Spectra of all cells at once: B (n_beam, n_cells, n_out) = kernel @ (cell average of the delta spectra), and the
+        cell volumes. Same integrals as cell_density, with each piece bounded by its exact radius and only the faces
+        that touch it (piece_geometry), many cells per launch and the sums and the wavelength kernel on the GPU."""
+        centres, radius, rows, row0, nrow = piece_geometry(cells) if geometry is None else geometry
+        n_cells, n_pieces = radius.shape
+        nb, n_fine, n_out = len(self.beams), len(self.lam), kernel.shape[0]
+        mf = cl.mem_flags
+        dev = lambda arr: cl.Buffer(self.ctx, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=np.ascontiguousarray(arr))
+        a_all = centres.reshape(-1, 4)
+        r_all = radius.ravel()
+        b_rows, b_row0, b_nrow = dev(rows.astype(self.real)), dev(row0.ravel().astype(np.uint32)), dev(nrow.ravel().astype(np.uint32))
+        b_a, b_r = dev(a_all.astype(self.real)), dev(r_all.astype(self.real))
+        # volumes of all pieces (the cap of g[0] about each centre), as _volume
+        g0 = self.g[0]
+        nc0 = _rotate(a_all, np.broadcast_to(g0, (len(a_all), 3)))
+        u = np.where((np.abs(nc0[:, 2]) < 0.9)[:, None], np.stack([-nc0[:, 1], nc0[:, 0], np.zeros(len(a_all))], 1),
+                     np.stack([np.zeros(len(a_all)), -nc0[:, 2], nc0[:, 1]], 1))
+        u /= np.linalg.norm(u, axis=1, keepdims=True)
+        v = np.cross(nc0, u)
+        b_out = cl.Buffer(self.ctx, mf.READ_WRITE, size=len(a_all) * self.n_rho * self.real().nbytes)
+        self.k_volumes(self.queue, (int(np.ceil(self.n_rho / 32)) * 32, len(a_all)), (32, 1), b_rows, b_row0, b_nrow,
+                                 b_a, b_r, dev(self._v4(nc0)), dev(self._v4(u)), dev(self._v4(v)), self._v4(g0), np.uint32(self.n_rho),
+                                 np.uint32(self.n_psi), b_out)
+        ring = np.empty((len(a_all), self.n_rho), dtype=self.real)
+        cl.enqueue_copy(self.queue, ring, b_out)
+        piece_vol = ring.astype(np.float64).sum(1) * (r_all / self.n_rho) * (2 * np.pi / self.n_psi) / (8 * np.pi ** 2)
+        volumes = piece_vol.reshape(n_cells, n_pieces).sum(1)
+        # the wavelength kernel and the per-reflection factor d F2 / (8 pi^2 V^2) (amplitude / (2 d 8 pi^2) = factor x lam^2)
+        kernel = kernel.tocsr()
+        b_ip, b_ix, b_kd = dev(kernel.indptr.astype(np.int32)), dev(kernel.indices.astype(np.int32)), dev(kernel.data.astype(self.real))
+        b_kappa = dev((self.d * self.F2 / (8 * np.pi ** 2 * self.V ** 2)).astype(self.real))
+        s = self._static
+        B = np.zeros((nb, n_cells, n_out), dtype=np.float32)
+        L = self.local
+        for c0 in range(0, n_cells, batch_cells):
+            ks = np.arange(c0, min(c0 + batch_cells, n_cells))
+            C = len(ks)
+            pid = (ks[:, None] * n_pieces + np.arange(n_pieces)[None]).ravel()          # pieces of the batch
+            a, r = a_all[pid], r_all[pid]
+            nc = _rotate(a[:, None, :], self.g[None, :, :])                               # (P, n_refl, 3)
+            cb = np.einsum("bi,pri->bpr", self.beams, nc)
+            thc = np.arccos(np.clip(cb, -1, 1))
+            lo = 2 * self.d * np.cos(np.minimum(thc + r[None, :, None], np.pi)) - self.h_lam
+            hi = 2 * self.d * np.cos(np.maximum(thc - r[None, :, None], 0.0)) + self.h_lam
+            j0 = np.searchsorted(self.lam, lo.ravel(), side="left").reshape(lo.shape)
+            j1 = np.minimum(np.searchsorted(self.lam, hi.ravel(), side="right").reshape(hi.shape), self.j_edge[None, None, :])
+            ib, ip, ir = np.nonzero(j1 > j0)
+            key = (ip // n_pieces) * nb + ib                                              # group = (cell of the batch, beam)
+            order = np.argsort(key, kind="stable")
+            ib, ip, ir, key = ib[order], ip[order], ir[order], key[order]
+            group_start = np.searchsorted(key, np.arange(C * nb + 1)).astype(np.uint32)
+            ncs = nc[ip, ir]
+            cbs = cb[ib, ip, ir]
+            sc = np.sqrt(np.maximum(1 - cbs ** 2, 0.0))
+            phic = np.arctan2(np.einsum("ij,ij->i", self.e2[ib], ncs), np.einsum("ij,ij->i", self.e1[ib], ncs))
+            geo = np.stack([cbs, sc, phic, thc[ib, ip, ir]], axis=1)
+            nS = C * nb * n_fine
+            b_S = self._reserve("S", nS * self.real().nbytes)
+            cl.enqueue_fill_buffer(self.queue, b_S, self.real(0), 0, nS * self.real().nbytes)
+            if len(ib):
+                self.k_spectra(self.queue, (C * nb * L,), (L,), self._upload("group_start", group_start),
+                                          self._upload("t_piece", pid[ip].astype(np.uint32)), self._upload("t_beam", ib.astype(np.uint32)),
+                                          self._upload("t_refl", ir.astype(np.uint32)), self._upload("t_nc", self._v4(ncs)),
+                                          self._upload("t_geo", geo.astype(self.real)), self._upload("t_j0", j0[ib, ip, ir].astype(np.uint32)),
+                                          self._upload("t_j1", j1[ib, ip, ir].astype(np.uint32)), b_a, b_row0, b_nrow, b_r, b_rows,
+                                          s["lam"], s["b"], s["e1"], s["e2"], s["g"], s["two_d"], b_kappa, self.real(self.h_lam),
+                                          self.real(self.h_arc), np.uint32(n_fine), b_S)
+            b_B = self._reserve("Bout", C * nb * n_out * self.real().nbytes)
+            self.k_apply(self.queue, (int(np.ceil(n_out / 64)) * 64, C * nb), (64, 1), b_ip, b_ix, b_kd,
+                                      np.uint32(n_out), np.uint32(n_fine), b_S, b_B)
+            Bc = np.empty((C, nb, n_out), dtype=self.real)
+            cl.enqueue_copy(self.queue, Bc, b_B)
+            B[:, ks, :] = (Bc.astype(np.float64) / volumes[ks][:, None, None]).transpose(1, 0, 2)
+            if progress is not None:
+                progress(int(ks[-1]))
+        return B, volumes
+
 
 def wavelength_kernel(lam_out, lam_fine, e0: float, pulse_tail_fn=raden_pulse_tail, pulse_tail_scale: float = 1.0):
     """Sparse K[out, fine] = h EMG(lam_out - lam_fine; sigma = lam_fine e0, tail tau(lam_fine) / 1e4)."""
@@ -259,18 +401,29 @@ def wavelength_kernel(lam_out, lam_fine, e0: float, pulse_tail_fn=raden_pulse_ta
 @renamed_degree_keywords(h_arc_deg="h_arc")
 def exact_cell_matrix(table: dict, cells: VoronoiCells, beams, lam, e0: float, ctx: cl.Context, queue: cl.CommandQueue,
                       *, h_lam: float = 0.25e-3, h_arc: float = np.deg2rad(0.1), radii=None, pulse_tail_fn=raden_pulse_tail,
-                      pulse_tail_scale: float = 1.0, precision: str = "single", progress=None):
+                      pulse_tail_scale: float = 1.0, precision: str = "single", progress=None, method: str = "batched",
+                      batch_cells: int = 128):
     """Spectra of the cells: B (n_beam, n_cells, n_lam) in cm^-1 per unit volume fraction, and the cell volumes.
 
     h_lam: fine wavelength step (resolve the kernel: lam e0); h_arc: arc step along the cone (radians). Errors of the defaults
     relative to much finer steps: 5e-5.
+    method: "batched" (default) bounds every piece by its exact radius and keeps only its faces (piece_geometry), runs
+    batch_cells cells per launch and does the sums and the wavelength kernel on the GPU; `radii` is then not used.
+    "reference" is the earlier loop over the cells (radii from cells.piece_radii(), a 3-degree margin, all centres
+    within twice that). The two agree to the quadrature error (h_arc; the arcs end at different radii).
     """
+    if method not in ("batched", "reference"):
+        raise ValueError("method must be 'batched' or 'reference'")
     lam = np.asarray(lam, dtype=np.float64)
     lam_fine = np.arange(lam.min() - 0.08, lam.max() + 0.02, h_lam) + h_lam / 2      # peaks just outside reach the range
-    if radii is None:
-        radii = cells.piece_radii()
     integrator = CellIntegrator(table, beams, lam_fine, ctx, queue, h_arc=h_arc, precision=precision)
     kernel = wavelength_kernel(lam, lam_fine, e0, pulse_tail_fn, pulse_tail_scale)
+    if method == "batched":
+        if getattr(cells, "_geometry", None) is None:                   # kept: several beam sets on one mesh
+            cells._geometry = piece_geometry(cells)
+        return integrator.cell_matrix(cells, kernel, batch_cells=batch_cells, geometry=cells._geometry, progress=progress)
+    if radii is None:
+        radii = cells.piece_radii()
     B = np.zeros((len(integrator.beams), cells.n_cells, len(lam)), dtype=np.float32)
     volumes = np.zeros(cells.n_cells)
     for k in range(cells.n_cells):
